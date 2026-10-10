@@ -66,6 +66,13 @@ export const listCloudOrdersForShiftAudit = (branchId: string, shiftId: string):
 export const getCloudOrder = (branchId: string, orderId: string): Promise<Order | null> =>
   request<Order | null>(`/api/orders?branchId=${encodeURIComponent(branchId)}&orderId=${encodeURIComponent(orderId)}`);
 
+// Satu batch realtime (maksimal 8 ID) cukup satu API request/validasi akses.
+// Tidak ada cache hasil: setiap batch tetap membaca snapshot resmi Supabase.
+export const getCloudOrdersByIds = (branchId: string, orderIds: string[]): Promise<Order[]> => {
+  if (!orderIds.length) return Promise.resolve([]);
+  return request<Order[]>(`/api/orders?branchId=${encodeURIComponent(branchId)}&orderIds=${encodeURIComponent(orderIds.join(','))}`);
+};
+
 export const submitCloudOrder = (order: Order): Promise<Order> =>
   request<Order>('/api/orders', { method: 'POST', body: JSON.stringify({ branchId: order.branchId, order }) }, order.source !== 'SELF_ORDER');
 

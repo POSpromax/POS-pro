@@ -31,11 +31,11 @@ export async function getCloudTenantContext() {
   }
 
   if (!pendingTenantLookup || pendingTenantLookup.userId !== userId) {
-    const promise = supabase
+    const promise = Promise.resolve(supabase
       .from('user_profiles')
       .select('tenant_id')
       .eq('user_id', userId)
-      .single()
+      .single())
       .then(({ data, error }) => {
         if (error || !data?.tenant_id) throw new Error('Tenant akun tidak ditemukan');
         const tenantId = String(data.tenant_id);
@@ -43,9 +43,12 @@ export async function getCloudTenantContext() {
         return tenantId;
       });
     pendingTenantLookup = { userId, promise };
-    void promise.finally(() => {
+    const clearPending = () => {
       if (pendingTenantLookup?.promise === promise) pendingTenantLookup = null;
-    });
+    };
+    // PostgREST exposes PromiseLike; normalize it above and handle both cleanup
+    // paths without creating an unobserved rejected promise via finally().
+    void promise.then(clearPending, clearPending);
   }
 
   return { supabase, userId, tenantId: await pendingTenantLookup.promise };

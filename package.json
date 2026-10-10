@@ -10,6 +10,7 @@
     "start": "node dist/server.cjs",
     "clean": "node scripts/clean.mjs",
     "lint": "tsc --noEmit",
+    "test:orders": "node --import tsx --test tests/order-read-optimization.test.ts",
     "setup:owner": "tsx scripts/setup-owner.ts",
     "seed:operations": "tsx scripts/seed-operational-config.ts",
     "copy:branch-inventory": "tsx scripts/copy-branch-inventory.ts"

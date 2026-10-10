@@ -17,7 +17,12 @@ export default async function handler(request: Request): Promise<Response> {
   const payload = request.method === 'GET'
     ? Object.fromEntries(new URL(request.url).searchParams.entries())
     : await request.json().catch(() => ({}));
-  const admin = createClient(supabaseUrl, serverKey, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } });
+  const admin = createClient(supabaseUrl, serverKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    // Tag statis membantu audit membedakan biaya baca vs mutasi di Logs
+    // Explorer, tanpa menambah request atau menyertakan identitas pengguna.
+    global: { headers: { 'x-client-info': request.method === 'GET' ? 'omnipos-orders-read-v2' : 'omnipos-orders-write-v2' } },
+  });
   const result = await handleOrderRequest(request.method, payload, accessToken, admin);
   return json(result.data, result.status);
 }

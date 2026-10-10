@@ -82,6 +82,8 @@ async function getActor(accessToken: string, branchId: string, admin: SupabaseCl
 
 // summary=true melewati pengambilan order_items (payload jauh lebih kecil) —
 // dipakai dashboard owner yang hanya butuh agregat total/status, bukan detail item.
+type OrderReadRow = { id: string; created_at: string; order_items?: any[]; [column: string]: any };
+
 async function readOrders(
   branchId: string,
   admin: SupabaseClient,
@@ -90,16 +92,27 @@ async function readOrders(
   since?: string,
   reportRange?: { from: string; to: string; offset: number; limit: number },
   auditShiftId?: string,
+  orderIds?: string[],
 ) {
-  const select = ORDER_READ_FIELDS;
-  let rows: any[] = [];
-  if (orderId) {
-    const { data, error } = await admin.from('orders').select(select).eq('branch_id', branchId).eq('id', orderId).limit(1);
+  // Embed melalui FK agar header dan item berasal dari satu snapshot/query.
+  // Summary tetap tidak membaca item. Urutan item dipertahankan untuk tiket.
+  const select: string = summary ? ORDER_READ_FIELDS
+    : `${ORDER_READ_FIELDS},order_items!order_items_order_id_fkey(${ORDER_ITEM_READ_FIELDS})`;
+  const query = () => {
+    const builder = admin.from('orders').select<string, OrderReadRow>(select).eq('branch_id', branchId);
+    return summary ? builder : builder.order('created_at', { referencedTable: 'order_items', ascending: true });
+  };
+  let rows: OrderReadRow[] = [];
+  if (orderIds) {
+    const { data, error } = await query().in('id', orderIds);
+    if (error) throw error;
+    rows = data || [];
+  } else if (orderId) {
+    const { data, error } = await query().eq('id', orderId).limit(1);
     if (error) throw error;
     rows = data || [];
   } else if (reportRange) {
-    const { data, error } = await admin.from('orders').select(select)
-      .eq('branch_id', branchId)
+    const { data, error } = await query()
       .gte('created_at', reportRange.from)
       .lt('created_at', reportRange.to)
       .order('created_at', { ascending: false })
@@ -109,8 +122,7 @@ async function readOrders(
   } else if (auditShiftId) {
     // Audit kas mengikuti saat pembayaran/void dicatat, bukan created_at.
     // Ini menjaga rekonsiliasi apabila sebuah bill ditutup pada shift berikutnya.
-    const { data, error } = await admin.from('orders').select(select)
-      .eq('branch_id', branchId)
+    const { data, error } = await query()
       .or(`paid_shift_id.eq.${auditShiftId},completed_shift_id.eq.${auditShiftId}`)
       .order('created_at', { ascending: false })
       .limit(500);
@@ -119,8 +131,7 @@ async function readOrders(
   } else if (since) {
     // SINKRON INKREMENTAL: hanya order yang berubah sejak sinkron terakhir.
     // Menghindari mengunduh ulang 150 order + item (~300KB) tiap 120 detik.
-    const { data, error } = await admin.from('orders').select(select)
-      .eq('branch_id', branchId)
+    const { data, error } = await query()
       .gt('updated_at', since)
       .order('updated_at', { ascending: false })
       .limit(200);
@@ -128,36 +139,18 @@ async function readOrders(
     rows = data || [];
   } else {
     const [{ data: recent, error: recentError }, { data: openLifecycle, error: openError }] = await Promise.all([
-      admin.from('orders').select(select).eq('branch_id', branchId).order('created_at', { ascending: false }).limit(150),
-      admin.from('orders').select(select)
-        .eq('branch_id', branchId)
+      query().order('created_at', { ascending: false }).limit(150),
+      query()
         .neq('status', 'CANCELLED')
         .or('status.neq.COMPLETED,payment_status.neq.PAID')
         .order('created_at', { ascending: false }),
     ]);
     if (recentError || openError) throw recentError || openError;
-    const unique = new Map<string, any>();
+    const unique = new Map<string, OrderReadRow>();
     [...(openLifecycle || []), ...(recent || [])].forEach((row) => unique.set(row.id, row));
     rows = [...unique.values()].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
   }
-  const ids = rows.map((row) => row.id);
-  let items: any[] = [];
-  if (ids.length && !summary) {
-    // Batasi panjang URL PostgREST. Laporan dapat membawa ratusan order dan
-    // `.in()` tunggal yang terlalu panjang rawan ditolak proxy/browser.
-    for (let index = 0; index < ids.length; index += 150) {
-      const { data, error } = await admin.from('order_items').select(ORDER_ITEM_READ_FIELDS).in('order_id', ids.slice(index, index + 150)).order('created_at');
-      if (error) throw error;
-      items.push(...(data || []));
-    }
-  }
-  const itemsByOrder = new Map<string, any[]>();
-  (items || []).forEach((item) => {
-    const bucket = itemsByOrder.get(item.order_id);
-    if (bucket) bucket.push(item);
-    else itemsByOrder.set(item.order_id, [item]);
-  });
-  return rows.map((row) => mapOrder(row, itemsByOrder.get(row.id) || []));
+  return rows.map((row) => mapOrder(row, summary ? [] : (row.order_items || [])));
 }
 
 export async function handleOrderRequest(
@@ -180,6 +173,20 @@ export async function handleOrderRequest(
 
   if (method === 'GET') {
     const orderId = payload.orderId ? String(payload.orderId) : undefined;
+    // Batch realtime hanya untuk terminal terautentikasi; jangan memperluas
+    // akses tracking publik satu order menjadi akses daftar order.
+    let orderIds: string[] | undefined;
+    if (payload.orderIds !== undefined) {
+      if (!actor) return fail(401, 'Sesi telah berakhir');
+      const ids: string[] = typeof payload.orderIds === 'string' ? payload.orderIds.split(',') : [];
+      if (!ids.length || ids.length > 8 || ids.some((id) => !UUID_PATTERN.test(id))) {
+        return fail(400, 'Batch pesanan harus berisi 1 sampai 8 UUID');
+      }
+      if (orderId || payload.since || payload.from || payload.to || payload.shiftId) {
+        return fail(400, 'Filter batch pesanan tidak dapat digabung dengan filter lain');
+      }
+      orderIds = [...new Set(ids)];
+    }
     if (!actor && (!orderId || !UUID_PATTERN.test(orderId))) return fail(401, 'Sesi telah berakhir');
     const summary = payload.summary === '1' || payload.summary === true || payload.summary === 'true';
     const since = typeof payload.since === 'string' && payload.since ? payload.since : undefined;
@@ -204,7 +211,7 @@ export async function handleOrderRequest(
         to: to!.toISOString(),
         offset: reportPage * reportPageSize,
         limit: reportPageSize,
-      } : undefined, auditShiftId);
+      } : undefined, auditShiftId, orderIds);
       return { status: 200, data: orderId ? (orders[0] || null) : orders };
     } catch {
       return fail(500, 'Pesanan tidak dapat dimuat');

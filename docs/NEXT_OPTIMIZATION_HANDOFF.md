@@ -1,6 +1,68 @@
 # Handoff Aktif POS-PRO
 
-Terakhir diperbarui: 27 September 2026.
+Terakhir diperbarui: 10 Oktober 2026.
+
+## Update 10 Oktober 2026 — Kurangi request Gateway pada jalur order
+
+### Bukti dari sampel pengguna
+
+- Window event Gateway: 9 Oktober 02:47:59 sampai 10 Oktober 02:08:42
+  (timestamp dari Logs Explorer, sekitar 23 jam 21 menit).
+- Total semua source: 12.497 event; `edge_logs` 10.403, `auth_logs` 1.556,
+  `realtime_logs` 61. Ini jumlah event, **bukan ukuran byte per source**.
+- GET `branch_members` 1.669 + `/auth/v1/user` 1.405 + `user_profiles`
+  1.280 = 4.354 request (41,85% dari Gateway, jika window query sama).
+- GET `orders` 1.526 dan `order_items` 915. Status mayoritas 200;
+  sampel ini tidak membuktikan retry error sebagai penyebab utama.
+
+### Perubahan lokal (belum merupakan bukti deployment production)
+
+- Detail order menyertakan `order_items!order_items_order_id_fkey(...)` dalam
+  query `orders`; tidak lagi melakukan request item terpisah. Detail satu order
+  dan incremental berisi data turun dari 2 query menjadi 1; bootstrap biasanya
+  dari 3 menjadi 2. Summary tetap tidak mengambil item. Ini memakai FK migration
+  foundation yang sudah ada, tidak membutuhkan migration baru.
+- Satu batch realtime berisi 1–8 UUID memakai satu API request dengan filter
+  cabang dan ID. Batch wajib punya session dan membership cabang; akses publik
+  tetap terbatas pada kontrak tracking satu order yang sudah ada. Batch gagal
+  tidak dianggap daftar kosong dan tidak menghapus order dari layar.
+- Cache otorisasi tetap 60 detik untuk GET. Checkout, pembayaran, dan perubahan
+  status tetap memvalidasi otorisasi fresh. Tidak ada perpanjangan TTL, cache data
+  operasional baru, pengurangan keamanan, atau penambahan subscription.
+- Endpoint Vercel `/api/orders` memberi tag `omnipos-orders-read-v2` dan
+  `omnipos-orders-write-v2` pada `x-client-info` Supabase untuk pengukuran berikutnya.
+- Regression test: `npm.cmd run test:orders`, menggunakan transport mock dan
+  query builder Supabase asli; tidak membuat transaksi cloud.
+- Validasi menemukan helper tenant browser memperlakukan `PromiseLike` SDK
+  sebagai `Promise`. Normalisasi dengan `Promise.resolve` memperbaiki tipe dan
+  cleanup error sekarang tidak membuat rejection tambahan yang tidak ditangani.
+
+### Batas estimasi dan langkah verifikasi
+
+- Validasi lokal selesai: 12/12 regression test, `npm.cmd run lint`,
+  `npm.cmd run build`, dan `git diff --check` lulus. Probe read-only Supabase
+  untuk relasi FK dengan filter UUID cabang kosong mendapat HTTP 200 / 0 rows;
+  tidak ada data operasional dibaca atau diubah. Uji alur dua terminal/cabang
+  end-to-end belum dilakukan; hasil ini belum membuktikan penghematan production.
+- Dengan beban identik, 915 GET item pada sampel adalah kandidat penghapusan
+  request terpisah (sekitar 8,8% Gateway). Ini **bukan janji log MB turun 8,8%**:
+  query hasil embed mempunyai ukuran log berbeda dan bootstrap dapat membawa
+  item yang tumpang tindih. Penghematan batch tambahan bergantung frekuensi
+  event beberapa order dalam jendela debounce yang sama.
+- Auth 4.354 request bukan berarti semuanya bisa dihilangkan: mutasi wajib fresh,
+  dan cache memory server tidak dijamin dibagi lintas instance/API route.
+- Setelah deploy, uji dua cabang, order POS→KDS, pergantian status, hapus/void,
+  meja, pembayaran, shift, dan perpindahan cabang. Muat ulang terminal supaya
+  bundle frontend terbaru dipakai. Jangan membuat transaksi uji di production
+  tanpa tenant/cabang yang disetujui.
+- Bandingkan window 24 jam penuh sebelum/sesudah, dengan jumlah order/transaksi
+  dan terminal aktif sebanding. Pantau tag read/write, GET item, Gateway, Auth,
+  serta MB/hari. Log 27,996 MB/hari jika konstan selama 31 hari sekitar 0,868 GB;
+  tetap perlu ruang untuk hari ramai. Jumlah bulanan kumulatif tidak akan turun
+  karena kode dioptimalkan.
+- Perubahan HR dan polling publik 300 detik yang sudah dirty sebelum audit ini
+  bukan hasil patch ini; jangan sertakan tanpa review terpisah.
+
 
 ## Update 27 September 2026 — Realtime order-only dan audit Log Ingestion
 

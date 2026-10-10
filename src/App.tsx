@@ -53,7 +53,7 @@ import {
 import { AttendanceSessionError, listCloudAttendance, saveCloudAttendance } from './services/attendanceService';
 import { deleteCloudMenuItem, deleteCloudRawMaterial, listCloudCatalog, listCloudRawMaterials, saveCloudMenuItem, saveCloudRawMaterial } from './services/catalogService';
 import { deleteCloudCondimentGroup, listCloudCondiments, saveCloudCondimentGroup } from './services/condimentService';
-import { getCloudOrder, listCloudOrders, listCloudOrdersForReport, listCloudOrdersForShiftAudit, listCloudOrdersSince, payCloudOrder, submitCloudOrder, subscribeCloudOrders, updateCloudOrderStatus, RealtimeConnectionState } from './services/orderService';
+import { getCloudOrder, getCloudOrdersByIds, listCloudOrders, listCloudOrdersForReport, listCloudOrdersForShiftAudit, listCloudOrdersSince, payCloudOrder, submitCloudOrder, subscribeCloudOrders, updateCloudOrderStatus, RealtimeConnectionState } from './services/orderService';
 import { getCloudActiveShift, listCloudShiftHistory, openCloudShift, closeCloudShift, ShiftServiceError } from './services/shiftService';
 import { getPublicCatalogContext, getPublicSelfOrderStatus } from './services/publicCatalogService';
 import { createCloudTable, listCloudTables, setAllCloudTablesEnabled, updateCloudTableSession } from './services/tableService';
@@ -1164,18 +1164,14 @@ export default function App() {
     };
 
     const applyOrderUpdates = (changedIds: string[]) => {
-      void Promise.all(
-        changedIds.map((id) =>
-          getCloudOrder(branchId, id)
-            .then((order) => ({ id, order }))
-            .catch(() => ({ id, order: undefined as Order | null | undefined })),
-        ),
-      ).then((results) => {
+      void getCloudOrdersByIds(branchId, changedIds).then((batch) => {
         if (!isRuntimeActive()) return;
-        const fetched = results
-          .map((entry) => entry.order)
-          .filter((order): order is Order => !!order && (!order.branchId || order.branchId === branchId));
-        const deletedIds = new Set(results.filter((entry) => entry.order === null).map((entry) => entry.id));
+        const requestedIds = new Set(changedIds);
+        const fetched = batch.filter((order) => requestedIds.has(order.id) && order.branchId === branchId);
+        // Hanya respons batch SUKSES boleh membuktikan order telah dihapus.
+        // Error jaringan/otorisasi masuk catch dan tidak menghapus state layar.
+        const returnedIds = new Set(fetched.map((order) => order.id));
+        const deletedIds = new Set(changedIds.filter((id) => !returnedIds.has(id)));
 
         const changedForNotify = isFirstLoad
           ? []

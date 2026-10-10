@@ -45,6 +45,10 @@ boleh dibaca dari localStorage sebagai hasil sinkronisasi.
 
 1. Event realtime diterima dan di-debounce.
 2. Aplikasi melakukan re-fetch pada cabang aktif.
+   Batch berisi maksimal 8 ID order dibaca lewat satu request terautentikasi;
+   filter cabang tetap wajib. Header dan item memakai satu query relasi FK,
+   sedangkan pembacaan summary tidak menyertakan item. Error batch tidak boleh
+   diperlakukan sebagai bukti semua order dalam batch telah dihapus.
 3. Saat channel order gagal, POS/KDS memiliki rekonsiliasi inkremental layar
    aktif. Shift memakai rekonsiliasi snapshot berkala/focus/online tanpa socket.
 4. Saat Supabase dikonfigurasi, kegagalan POST/PATCH tidak membuat transaksi
