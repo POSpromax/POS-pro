@@ -28,6 +28,14 @@ import { DBStorage } from '../../services/dbStorage';
 import { listStockMovements, STOCK_MOVEMENT_LABELS, type StockMovement } from '../../services/stockLedgerService';
 import { ReportPeriod, REPORT_PERIODS, formatPeriodRange, getPeriodRange, isWithinPeriod } from '../../utils/reportPeriod';
 import { getDiscountTypeLabel, isStaffEatingOrder, resolveDiscountType } from '../../utils/discountType';
+import {
+  formatPaymentMethodLabel,
+  isCashOrder,
+  isOnlineMerchantOrder,
+  ONLINE_MERCHANT_CHANNELS,
+  ONLINE_MERCHANT_META,
+  resolveOrderMerchantChannel,
+} from '../../utils/merchantChannel';
 
 interface AnalyticsExportViewProps {
   orders: Order[];
@@ -326,9 +334,17 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
   ), [paidOrders]);
   const unpaidNominal = useMemo(() => unpaidOrders.reduce((total, order) => total + Number(order.total || 0), 0), [unpaidOrders]);
 
-  const cashTotal = useMemo(() => paidOrders.filter((o) => o.paymentMethod === 'CASH').reduce((acc, o) => acc + o.total, 0), [paidOrders]);
+  const cashTotal = useMemo(() => paidOrders.filter((o) => isCashOrder(o)).reduce((acc, o) => acc + o.total, 0), [paidOrders]);
   const qrisTotal = useMemo(() => paidOrders.filter((o) => o.paymentMethod === 'QRIS').reduce((acc, o) => acc + o.total, 0), [paidOrders]);
   const debitTotal = useMemo(() => paidOrders.filter((o) => o.paymentMethod === 'DEBIT').reduce((acc, o) => acc + o.total, 0), [paidOrders]);
+  const merchantByChannel = useMemo(() => {
+    const totals = { GRABFOOD: 0, SHOPEEFOOD: 0, GOFOOD: 0 };
+    paidOrders.forEach((o) => {
+      const ch = resolveOrderMerchantChannel(o);
+      if (ch) totals[ch] += o.total;
+    });
+    return totals;
+  }, [paidOrders]);
 
   const totalVoidNominal = useMemo(() => voidOrders.reduce((acc, o) => acc + (o.total || o.subtotal || 0), 0), [voidOrders]);
   const voidCount = voidOrders.length;
@@ -568,6 +584,8 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
     return shifts.reduce<Record<string, {
       orderCount: number;
       grossSales: number;
+      posSales: number;
+      merchantSales: number;
       cashSales: number;
       qrisSales: number;
       debitSales: number;
@@ -587,14 +605,19 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
       const shiftRecords = expenseRecordsByShift.get(shift.id) || [];
       const hasPaidOrders = paidShiftOrders.length > 0;
       const qrisSales = paidShiftOrders
-        .filter((order) => order.paymentMethod === 'QRIS')
+        .filter((order) => !isOnlineMerchantOrder(order) && order.paymentMethod === 'QRIS')
         .reduce((total, order) => total + order.total, 0);
       const debitSales = paidShiftOrders
-        .filter((order) => order.paymentMethod === 'DEBIT')
+        .filter((order) => !isOnlineMerchantOrder(order) && order.paymentMethod === 'DEBIT')
         .reduce((total, order) => total + order.total, 0);
+      const merchantSales = hasPaidOrders
+        ? paidShiftOrders
+          .filter((order) => isOnlineMerchantOrder(order))
+          .reduce((total, order) => total + order.total, 0)
+        : (shift.merchantOmset || 0);
       const cashSales = hasPaidOrders
         ? paidShiftOrders
-          .filter((order) => order.paymentMethod === 'CASH')
+          .filter((order) => isCashOrder(order))
           .reduce((total, order) => total + order.total, 0)
         : shift.cashSales;
       const totalExpense = shift.totalExpense > 0
@@ -610,6 +633,9 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
       const grossSales = hasPaidOrders
         ? paidShiftOrders.reduce((total, order) => total + order.total, 0)
         : shift.grossOmset;
+      const posSales = hasPaidOrders
+        ? paidShiftOrders.filter((order) => !isOnlineMerchantOrder(order)).reduce((total, order) => total + order.total, 0)
+        : (shift.posOmset ?? Math.max(0, (shift.grossOmset || 0) - (shift.merchantOmset || 0)));
       const nonCashSales = hasPaidOrders ? qrisSales + debitSales : shift.nonCashSales;
       const expectedCash = shift.expectedCash ?? (shift.initialCash + cashSales + totalIncome - totalExpense);
       const actualCash = shift.actualCash ?? expectedCash;
@@ -617,6 +643,8 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
       acc[shift.id] = {
         orderCount: paidShiftOrders.length,
         grossSales,
+        posSales,
+        merchantSales,
         cashSales,
         qrisSales,
         debitSales,
@@ -762,7 +790,8 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
 
     scopedOrders.forEach((o) => {
       const discountLabel = getDiscountTypeLabel(o).toUpperCase();
-      const row = `"${o.orderNumber}","${new Date(o.createdAt).toLocaleString('id-ID')}","${o.customerName}","${o.tableNumber}","${o.type}","${o.paymentMethod || 'CASH'}",${o.subtotal || 0},${o.discount || 0},"${discountLabel}",${o.tax || 0},${o.total},"${o.status}"`;
+      const methodLabel = formatPaymentMethodLabel(o.paymentMethod, o.merchantChannel);
+      const row = `"${o.orderNumber}","${new Date(o.createdAt).toLocaleString('id-ID')}","${o.customerName}","${o.tableNumber}","${o.type}","${methodLabel}",${o.subtotal || 0},${o.discount || 0},"${discountLabel}",${o.tax || 0},${o.total},"${o.status}"`;
       csvContent += row + '\n';
     });
 
@@ -776,9 +805,10 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
   };
 
   const handleExportShiftCSV = () => {
-    let csv = 'data:text/csv;charset=utf-8,ID Shift,Kasir,Role,Mulai,Selesai,Modal Awal,Omset Tunai,Omset Non-Tunai,Pengeluaran,Pemasukan,Status\n';
+    let csv = 'data:text/csv;charset=utf-8,ID Shift,Kasir,Role,Mulai,Selesai,Modal Awal,Omset Order POS,Omset Tunai POS,Omset QRIS/EDC POS,Penghasilan Merchant Kotor,Pengeluaran,Pemasukan,Status\n';
     shifts.forEach((s) => {
-      csv += `"${s.id}","${s.staffName}","${s.staffRole}","${new Date(s.startTime).toLocaleString('id-ID')}","${s.endTime ? new Date(s.endTime).toLocaleString('id-ID') : '-'}",${s.initialCash},${s.cashSales},${s.nonCashSales},${s.totalExpense},${s.totalIncome},"${s.status}"\n`;
+      const posOnly = s.posOmset ?? Math.max(0, (s.grossOmset || 0) - (s.merchantOmset || 0));
+      csv += `"${s.id}","${s.staffName}","${s.staffRole}","${new Date(s.startTime).toLocaleString('id-ID')}","${s.endTime ? new Date(s.endTime).toLocaleString('id-ID') : '-'}",${s.initialCash},${posOnly},${s.cashSales},${s.nonCashSales},${s.merchantOmset || 0},${s.totalExpense},${s.totalIncome},"${s.status}"\n`;
     });
     const encoded = encodeURI(csv);
     const link = document.createElement('a');
@@ -1107,6 +1137,28 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
                       style={{ width: `${grossOmset > 0 ? (debitTotal / grossOmset) * 100 : 0}%`, background: 'var(--accent-amber)' }} />
                   </div>
                 </div>
+
+                {ONLINE_MERCHANT_CHANNELS.map((ch) => {
+                  const chTotal = merchantByChannel[ch];
+                  const meta = ONLINE_MERCHANT_META[ch];
+                  return (
+                    <div key={ch}>
+                      <div className="flex justify-between text-[12px] font-bold mb-1.5"
+                        style={{ color: 'var(--text-primary)' }}>
+                        <span className="flex items-center gap-1.5">
+                          <span className="h-2.5 w-2.5 rounded-full" style={{ background: meta.activeBg }} />
+                          MERCHANT {meta.fullLabel.toUpperCase()} (KOTOR SEMENTARA)
+                        </span>
+                        <span>Rp {chTotal.toLocaleString('id-ID')} ({grossOmset > 0 ? Math.round((chTotal / grossOmset) * 100) : 0}%)</span>
+                      </div>
+                      <div className="h-3 w-full overflow-hidden rounded-full border"
+                        style={{ background: 'var(--surface-secondary)', borderColor: 'var(--panel-border)' }}>
+                        <div className="h-full rounded-full transition-all duration-500"
+                          style={{ width: `${grossOmset > 0 ? (chTotal / grossOmset) * 100 : 0}%`, background: meta.activeBg }} />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -1637,8 +1689,9 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
                   <th className="py-3 px-3">Mulai Shift</th>
                   <th className="py-3 px-3">Tutup Shift</th>
                   <th className="py-3 px-3 text-right">Modal Awal</th>
-                  <th className="py-3 px-3 text-right">Omset Tunai</th>
-                  <th className="py-3 px-3 text-right">Non-Tunai</th>
+                  <th className="py-3 px-3 text-right">Tunai POS</th>
+                  <th className="py-3 px-3 text-right">QRIS/EDC POS</th>
+                  <th className="py-3 px-3 text-right">Merchant Kotor</th>
                   <th className="py-3 px-3 text-right">Pengeluaran</th>
                   <th className="py-3 px-3 text-center">Status</th>
                 </tr>
@@ -1646,7 +1699,7 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
               <tbody className="divide-y" style={{ borderColor: 'var(--panel-border-light)' }}>
                 {shifts.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="py-8 text-center font-bold" style={{ color: 'var(--text-tertiary)' }}>Belum ada riwayat shift recorded</td>
+                    <td colSpan={11} className="py-8 text-center font-bold" style={{ color: 'var(--text-tertiary)' }}>Belum ada riwayat shift recorded</td>
                   </tr>
                 ) : (
                   shiftPagination.visibleItems.map((s) => {
@@ -1675,6 +1728,7 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
                           <td className="py-3 px-3 text-right font-bold" style={{ color: 'var(--text-primary)' }}>Rp {s.initialCash.toLocaleString('id-ID')}</td>
                           <td className="py-3 px-3 text-right font-bold" style={{ color: 'var(--accent-green)' }}>Rp {details?.cashSales.toLocaleString('id-ID') || s.cashSales.toLocaleString('id-ID')}</td>
                           <td className="py-3 px-3 text-right font-bold text-[var(--primary-hover)]">Rp {details?.nonCashSales.toLocaleString('id-ID') || s.nonCashSales.toLocaleString('id-ID')}</td>
+                          <td className="py-3 px-3 text-right font-bold text-amber-700">Rp {(details?.merchantSales ?? (s.merchantOmset || 0)).toLocaleString('id-ID')}</td>
                           <td className="py-3 px-3 text-right font-bold" style={{ color: 'var(--accent-red)' }}>Rp {details?.totalExpense.toLocaleString('id-ID') || s.totalExpense.toLocaleString('id-ID')}</td>
                           <td className="py-3 px-3 text-center">
                             <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
@@ -1688,21 +1742,23 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
                         </tr>
                         {isExpanded && details && (
                           <tr>
-                            <td colSpan={10} className="px-3 pb-4">
+                            <td colSpan={11} className="px-3 pb-4">
                               <div className="rounded-2xl border p-4 space-y-4"
                                 style={{ borderColor: 'var(--panel-border)', background: 'var(--surface-secondary)' }}>
-                                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
+                                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-6">
                                   {[
                                     ['Order lunas', `${details.orderCount} struk`],
                                     ['Void transaksi', `${details.voidCount} struk`],
                                     ['Diskon', `Rp ${details.totalDiscount.toLocaleString('id-ID')}`],
                                     ['Pajak PB1', `Rp ${details.totalTax.toLocaleString('id-ID')}`],
-                                    ['Omset bruto', `Rp ${details.grossSales.toLocaleString('id-ID')}`],
-                                    ['Tunai', `Rp ${details.cashSales.toLocaleString('id-ID')}`],
-                                    ['QRIS', `Rp ${details.qrisSales.toLocaleString('id-ID')}`],
-                                    ['Debit', `Rp ${details.debitSales.toLocaleString('id-ID')}`],
-                                    ['Pemasukan', `Rp ${details.totalIncome.toLocaleString('id-ID')}`],
-                                    ['Pengeluaran', `Rp ${details.totalExpense.toLocaleString('id-ID')}`],
+                                    ['Omzet Order POS', `Rp ${details.posSales.toLocaleString('id-ID')}`],
+                                    ['Merchant Online (Kotor)', `Rp ${details.merchantSales.toLocaleString('id-ID')}`],
+                                    ['Tunai POS', `Rp ${details.cashSales.toLocaleString('id-ID')}`],
+                                    ['QRIS POS', `Rp ${details.qrisSales.toLocaleString('id-ID')}`],
+                                    ['Debit POS', `Rp ${details.debitSales.toLocaleString('id-ID')}`],
+                                    ['Omzet Gabungan', `Rp ${details.grossSales.toLocaleString('id-ID')}`],
+                                    ['Pemasukan Kas', `Rp ${details.totalIncome.toLocaleString('id-ID')}`],
+                                    ['Pengeluaran Kas', `Rp ${details.totalExpense.toLocaleString('id-ID')}`],
                                   ].map(([label, value]) => (
                                     <div key={label} className="rounded-xl border px-3 py-2.5"
                                       style={{ borderColor: 'var(--panel-border-light)', background: 'var(--surface-primary)' }}>

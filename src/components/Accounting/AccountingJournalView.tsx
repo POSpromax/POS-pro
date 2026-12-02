@@ -521,6 +521,8 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
           {tab === 'COA' && (
             <CoaTab
               accounts={data.coa}
+              seeding={seeding}
+              onSyncDefaults={() => void handleSeed()}
               onSave={async (account) => {
                 try {
                   await saveAccount(currentBranch.id, account);
@@ -1011,11 +1013,18 @@ const dateLabel = (range?: { from: string; to: string }, asOf = false) => {
 
 const REC_KIND: Record<JournalRecommendation['kind'], { label: string; tone: string }> = {
   SALES: { label: 'Penjualan', tone: 'bg-emerald-100 text-emerald-700' },
+  MERCHANT_SALES: { label: 'Merchant Online', tone: 'bg-emerald-100 text-emerald-800' },
   EXPENSE: { label: 'Beban', tone: 'bg-rose-100 text-rose-700' },
   INCOME: { label: 'Pemasukan', tone: 'bg-sky-100 text-sky-700' },
   PAYROLL: { label: 'Gaji', tone: 'bg-violet-100 text-violet-700' },
   STAFF_MEAL: { label: 'Makan Staff', tone: 'bg-amber-100 text-amber-700' },
   INVENTORY: { label: 'Persediaan', tone: 'bg-teal-100 text-teal-700' },
+};
+
+const MERCHANT_BADGE: Record<'GRABFOOD' | 'SHOPEEFOOD' | 'GOFOOD', { label: string; tone: string }> = {
+  GRABFOOD: { label: 'GrabFood', tone: 'bg-emerald-100 text-emerald-800 border border-emerald-200' },
+  SHOPEEFOOD: { label: 'ShopeeFood', tone: 'bg-orange-100 text-orange-800 border border-orange-200' },
+  GOFOOD: { label: 'GoFood (Gojek)', tone: 'bg-teal-100 text-teal-800 border border-teal-200' },
 };
 
 function RecommendTab({ recs, loading, accounts, postingId, onReload, onConfirm, onDismiss }: {
@@ -1033,13 +1042,59 @@ function RecommendTab({ recs, loading, accounts, postingId, onReload, onConfirm,
   const [draftLines, setDraftLines] = useState<DraftLine[]>([]);
   const [draftDate, setDraftDate] = useState('');
   const [draftDesc, setDraftDesc] = useState('');
+  // State bantu koreksi cepat khusus rekomendasi Merchant Online (Grab, Shopee, Gojek).
+  const [merchantGrossEdit, setMerchantGrossEdit] = useState<number>(0);
+  const [merchantNetEdit, setMerchantNetEdit] = useState<number>(0);
+  const [merchantNetTouched, setMerchantNetTouched] = useState<boolean>(false);
+  const [merchantFeeAccount, setMerchantFeeAccount] = useState<string>('');
   const nameOf = (code: string) => accounts.find((a) => a.code === code)?.name || code;
+
+  const defaultFeeAccountCode = useMemo(() => (
+    accounts.find((a) => a.code === '6-8100')?.code
+      || accounts.find((a) => a.code === '6-8000')?.code
+      || accounts.find((a) => a.code === '6-6000')?.code
+      || accounts.find((a) => a.type === 'EXPENSE')?.code
+      || ''
+  ), [accounts]);
+  const bankAccountCode = useMemo(() => (
+    accounts.find((a) => a.code === '1-1100')?.code
+      || accounts.find((a) => a.type === 'ASSET')?.code
+      || '1-1100'
+  ), [accounts]);
+  const revenueAccountCode = useMemo(() => (
+    accounts.find((a) => a.code === '4-1000')?.code
+      || accounts.find((a) => a.type === 'REVENUE')?.code
+      || '4-1000'
+  ), [accounts]);
+
+  const syncMerchantDraftLines = (gross: number, net: number, feeCode: string) => {
+    const cleanGross = Math.max(0, Math.round(gross));
+    const cleanNet = Math.max(0, Math.min(cleanGross, Math.round(net)));
+    const feeAmount = Math.max(0, cleanGross - cleanNet);
+    const nextLines: DraftLine[] = [];
+    if (cleanNet > 0) {
+      nextLines.push({ code: bankAccountCode, debit: cleanNet, credit: 0, memo: 'Pencairan bersih merchant' });
+    }
+    if (feeAmount > 0 && feeCode) {
+      nextLines.push({ code: feeCode, debit: feeAmount, credit: 0, memo: 'Potongan / komisi merchant' });
+    }
+    if (cleanGross > 0) {
+      nextLines.push({ code: revenueAccountCode, debit: 0, credit: cleanGross, memo: 'Penghasilan kotor merchant' });
+    }
+    setDraftLines(nextLines.length >= 2 ? nextLines : [emptyLine(), emptyLine()]);
+  };
 
   const startEdit = (rec: JournalRecommendation) => {
     setEditId(rec.id);
     setDraftLines(rec.lines.map((l) => ({ code: l.code, debit: l.debit, credit: l.credit, memo: '' })));
     setDraftDate(rec.date);
     setDraftDesc(rec.title);
+    if (rec.kind === 'MERCHANT_SALES') {
+      setMerchantGrossEdit(rec.amount);
+      setMerchantNetEdit(rec.amount);
+      setMerchantNetTouched(false);
+      setMerchantFeeAccount(defaultFeeAccountCode);
+    }
   };
   const setDraftLine = (i: number, patch: Partial<DraftLine>) => setDraftLines((c) => c.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
   const editDebit = draftLines.reduce((s, l) => s + (Number(l.debit) || 0), 0);
@@ -1068,17 +1123,24 @@ function RecommendTab({ recs, loading, accounts, postingId, onReload, onConfirm,
         </div>
       ) : (
         recs.map((rec) => {
-          const kind = REC_KIND[rec.kind];
+          const kind = REC_KIND[rec.kind] || REC_KIND.SALES;
+          const merchantBadge = rec.merchantChannel ? MERCHANT_BADGE[rec.merchantChannel] : null;
+          const isMerchantRec = rec.kind === 'MERCHANT_SALES';
           const isEditing = editId === rec.id;
           const isPosting = postingId === rec.id;
           return (
             <div key={rec.id} className="ui-card p-4">
               <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className={`rounded-full px-2.5 py-1 text-[10px] font-black uppercase tracking-wider ${kind.tone}`}>{kind.label}</span>
+                <div className="flex items-start gap-2">
+                  <span className={`rounded-full px-2.5 py-1 text-[10px] font-black uppercase tracking-wider shrink-0 ${merchantBadge ? merchantBadge.tone : kind.tone}`}>
+                    {merchantBadge ? `Merchant · ${merchantBadge.label}` : kind.label}
+                  </span>
                   <div>
                     <p className="text-[13px] font-bold text-[var(--text-primary)]">{rec.title}</p>
-                    <p className="text-[11px] font-semibold text-[var(--text-tertiary)]">{new Date(`${rec.date}T00:00:00`).toLocaleDateString('id-ID', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}</p>
+                    <p className="text-[11px] font-semibold text-[var(--text-tertiary)]">
+                      {new Date(`${rec.date}T00:00:00`).toLocaleDateString('id-ID', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}
+                      {isMerchantRec && ' · Penghasilan kotor sementara dari POS (koreksi pencairan bila sudah rekap)'}
+                    </p>
                   </div>
                 </div>
                 <span className="font-mono text-[15px] font-black text-[var(--text-primary)]">{rp(rec.amount)}</span>
@@ -1086,6 +1148,74 @@ function RecommendTab({ recs, loading, accounts, postingId, onReload, onConfirm,
 
               {isEditing ? (
                 <div className="space-y-3 rounded-xl border border-[var(--panel-border)] bg-[var(--surface-secondary)] p-3">
+                  {isMerchantRec && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <p className="text-[11px] font-black uppercase tracking-wider text-emerald-800">
+                          Koreksi Penghasilan Kotor &amp; Pencairan Merchant
+                        </p>
+                        <span className="text-[11px] font-bold text-emerald-700">
+                          Potongan / Komisi: <span className="font-mono">{rp(Math.max(0, merchantGrossEdit - merchantNetEdit))}</span>
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        <label className="block space-y-1">
+                          <span className="block text-[10px] font-bold uppercase text-slate-600">Penghasilan Kotor Aktual (Rp)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            inputMode="numeric"
+                            value={merchantGrossEdit || ''}
+                            onChange={(e) => {
+                              const nextGross = Math.max(0, Number(e.target.value) || 0);
+                              const nextNet = merchantNetTouched ? Math.min(nextGross, merchantNetEdit) : nextGross;
+                              setMerchantGrossEdit(nextGross);
+                              setMerchantNetEdit(nextNet);
+                              syncMerchantDraftLines(nextGross, nextNet, merchantFeeAccount);
+                            }}
+                            className="ui-input w-full font-mono text-[12px]"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="block text-[10px] font-bold uppercase text-slate-600">Dana Bersih Cair ke Bank (Rp)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            inputMode="numeric"
+                            value={merchantNetEdit || ''}
+                            onChange={(e) => {
+                              const rawNet = Math.max(0, Number(e.target.value) || 0);
+                              const nextGross = rawNet > merchantGrossEdit ? rawNet : merchantGrossEdit;
+                              setMerchantNetTouched(true);
+                              setMerchantGrossEdit(nextGross);
+                              setMerchantNetEdit(rawNet);
+                              syncMerchantDraftLines(nextGross, rawNet, merchantFeeAccount);
+                            }}
+                            className="ui-input w-full font-mono text-[12px]"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="block text-[10px] font-bold uppercase text-slate-600">Akun Komisi / Potongan</span>
+                          <select
+                            value={merchantFeeAccount}
+                            onChange={(e) => {
+                              setMerchantFeeAccount(e.target.value);
+                              syncMerchantDraftLines(merchantGrossEdit, merchantNetEdit, e.target.value);
+                            }}
+                            className="ui-input w-full text-[12px]"
+                          >
+                            {accounts.filter((a) => a.type === 'EXPENSE').map((a) => (
+                              <option key={a.code} value={a.code}>{a.code} · {a.name}</option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                      <p className="text-[10px] font-medium text-slate-600">
+                        Mengisi Kotor Aktual &amp; Dana Bersih Cair otomatis menyeimbangkan baris Bank ({bankAccountCode}), Beban Komisi, dan Pendapatan Penjualan ({revenueAccountCode}).
+                      </p>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                     <input type="date" value={draftDate} onChange={(e) => setDraftDate(e.target.value)} className="ui-input font-mono text-[12px]" />
                     <input type="text" value={draftDesc} onChange={(e) => setDraftDesc(e.target.value)} placeholder="Keterangan" className="ui-input text-[12px] sm:col-span-2" />
@@ -1125,7 +1255,7 @@ function RecommendTab({ recs, loading, accounts, postingId, onReload, onConfirm,
                   </div>
                   <div className="mt-3 flex flex-wrap justify-end gap-2">
                     <button type="button" onClick={() => onDismiss(rec)} className="ui-button ui-button-secondary min-h-8 px-3 text-[12px]"><X className="h-4 w-4" /> Abaikan</button>
-                    <button type="button" onClick={() => startEdit(rec)} className="ui-button ui-button-secondary min-h-8 px-3 text-[12px]"><Pencil className="h-4 w-4" /> Sesuaikan</button>
+                    <button type="button" onClick={() => startEdit(rec)} className="ui-button ui-button-secondary min-h-8 px-3 text-[12px]"><Pencil className="h-4 w-4" /> {isMerchantRec ? 'Koreksi Merchant' : 'Sesuaikan'}</button>
                     <button type="button" disabled={isPosting} onClick={() => onConfirm(rec, { lines: rec.lines, entryDate: rec.date, description: rec.title })} className="ui-button ui-button-primary min-h-8 px-3.5 text-[12px]">{isPosting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />} Konfirmasi & Posting</button>
                   </div>
                 </>
@@ -1155,8 +1285,10 @@ function suggestAccountCode(type: AccountType, accounts: Account[]): string {
   const next = (used.length ? Math.max(...used) : 0) + 100;
   return prefix + '-' + String(Math.min(next, 9999)).padStart(4, '0');
 }
-function CoaTab({ accounts, onSave, onDelete }: {
+function CoaTab({ accounts, seeding, onSyncDefaults, onSave, onDelete }: {
   accounts: Account[];
+  seeding?: boolean;
+  onSyncDefaults?: () => void;
   onSave: (account: { id?: string; code: string; name: string; type: AccountType }) => Promise<boolean>;
   onDelete: (accountId: string) => Promise<void>;
 }) {
@@ -1183,9 +1315,16 @@ function CoaTab({ accounts, onSave, onDelete }: {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-bold text-[var(--text-primary)]">Bagan Akun <span className="text-[var(--text-tertiary)]">({accounts.length})</span></h3>
-        <button type="button" onClick={() => open('NEW')} className="ui-button ui-button-primary min-h-9 px-3.5 text-[12px]"><Plus className="h-4 w-4" /> Tambah Akun</button>
+        <div className="flex items-center gap-2">
+          {onSyncDefaults && (
+            <button type="button" disabled={seeding} onClick={onSyncDefaults} className="ui-button ui-button-secondary min-h-9 px-3 text-[12px]" title="Tambahkan akun inti terbaru (mis. Beban Komisi & Potongan Merchant) tanpa mengubah akun yang sudah ada">
+              {seeding ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />} Sinkron Akun Inti
+            </button>
+          )}
+          <button type="button" onClick={() => open('NEW')} className="ui-button ui-button-primary min-h-9 px-3.5 text-[12px]"><Plus className="h-4 w-4" /> Tambah Akun</button>
+        </div>
       </div>
 
       {editing && (

@@ -19,6 +19,13 @@ import {
   FileText
 } from 'lucide-react';
 import { Shift, ExpenseIncomeRecord, Order, UserAccount } from '../../types/pos';
+import {
+  formatPaymentMethodLabel,
+  isCashOrder,
+  isOnlineMerchantOrder,
+  ONLINE_MERCHANT_META,
+  resolveOrderMerchantChannel,
+} from '../../utils/merchantChannel';
 
 interface ShiftMonitorViewProps {
   currentShift: Shift;
@@ -195,24 +202,39 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
   // baru dibuka / order ter-evict), sama persis dengan pola buildZReportData.
   const hasLoadedOrders = activeOrders.length > 0;
 
-  const qrisSales  = activeOrders.filter((o) => o.paymentMethod === 'QRIS').reduce((sum, o) => sum + o.total, 0);
-  const debitSales = activeOrders.filter((o) => o.paymentMethod === 'DEBIT').reduce((sum, o) => sum + o.total, 0);
+  const posOrders     = activeOrders.filter((o) => !isOnlineMerchantOrder(o));
+  const merchantOrders = activeOrders.filter((o) => isOnlineMerchantOrder(o));
+
+  const qrisSales     = posOrders.filter((o) => o.paymentMethod === 'QRIS').reduce((sum, o) => sum + o.total, 0);
+  const debitSales    = posOrders.filter((o) => o.paymentMethod === 'DEBIT').reduce((sum, o) => sum + o.total, 0);
+  const grabSales     = merchantOrders.filter((o) => resolveOrderMerchantChannel(o) === 'GRABFOOD').reduce((sum, o) => sum + o.total, 0);
+  const shopeeSales   = merchantOrders.filter((o) => resolveOrderMerchantChannel(o) === 'SHOPEEFOOD').reduce((sum, o) => sum + o.total, 0);
+  const gofoodSales   = merchantOrders.filter((o) => resolveOrderMerchantChannel(o) === 'GOFOOD').reduce((sum, o) => sum + o.total, 0);
+
+  const merchantSales = hasLoadedOrders
+    ? grabSales + shopeeSales + gofoodSales
+    : (currentShift.merchantOmset || 0);
+
+  const posOmset = hasLoadedOrders
+    ? posOrders.reduce((sum, o) => sum + o.total, 0)
+    : (currentShift.posOmset ?? Math.max(0, currentShift.grossOmset - (currentShift.merchantOmset || 0)));
 
   const grossOmset = hasLoadedOrders
-    ? activeOrders.reduce((sum, o) => sum + o.total, 0)
+    ? posOmset + merchantSales
     : currentShift.grossOmset;
 
   const tunaiSales = hasLoadedOrders
-    ? activeOrders.filter((o) => o.paymentMethod === 'CASH' || !o.paymentMethod).reduce((sum, o) => sum + o.total, 0)
+    ? posOrders.filter((o) => isCashOrder(o)).reduce((sum, o) => sum + o.total, 0)
     : currentShift.cashSales;
 
+  // Non-Tunai POS khusus QRIS & EDC outlet (tidak dicampur Merchant Online).
   const nonTunaiSales = hasLoadedOrders
     ? qrisSales + debitSales
     : currentShift.nonCashSales;
 
-  const totalDiscount = activeOrders.reduce((sum, o) => sum + (o.discount || 0), 0);
-  const totalTax      = activeOrders.reduce((sum, o) => sum + (o.tax || 0), 0);
-  const netOmset      = activeOrders.reduce((sum, o) => sum + o.total, 0);
+  const totalDiscount = posOrders.reduce((sum, o) => sum + (o.discount || 0), 0);
+  const totalTax      = posOrders.reduce((sum, o) => sum + (o.tax || 0), 0);
+  const netOmset      = posOmset;
 
   // Fallback: kalkulasi pengeluaran/pemasukan dari expenseRecords
   // jika shift object sudah 0 (misal karena race condition)
@@ -320,40 +342,67 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
         {/* LEFT COLUMN (Span 2) */}
         <div className="lg:col-span-2 space-y-6">
-          {/* Row 1: Two Big Hero Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* TOTAL OMSET (Hero White Card) */}
-            <div className="ui-card p-6 flex flex-col justify-between relative overflow-hidden">
-              <div className="flex justify-between items-start mb-4">
-                <div className="w-12 h-12 bg-[var(--primary-soft)] border border-[var(--primary-border)] rounded-lg flex items-center justify-center text-[var(--primary-hover)]">
-                  <Coins className="w-6 h-6" />
+          {/* Row 1: Three Hero Cards — Order POS, Merchant Online, & Uang Fisik Laci */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* OMZET ORDER POS (Hero White Card) */}
+            <div className="ui-card p-5 flex flex-col justify-between relative overflow-hidden">
+              <div className="flex justify-between items-start mb-3">
+                <div className="w-10 h-10 bg-[var(--primary-soft)] border border-[var(--primary-border)] rounded-lg flex items-center justify-center text-[var(--primary-hover)]">
+                  <Coins className="w-5 h-5" />
                 </div>
-                <span className="bg-[var(--primary-soft)] border border-[var(--primary-border)] text-[var(--primary-hover)] text-[11px] font-bold px-3 py-1 rounded-full uppercase tracking-wider">
-                  GROSS
+                <span className="bg-[var(--primary-soft)] border border-[var(--primary-border)] text-[var(--primary-hover)] text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase tracking-wider">
+                  POS OUTLET
                 </span>
               </div>
               <div>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-tertiary)]">TOTAL OMSET</p>
-                <p className="text-3xl lg:text-4xl font-extrabold text-[var(--text-primary)] tracking-tight mt-1 font-mono">
-                  Rp {grossOmset.toLocaleString('id-ID')}
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-tertiary)]">OMZET ORDER POS</p>
+                <p className="text-2xl xl:text-3xl font-extrabold text-[var(--text-primary)] tracking-tight mt-1 font-mono">
+                  Rp {posOmset.toLocaleString('id-ID')}
+                </p>
+                <p className="text-[10px] font-bold text-[var(--text-tertiary)] mt-1">
+                  Tunai + QRIS/EDC ({posOrders.length} struk)
                 </p>
               </div>
             </div>
 
-            {/* UANG FISIK (LACI) (Hero Dark Navy Card) */}
-            <div className="bg-[var(--primary)] text-[var(--text-inverse)] rounded-2xl p-6 shadow-[var(--shadow-sm)] flex flex-col justify-between relative overflow-hidden border border-[var(--primary-border)]">
-              <div className="flex justify-between items-start mb-4">
-                <div className="w-12 h-12 bg-[var(--primary-hover)] border border-white/15 rounded-lg flex items-center justify-center text-[var(--text-inverse)]">
-                  <Wallet className="w-6 h-6" />
+            {/* PENGHASILAN MERCHANT ONLINE (KOTOR SEMENTARA) */}
+            <div className="ui-card p-5 flex flex-col justify-between relative overflow-hidden">
+              <div className="flex justify-between items-start mb-3">
+                <div className="w-10 h-10 bg-amber-50 border border-amber-200 rounded-lg flex items-center justify-center text-amber-700">
+                  <Store className="w-5 h-5" />
                 </div>
-                <span className="bg-[var(--primary-hover)] border border-white/15 text-[var(--text-inverse)] text-[11px] font-bold px-3 py-1 rounded-full uppercase tracking-wider">
-                  TARGET
+                <span className="bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase tracking-wider">
+                  MERCHANT KOTOR
+                </span>
+              </div>
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-tertiary)]">PENGHASILAN MERCHANT</p>
+                <p className="text-2xl xl:text-3xl font-extrabold text-[var(--text-primary)] tracking-tight mt-1 font-mono">
+                  Rp {merchantSales.toLocaleString('id-ID')}
+                </p>
+                <p className="text-[10px] font-bold text-[var(--text-tertiary)] mt-1 truncate">
+                  Grab · Shopee · Gojek ({merchantOrders.length} order)
+                </p>
+              </div>
+            </div>
+
+            {/* UANG FISIK (LACI) (Hero Dark Emerald Card) */}
+            <div className="bg-[var(--primary)] text-[var(--text-inverse)] rounded-2xl p-5 shadow-[var(--shadow-sm)] flex flex-col justify-between relative overflow-hidden border border-[var(--primary-border)]">
+              <div className="flex justify-between items-start mb-3">
+                <div className="w-10 h-10 bg-[var(--primary-hover)] border border-white/15 rounded-lg flex items-center justify-center text-[var(--text-inverse)]">
+                  <Wallet className="w-5 h-5" />
+                </div>
+                <span className="bg-[var(--primary-hover)] border border-white/15 text-[var(--text-inverse)] text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase tracking-wider">
+                  TARGET LACI
                 </span>
               </div>
               <div>
                 <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-inverse)]/70">UANG FISIK (LACI)</p>
-                <p className="text-3xl lg:text-4xl font-extrabold text-[var(--text-inverse)] tracking-tight mt-1 font-mono">
+                <p className="text-2xl xl:text-3xl font-extrabold text-[var(--text-inverse)] tracking-tight mt-1 font-mono">
                   Rp {cashInDrawer.toLocaleString('id-ID')}
+                </p>
+                <p className="text-[10px] font-bold text-[var(--text-inverse)]/75 mt-1">
+                  Murni kas tunai (tanpa merchant)
                 </p>
               </div>
             </div>
@@ -369,14 +418,14 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
             </div>
 
             <div className="ui-card-compact p-4">
-              <p className="text-[11px] font-bold text-[var(--text-tertiary)] uppercase tracking-wider">TUNAI</p>
+              <p className="text-[11px] font-bold text-[var(--text-tertiary)] uppercase tracking-wider">TUNAI POS</p>
               <p className="text-base font-bold text-[var(--accent-green)] mt-1 font-mono">
                 Rp {tunaiSales.toLocaleString('id-ID')}
               </p>
             </div>
 
             <div className="ui-card-compact p-4">
-              <p className="text-[11px] font-bold text-[var(--text-tertiary)] uppercase tracking-wider">NON-TUNAI</p>
+              <p className="text-[11px] font-bold text-[var(--text-tertiary)] uppercase tracking-wider">QRIS &amp; EDC POS</p>
               <p className="text-base font-bold text-[var(--primary-hover)] mt-1 font-mono">
                 Rp {nonTunaiSales.toLocaleString('id-ID')}
               </p>
@@ -420,12 +469,16 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
                     </span>
                     <div className="col-span-6 space-y-0.5">
                       <p className="font-bold text-[11px] text-[var(--text-primary)]">{ord.customerName || 'Pelanggan'} #{ord.orderNumber}</p>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-[11px] bg-[var(--panel-border-strong)] text-[var(--text-primary)] font-bold px-2 py-0.5 rounded-lg uppercase font-mono">
-                          {ord.paymentMethod || 'CASH'}
+                          {formatPaymentMethodLabel(ord.paymentMethod, ord.merchantChannel)}
                         </span>
                         <span className="text-[11px] bg-[var(--primary-soft)] text-[var(--primary-text)] border border-[var(--primary-border)] font-bold px-2 py-0.5 rounded-lg uppercase">
-                          {ord.type === 'DINE_IN' ? 'DINE IN' : 'TAKE AWAY'}
+                          {(() => {
+                            const m = resolveOrderMerchantChannel(ord);
+                            if (m) return `ONLINE ${ONLINE_MERCHANT_META[m].shortLabel}`;
+                            return ord.type === 'DINE_IN' ? 'DINE IN' : 'TAKE AWAY';
+                          })()}
                         </span>
                         {ord.status === 'CANCELLED' && (
                           <span className="text-[11px] bg-[var(--danger-soft)] text-[var(--accent-red)] font-bold px-2 py-0.5 rounded-lg uppercase">
@@ -563,8 +616,38 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
               <div>
                 <h2 className="text-2xl font-extrabold text-[var(--text-primary)] tracking-tight">Finalisasi Shift</h2>
                 <p className="text-[11px] font-semibold text-[var(--text-secondary)] mt-1">
-                  Pastikan uang fisik di laci sesuai dengan perhitungan sistem.
+                  Penghasilan Order POS dan Merchant Online dipisahkan agar rekonsiliasi laci kasir &amp; QRIS/EDC akurat.
                 </p>
+              </div>
+
+              {/* Ringkasan Pemisahan Penghasilan Order POS vs Merchant Online */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded-2xl border border-[var(--primary-border)] bg-[var(--primary-soft)] p-4 space-y-1.5">
+                  <p className="text-[10px] font-black uppercase tracking-wider text-[var(--primary-hover)]">
+                    Penghasilan Order POS ({posOrders.length} struk)
+                  </p>
+                  <p className="text-xl font-extrabold font-mono text-[var(--text-primary)]">
+                    Rp {posOmset.toLocaleString('id-ID')}
+                  </p>
+                  <div className="text-[10px] font-bold text-[var(--text-secondary)] space-y-0.5 pt-1 border-t border-[var(--primary-border)]/50">
+                    <div className="flex justify-between"><span>Tunai (Masuk Laci)</span><span className="font-mono">Rp {tunaiSales.toLocaleString('id-ID')}</span></div>
+                    <div className="flex justify-between"><span>QRIS + EDC POS</span><span className="font-mono">Rp {nonTunaiSales.toLocaleString('id-ID')}</span></div>
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 space-y-1.5">
+                  <p className="text-[10px] font-black uppercase tracking-wider text-amber-800">
+                    Penghasilan Merchant Kotor ({merchantOrders.length} order)
+                  </p>
+                  <p className="text-xl font-extrabold font-mono text-[var(--text-primary)]">
+                    Rp {merchantSales.toLocaleString('id-ID')}
+                  </p>
+                  <div className="text-[10px] font-bold text-slate-600 space-y-0.5 pt-1 border-t border-amber-200/70">
+                    <div className="flex justify-between"><span>GrabFood</span><span className="font-mono">Rp {(hasLoadedOrders ? grabSales : (currentShift.merchantBreakdown?.GRABFOOD || 0)).toLocaleString('id-ID')}</span></div>
+                    <div className="flex justify-between"><span>ShopeeFood</span><span className="font-mono">Rp {(hasLoadedOrders ? shopeeSales : (currentShift.merchantBreakdown?.SHOPEEFOOD || 0)).toLocaleString('id-ID')}</span></div>
+                    <div className="flex justify-between"><span>GoFood (Gojek)</span><span className="font-mono">Rp {(hasLoadedOrders ? gofoodSales : (currentShift.merchantBreakdown?.GOFOOD || 0)).toLocaleString('id-ID')}</span></div>
+                  </div>
+                </div>
               </div>
 
               {/* HITUNG UANG FISIK Card */}
@@ -696,20 +779,29 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
                 </div>
 
                 <div className="space-y-1.5 text-[11px] border-b border-dashed border-[var(--panel-border-strong)] pb-3">
-                  <div className="flex justify-between font-bold text-[var(--text-primary)]"><span>PENJUALAN KOTOR</span><span>Rp {grossOmset.toLocaleString('id-ID')}</span></div>
-                  <div className="flex justify-between text-[var(--text-secondary)] pl-2"><span>Cash</span><span>Rp {tunaiSales.toLocaleString('id-ID')}</span></div>
+                  <div className="flex justify-between font-bold text-[var(--text-primary)]"><span>PENJUALAN ORDER POS</span><span>Rp {posOmset.toLocaleString('id-ID')}</span></div>
+                  <div className="flex justify-between text-[var(--text-secondary)] pl-2"><span>Cash (Tunai)</span><span>Rp {tunaiSales.toLocaleString('id-ID')}</span></div>
                   <div className="flex justify-between text-[var(--text-secondary)] pl-2"><span>QRIS</span><span>Rp {qrisSales.toLocaleString('id-ID')}</span></div>
-                  <div className="flex justify-between text-[var(--text-secondary)] pl-2"><span>DEBIT</span><span>Rp {debitSales.toLocaleString('id-ID')}</span></div>
-                  <div className="flex justify-between text-[var(--accent-red)] font-bold pl-2"><span>Diskon</span><span>- Rp {totalDiscount.toLocaleString('id-ID')}</span></div>
-                  <div className="flex justify-between text-[var(--text-secondary)] pl-2"><span>Pajak</span><span>Rp {totalTax.toLocaleString('id-ID')}</span></div>
-                  <div className="flex justify-between font-bold text-[var(--text-primary)] pt-1 border-t border-[var(--panel-border)]"><span>PENJUALAN BERSIH</span><span>Rp {netOmset.toLocaleString('id-ID')}</span></div>
+                  <div className="flex justify-between text-[var(--text-secondary)] pl-2"><span>DEBIT / EDC</span><span>Rp {debitSales.toLocaleString('id-ID')}</span></div>
+                  <div className="flex justify-between text-[var(--accent-red)] font-bold pl-2"><span>Diskon POS</span><span>- Rp {totalDiscount.toLocaleString('id-ID')}</span></div>
+                  <div className="flex justify-between text-[var(--text-secondary)] pl-2"><span>Pajak POS</span><span>Rp {totalTax.toLocaleString('id-ID')}</span></div>
+                  <div className="flex justify-between font-bold text-[var(--text-primary)] pt-1 border-t border-[var(--panel-border)]"><span>SUBTOTAL ORDER POS</span><span>Rp {netOmset.toLocaleString('id-ID')}</span></div>
+                </div>
+
+                <div className="space-y-1.5 text-[11px] border-b border-dashed border-[var(--panel-border-strong)] pb-3">
+                  <div className="flex justify-between font-bold text-[var(--text-primary)]"><span>MERCHANT ONLINE (KOTOR)</span><span>Rp {merchantSales.toLocaleString('id-ID')}</span></div>
+                  <div className="flex justify-between text-[var(--text-secondary)] pl-2"><span>GrabFood</span><span>Rp {(hasLoadedOrders ? grabSales : (currentShift.merchantBreakdown?.GRABFOOD || 0)).toLocaleString('id-ID')}</span></div>
+                  <div className="flex justify-between text-[var(--text-secondary)] pl-2"><span>ShopeeFood</span><span>Rp {(hasLoadedOrders ? shopeeSales : (currentShift.merchantBreakdown?.SHOPEEFOOD || 0)).toLocaleString('id-ID')}</span></div>
+                  <div className="flex justify-between text-[var(--text-secondary)] pl-2"><span>GoFood</span><span>Rp {(hasLoadedOrders ? gofoodSales : (currentShift.merchantBreakdown?.GOFOOD || 0)).toLocaleString('id-ID')}</span></div>
+                  <div className="flex justify-between font-bold text-[var(--primary-hover)] pt-1 border-t border-[var(--panel-border)]"><span>OMZET GABUNGAN</span><span>Rp {grossOmset.toLocaleString('id-ID')}</span></div>
                 </div>
 
                 {/* CASH SUMMARY Box matching Screenshot */}
                 <div className="bg-[var(--surface-secondary)] border border-[var(--panel-border)] p-3.5 rounded-xl space-y-1.5 text-[11px] font-mono">
                   <p className="text-[11px] font-bold text-center text-[var(--text-tertiary)] uppercase tracking-widest mb-1.5">CASH SUMMARY</p>
                   <div className="flex justify-between text-[var(--text-secondary)]"><span>Modal Awal</span><span>Rp {currentShift.initialCash.toLocaleString('id-ID')}</span></div>
-                  <div className="flex justify-between text-[var(--text-secondary)]"><span>Pemasukan</span><span>Rp {pemasukanTotal.toLocaleString('id-ID')}</span></div>
+                  <div className="flex justify-between text-[var(--text-secondary)]"><span>Tunai POS</span><span>+ Rp {tunaiSales.toLocaleString('id-ID')}</span></div>
+                  <div className="flex justify-between text-[var(--text-secondary)]"><span>Pemasukan</span><span>+ Rp {pemasukanTotal.toLocaleString('id-ID')}</span></div>
                   <div className="flex justify-between text-[var(--text-secondary)]"><span>Pengeluaran</span><span>- Rp {pengeluaranTotal.toLocaleString('id-ID')}</span></div>
                   <div className="flex justify-between font-bold text-[var(--text-primary)] pt-1 border-t border-[var(--panel-border)]"><span>Expected</span><span>Rp {cashInDrawer.toLocaleString('id-ID')}</span></div>
                   <div className="flex justify-between font-bold text-[var(--text-primary)]"><span>Actual</span><span>Rp {(actualCashInput !== '' ? Number(actualCashInput) : 0).toLocaleString('id-ID')}</span></div>
@@ -1038,12 +1130,14 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
 
                         <div className="flex items-center gap-3 shrink-0">
                           <div className="text-right">
-                            <p className="text-[14px] font-extrabold tabular-nums"
+                            <p className="text-[13px] font-extrabold tabular-nums"
                               style={{ color: 'var(--primary-solid)' }}>
-                              Rp {(shf.grossOmset || 0).toLocaleString('id-ID')}
+                              POS Rp {((shf.posOmset ?? Math.max(0, (shf.grossOmset || 0) - (shf.merchantOmset || 0))) || 0).toLocaleString('id-ID')}
                             </p>
-                            <p className="text-[10px] font-bold uppercase"
-                              style={{ color: 'var(--text-tertiary)' }}>gross omzet</p>
+                            <p className="text-[10px] font-bold"
+                              style={{ color: (shf.merchantOmset || 0) > 0 ? '#b45309' : 'var(--text-tertiary)' }}>
+                              Merchant Rp {(shf.merchantOmset || 0).toLocaleString('id-ID')}
+                            </p>
                           </div>
                           <div className="flex h-5 w-5 items-center justify-center rounded-full transition-transform"
                             style={{
@@ -1061,16 +1155,16 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
                           style={{ borderColor: 'var(--primary-border)' }}
                           onClick={(e) => e.stopPropagation()}>
 
-                          {/* Stats grid 2×3 */}
-                          <div className="grid grid-cols-3 gap-2">
+                          {/* Stats grid 2×3 — memisahkan Tunai POS, QRIS/EDC POS, dan Merchant Online */}
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                             {[
                               { label: 'Modal Awal', value: `Rp ${(shf.initialCash || 0).toLocaleString('id-ID')}`, color: 'var(--text-primary)' },
-                              { label: 'Tunai', value: `Rp ${(shf.cashSales || 0).toLocaleString('id-ID')}`, color: 'var(--accent-green)' },
-                              { label: 'Non-Tunai', value: `Rp ${(shf.nonCashSales || 0).toLocaleString('id-ID')}`, color: 'var(--primary-text)' },
-                              { label: 'Pengeluaran', value: `Rp ${(shf.totalExpense || 0).toLocaleString('id-ID')}`, color: 'var(--accent-red)' },
-                              { label: 'Pemasukan', value: `Rp ${(shf.totalIncome || 0).toLocaleString('id-ID')}`, color: 'var(--accent-green)' },
+                              { label: 'Tunai POS', value: `Rp ${(shf.cashSales || 0).toLocaleString('id-ID')}`, color: 'var(--accent-green)' },
+                              { label: 'QRIS / EDC POS', value: `Rp ${(shf.nonCashSales || 0).toLocaleString('id-ID')}`, color: 'var(--primary-text)' },
+                              { label: 'Merchant Online (Kotor)', value: `Rp ${(shf.merchantOmset || 0).toLocaleString('id-ID')}`, color: '#b45309' },
+                              { label: 'Pengeluaran / Masuk', value: `-Rp ${(shf.totalExpense || 0).toLocaleString('id-ID')}${(shf.totalIncome || 0) > 0 ? ` / +Rp ${(shf.totalIncome || 0).toLocaleString('id-ID')}` : ''}`, color: 'var(--accent-red)' },
                               {
-                                label: 'Kas Bersih',
+                                label: 'Kas Bersih (Laci)',
                                 value: `Rp ${((shf.initialCash || 0) + (shf.cashSales || 0) + (shf.totalIncome || 0) - (shf.totalExpense || 0)).toLocaleString('id-ID')}`,
                                 color: 'var(--primary-solid)'
                               },
@@ -1082,6 +1176,14 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
                               </div>
                             ))}
                           </div>
+                          {(shf.merchantOmset || 0) > 0 && shf.merchantBreakdown && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] font-bold text-amber-900">
+                              <span>Rincian Merchant Kotor:</span>
+                              <span className="font-mono">
+                                Grab Rp {(shf.merchantBreakdown.GRABFOOD || 0).toLocaleString('id-ID')} · Shopee Rp {(shf.merchantBreakdown.SHOPEEFOOD || 0).toLocaleString('id-ID')} · Gojek Rp {(shf.merchantBreakdown.GOFOOD || 0).toLocaleString('id-ID')}
+                              </span>
+                            </div>
+                          )}
 
                           {/* Notes */}
                           {shf.notes && (
@@ -1127,7 +1229,7 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
                                           <div className="min-w-0">
                                             <p className="truncate text-[11px] font-bold" style={{ color: 'var(--text-primary)' }}>{order.customerName || 'Pelanggan'} <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>#{order.orderNumber}</span></p>
                                             <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                                              <span className="rounded px-1.5 py-0.5 text-[9px] font-bold" style={{ background: 'var(--surface-secondary)', color: 'var(--text-secondary)' }}>{order.paymentMethod || 'BELUM BAYAR'}</span>
+                                              <span className="rounded px-1.5 py-0.5 text-[9px] font-bold" style={{ background: 'var(--surface-secondary)', color: 'var(--text-secondary)' }}>{order.paymentMethod ? formatPaymentMethodLabel(order.paymentMethod, order.merchantChannel) : 'BELUM BAYAR'}</span>
                                               {order.status === 'CANCELLED' && <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[9px] font-bold text-rose-700">VOID</span>}
                                               {potentialDuplicate && <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-900">POTENSI DUPLIKAT</span>}
                                             </div>

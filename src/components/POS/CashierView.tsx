@@ -6,6 +6,12 @@ import { optimizeCloudinaryImage } from '../../utils/imageUrl';
 import { consolidateEquivalentOrderItems } from '../../utils/orderItemIdentity';
 import { DISCOUNT_TYPE_LABELS, resolveDiscountType, SELECTABLE_DISCOUNT_TYPES } from '../../utils/discountType';
 import {
+  DEFAULT_MERCHANT_CUSTOMER_NAMES,
+  ONLINE_MERCHANT_CHANNELS,
+  ONLINE_MERCHANT_META,
+  resolveOrderMerchantChannel,
+} from '../../utils/merchantChannel';
+import {
   Plus,
   Minus,
   Trash2,
@@ -31,13 +37,15 @@ import {
   Bookmark,
   MessageSquare,
   Smartphone,
-  Ban
+  Ban,
+  Bike
 } from 'lucide-react';
 import {
   MenuItem,
   Order,
   OrderItem,
   OrderType,
+  OnlineMerchantChannel,
   CategoryType,
   RestaurantTable,
   UserAccount,
@@ -279,6 +287,9 @@ export const CashierView: React.FC<CashierViewProps> = ({
   const [customerName, setCustomerName] = useState<string>('Guest');
   const [selectedTable, setSelectedTable] = useState<string>('-');
   const [orderType, setOrderType] = useState<OrderType>('DINE_IN');
+  const [merchantChannel, setMerchantChannel] = useState<OnlineMerchantChannel | undefined>(undefined);
+  const [merchantOrderCode, setMerchantOrderCode] = useState<string>('');
+  const [merchantGrossInput, setMerchantGrossInput] = useState<string>('');
   const [cartItems, setCartItems] = useState<OrderItem[]>([]);
   const [discountValue, setDiscountValue] = useState<number>(0);
   const [discountType, setDiscountType] = useState<DiscountType>('NONE');
@@ -350,6 +361,43 @@ export const CashierView: React.FC<CashierViewProps> = ({
     setSelectedTable(tblNum);
   };
 
+  const handleSelectOrderTypeMode = (nextType: OrderType) => {
+    if (isPaidOrder) return;
+    setMerchantChannel(undefined);
+    setMerchantOrderCode('');
+    setMerchantGrossInput('');
+    setOrderType(nextType);
+    if (nextType === 'TAKE_AWAY') setSelectedTable('-');
+    setCustomerName((prev) => (
+      DEFAULT_MERCHANT_CUSTOMER_NAMES.has(prev.trim().toLowerCase()) ? 'Guest' : prev
+    ));
+  };
+
+  const handleSelectMerchantMode = (nextMerchant: OnlineMerchantChannel | undefined) => {
+    if (isPaidOrder) return;
+    if (!nextMerchant) {
+      setMerchantChannel(undefined);
+      setMerchantOrderCode('');
+      setMerchantGrossInput('');
+      setCustomerName((prev) => (
+        DEFAULT_MERCHANT_CUSTOMER_NAMES.has(prev.trim().toLowerCase()) ? 'Guest' : prev
+      ));
+      return;
+    }
+    const meta = ONLINE_MERCHANT_META[nextMerchant];
+    setMerchantChannel(nextMerchant);
+    // Order online merchant selalu dipaketkan bawa pulang agar stok kemasan otomatis ikut terpotong.
+    setOrderType('TAKE_AWAY');
+    setSelectedTable('-');
+    setCustomerName((prev) => {
+      const normalized = prev.trim().toLowerCase();
+      if (!normalized || normalized === 'guest' || DEFAULT_MERCHANT_CUSTOMER_NAMES.has(normalized)) {
+        return meta.defaultCustomerName;
+      }
+      return prev;
+    });
+  };
+
   // Cart Handlers — Consolidates identical items into a single row with combined quantity (2x, 3x)
   const handleAddToCart = (item: MenuItem, selectedCondiments?: { groupName: string; options: string[] }[]) => {
     if (isPaidOrder) return;
@@ -395,6 +443,9 @@ export const CashierView: React.FC<CashierViewProps> = ({
     setCartItems([]);
     setCustomerName('Guest');
     setSelectedTable('-');
+    setMerchantChannel(undefined);
+    setMerchantOrderCode('');
+    setMerchantGrossInput('');
     setDiscountValue(0);
     setDiscountType('NONE');
     setTaxValue(configuredTaxPercent);
@@ -419,8 +470,16 @@ export const CashierView: React.FC<CashierViewProps> = ({
     setCurrentEditingOrderId(order.id);
     setCartItems(consolidateCartItems(order.items || []));
     setCustomerName(order.customerName || 'Guest');
-    setSelectedTable(order.tableNumber && order.tableNumber !== '-' ? order.tableNumber : '-');
-    setOrderType(order.type || 'DINE_IN');
+    const loadedMerchant = resolveOrderMerchantChannel(order);
+    setMerchantChannel(loadedMerchant);
+    setMerchantOrderCode(order.merchantOrderCode || '');
+    setMerchantGrossInput(
+      loadedMerchant && order.merchantGrossTotal && order.merchantGrossTotal > 0
+        ? String(order.merchantGrossTotal)
+        : '',
+    );
+    setSelectedTable(!loadedMerchant && order.tableNumber && order.tableNumber !== '-' ? order.tableNumber : '-');
+    setOrderType(loadedMerchant ? 'TAKE_AWAY' : (order.type || 'DINE_IN'));
     // order.discount tersimpan sebagai NOMINAL rupiah, jadi muat sebagai mode
     // AMOUNT (sebelumnya dibaca sebagai persen -> nilai diskon jadi salah).
     setDiscountMode('AMOUNT');
@@ -491,7 +550,9 @@ export const CashierView: React.FC<CashierViewProps> = ({
     discountMode === 'AMOUNT' ? Math.max(0, discountValue) : (subtotal * discountValue) / 100,
   );
   const taxAmount = Math.round(((subtotal - discountAmount) * taxValue) / 100);
-  const total = Math.max(0, subtotal - discountAmount + taxAmount);
+  const menuBaseTotal = Math.max(0, subtotal - discountAmount + taxAmount);
+  const parsedMerchantGross = merchantChannel ? Math.floor(Number(merchantGrossInput) || 0) : 0;
+  const total = merchantChannel && parsedMerchantGross > 0 ? parsedMerchantGross : menuBaseTotal;
 
   // Order masuk Riwayat hanya bila SUDAH SELESAI (dapur menyelesaikan / kasir
   // menekan "Selesai Pesanan") atau dibatalkan. Order yang baru dibayar (LUNAS)
@@ -564,8 +625,12 @@ export const CashierView: React.FC<CashierViewProps> = ({
     shiftId: currentShift.id,
     customerName,
     notes: currentEditingOrder?.notes,
-    tableNumber: selectedTable !== '-' && selectedTable.trim() !== '' ? selectedTable.trim() : undefined,
-    type: orderType,
+    tableNumber: !merchantChannel && selectedTable !== '-' && selectedTable.trim() !== '' ? selectedTable.trim() : undefined,
+    type: merchantChannel ? 'TAKE_AWAY' : orderType,
+    merchantChannel,
+    merchantOrderCode: merchantChannel && merchantOrderCode.trim() ? merchantOrderCode.trim() : undefined,
+    merchantGrossTotal: merchantChannel && parsedMerchantGross > 0 ? parsedMerchantGross : undefined,
+    paymentMethod: merchantChannel ? merchantChannel : currentEditingOrder?.paymentMethod,
     status: currentEditingOrder?.status || 'NEW',
     paymentStatus: currentEditingOrder?.paymentStatus || 'UNPAID',
     items: cartItems,
@@ -600,11 +665,13 @@ export const CashierView: React.FC<CashierViewProps> = ({
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden bg-[#F8FAFC] font-sans select-none text-[#111827]">
-      {/* Clone header element with orderType, onSelectOrderType, onClearCart, isCondimentsEnabled */}
+      {/* Clone header element with orderType, merchantChannel, onSelectOrderType, onClearCart, isCondimentsEnabled */}
       {React.isValidElement(headerElement)
         ? React.cloneElement(headerElement as React.ReactElement<any>, {
             orderType,
-            onSelectOrderType: isPaidOrder ? () => undefined : setOrderType,
+            merchantChannel,
+            onSelectOrderType: isPaidOrder ? () => undefined : handleSelectOrderTypeMode,
+            onSelectMerchantChannel: isPaidOrder ? () => undefined : handleSelectMerchantMode,
             onClearCart: handleClearCart,
             isCondimentsEnabled,
             onToggleCondiments: isPaidOrder ? () => undefined : toggleCondiments
@@ -751,7 +818,16 @@ export const CashierView: React.FC<CashierViewProps> = ({
                           <span className="rounded-md border border-amber-200 bg-amber-50 px-1 py-0.5 text-[7px] font-black uppercase text-amber-700" title="Order dari shift sebelumnya">Shift lalu</span>
                         )}
                         <span className={`rounded-md border px-1.5 py-0.5 font-mono text-[9px] font-black ${locked ? 'border-slate-200 bg-slate-100 text-slate-500' : 'border-emerald-200 bg-emerald-100/80 text-[#047857]'}`}>
-                          Meja {tableDisplay}
+                          {(() => {
+                            const ordMerchant = resolveOrderMerchantChannel(order);
+                            if (ordMerchant) {
+                              const mMeta = ONLINE_MERCHANT_META[ordMerchant];
+                              return order.merchantOrderCode
+                                ? `${mMeta.shortLabel} · ${order.merchantOrderCode}`
+                                : mMeta.shortLabel;
+                            }
+                            return `Meja ${tableDisplay}`;
+                          })()}
                         </span>
                       </div>
                     </div>
@@ -899,35 +975,120 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 </div>
               )}
 
-              {/* Bottom Row: Customer Name & Table Number Inputs (Matching Pill Aesthetic, Smooth Emerald Focus) */}
+              {/* Compact Channel & Online Merchant Selector (accessible on mobile & desktop) */}
+              <div className="grid grid-cols-5 gap-1 rounded-xl bg-slate-100 p-1">
+                <button
+                  type="button"
+                  disabled={isPaidOrder}
+                  onClick={() => handleSelectOrderTypeMode('DINE_IN')}
+                  className="rounded-lg py-1 text-[10px] font-extrabold transition-all cursor-pointer disabled:cursor-not-allowed"
+                  style={
+                    orderType === 'DINE_IN' && !merchantChannel
+                      ? { background: '#047857', color: '#ffffff' }
+                      : { color: '#475569' }
+                  }
+                >
+                  Dine In
+                </button>
+                <button
+                  type="button"
+                  disabled={isPaidOrder}
+                  onClick={() => handleSelectOrderTypeMode('TAKE_AWAY')}
+                  className="rounded-lg py-1 text-[10px] font-extrabold transition-all cursor-pointer disabled:cursor-not-allowed"
+                  style={
+                    orderType === 'TAKE_AWAY' && !merchantChannel
+                      ? { background: '#047857', color: '#ffffff' }
+                      : { color: '#475569' }
+                  }
+                >
+                  Bungkus
+                </button>
+                {ONLINE_MERCHANT_CHANNELS.map((ch) => {
+                  const meta = ONLINE_MERCHANT_META[ch];
+                  const active = merchantChannel === ch;
+                  return (
+                    <button
+                      key={ch}
+                      type="button"
+                      disabled={isPaidOrder}
+                      onClick={() => handleSelectMerchantMode(active ? undefined : ch)}
+                      className="rounded-lg py-1 text-[10px] font-extrabold transition-all cursor-pointer disabled:cursor-not-allowed"
+                      style={
+                        active
+                          ? { background: meta.activeBg, color: '#ffffff' }
+                          : { color: '#334155' }
+                      }
+                      title={`Order Online ${meta.fullLabel}`}
+                    >
+                      {meta.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {merchantChannel && (
+                <div
+                  className="flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-[10px] font-extrabold"
+                  style={{
+                    background: ONLINE_MERCHANT_META[merchantChannel].badgeBg,
+                    color: ONLINE_MERCHANT_META[merchantChannel].badgeText,
+                    borderColor: ONLINE_MERCHANT_META[merchantChannel].badgeBorder,
+                  }}
+                >
+                  <span className="flex items-center gap-1 truncate">
+                    <Bike className="h-3.5 w-3.5 shrink-0" />
+                    <span>Order {ONLINE_MERCHANT_META[merchantChannel].fullLabel} · Sinkron Stok & Jurnal</span>
+                  </span>
+                </div>
+              )}
+
+              {/* Bottom Row: Customer Name & Table Number / Merchant Order Code Inputs */}
               <div className="grid grid-cols-2 gap-2">
                 <div className="flex items-center bg-slate-50 border border-slate-200 rounded-full px-3 py-1.5 transition-all focus-within:bg-white focus-within:border-[#047857] focus-within:ring-2 focus-within:ring-[#047857]/20">
                   <User className="w-3.5 h-3.5 text-slate-400 mr-1.5 shrink-0" />
                   <input
                     type="text"
                     disabled={isPaidOrder}
-                    placeholder="Nama..."
+                    placeholder={merchantChannel ? 'Driver / Nama...' : 'Nama...'}
                     value={customerName}
                     onChange={(e) => handleCustomerNameChange(e.target.value)}
                     className="w-full text-xs font-extrabold text-[#111827] bg-transparent placeholder:text-slate-400 outline-none border-none ring-0 shadow-none focus:outline-none focus:border-none focus:ring-0 disabled:cursor-not-allowed disabled:text-slate-400"
                     style={{ outline: 'none', border: 'none', boxShadow: 'none' }}
-                    title="Nama Pelanggan"
+                    title={merchantChannel ? 'Nama Driver / Pelanggan Merchant' : 'Nama Pelanggan'}
                   />
                 </div>
 
-                <div className="flex items-center bg-slate-50 border border-slate-200 rounded-full px-3 py-1.5 transition-all focus-within:bg-white focus-within:border-[#047857] focus-within:ring-2 focus-within:ring-[#047857]/20">
-                  <span className="text-[11px] font-extrabold text-[#047857] mr-1.5 shrink-0 select-none">Meja</span>
-                  <input
-                    type="text"
-                    disabled={isPaidOrder}
-                    placeholder="-"
-                    value={selectedTable === '-' ? '' : selectedTable}
-                    onChange={(e) => handleSelectTable(e.target.value)}
-                    className="w-full text-xs font-extrabold text-[#111827] bg-transparent placeholder:text-slate-400 outline-none border-none ring-0 shadow-none focus:outline-none focus:border-none focus:ring-0 disabled:cursor-not-allowed disabled:text-slate-400"
-                    style={{ outline: 'none', border: 'none', boxShadow: 'none' }}
-                    title="Ketik nomor meja (misal: 1, 2, 5, 12B)"
-                  />
-                </div>
+                {merchantChannel ? (
+                  <div className="flex items-center bg-slate-50 border border-slate-200 rounded-full px-3 py-1.5 transition-all focus-within:bg-white focus-within:border-[#047857] focus-within:ring-2 focus-within:ring-[#047857]/20">
+                    <Hash className="w-3.5 h-3.5 text-[#047857] mr-1 shrink-0" />
+                    <input
+                      type="text"
+                      disabled={isPaidOrder}
+                      placeholder="Kode order..."
+                      value={merchantOrderCode}
+                      onChange={(e) => {
+                        if (!isPaidOrder) setMerchantOrderCode(e.target.value);
+                      }}
+                      className="w-full text-xs font-extrabold text-[#111827] bg-transparent placeholder:text-slate-400 outline-none border-none ring-0 shadow-none focus:outline-none focus:border-none focus:ring-0 disabled:cursor-not-allowed disabled:text-slate-400"
+                      style={{ outline: 'none', border: 'none', boxShadow: 'none' }}
+                      title="Nomor / PIN order di aplikasi Grab, Shopee, atau Gojek (opsional)"
+                    />
+                  </div>
+                ) : (
+                  <div className="flex items-center bg-slate-50 border border-slate-200 rounded-full px-3 py-1.5 transition-all focus-within:bg-white focus-within:border-[#047857] focus-within:ring-2 focus-within:ring-[#047857]/20">
+                    <span className="text-[11px] font-extrabold text-[#047857] mr-1.5 shrink-0 select-none">Meja</span>
+                    <input
+                      type="text"
+                      disabled={isPaidOrder}
+                      placeholder="-"
+                      value={selectedTable === '-' ? '' : selectedTable}
+                      onChange={(e) => handleSelectTable(e.target.value)}
+                      className="w-full text-xs font-extrabold text-[#111827] bg-transparent placeholder:text-slate-400 outline-none border-none ring-0 shadow-none focus:outline-none focus:border-none focus:ring-0 disabled:cursor-not-allowed disabled:text-slate-400"
+                      style={{ outline: 'none', border: 'none', boxShadow: 'none' }}
+                      title="Ketik nomor meja (misal: 1, 2, 5, 12B)"
+                    />
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1099,10 +1260,37 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 </label>
               )}
 
-              {/* Subtotal row ONLY rendered if discount or tax > 0 */}
-              {(discountAmount > 0 || taxAmount > 0) && (
+              {merchantChannel && cartItems.length > 0 && (
+                <label className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/60 px-2.5 py-1.5">
+                  <div className="min-w-0">
+                    <span className="block text-[10px] font-black uppercase tracking-wide text-emerald-800">
+                      Kotor {ONLINE_MERCHANT_META[merchantChannel].shortLabel} (Opsional)
+                    </span>
+                    <span className="block truncate text-[9px] font-semibold text-slate-500">
+                      Kosong = harga menu · bisa dikoreksi di Jurnal
+                    </span>
+                  </div>
+                  <div className="flex w-32 shrink-0 items-center rounded-lg border border-emerald-200 bg-white px-2 py-1">
+                    <span className="mr-1 text-[10px] font-black text-slate-400">Rp</span>
+                    <input
+                      type="number"
+                      min="0"
+                      inputMode="numeric"
+                      disabled={isPaidOrder}
+                      placeholder={menuBaseTotal.toLocaleString('id-ID')}
+                      value={merchantGrossInput}
+                      onChange={(e) => setMerchantGrossInput(e.target.value)}
+                      className="w-full bg-transparent text-right font-mono text-xs font-extrabold text-[#111827] outline-none placeholder:text-slate-300 disabled:cursor-not-allowed"
+                      title="Isi bila nominal kotor di aplikasi merchant berbeda dari harga menu POS"
+                    />
+                  </div>
+                </label>
+              )}
+
+              {/* Subtotal row ONLY rendered if discount, tax, or custom merchant gross > 0 */}
+              {(discountAmount > 0 || taxAmount > 0 || (merchantChannel && parsedMerchantGross > 0 && parsedMerchantGross !== subtotal)) && (
                 <div className="flex items-center justify-between text-xs font-bold text-slate-500">
-                  <span>Subtotal</span>
+                  <span>{merchantChannel ? 'Harga Menu POS' : 'Subtotal'}</span>
                   <span className="font-mono text-[#111827] text-xs font-extrabold">
                     Rp {subtotal.toLocaleString('id-ID')}
                   </span>
@@ -1111,7 +1299,9 @@ export const CashierView: React.FC<CashierViewProps> = ({
 
               {/* Highlighted Total Box */}
               <div className="flex items-center justify-between rounded-xl px-2.5 py-2" style={{ background: '#F0FDF4', borderColor: '#A7F3D0', borderWidth: '1px' }}>
-                <span className="text-[11px] font-extrabold uppercase tracking-wide text-[#111827]">Total</span>
+                <span className="text-[11px] font-extrabold uppercase tracking-wide text-[#111827]">
+                  {merchantChannel ? `Kotor ${ONLINE_MERCHANT_META[merchantChannel].shortLabel}` : 'Total'}
+                </span>
                 <span className="text-lg font-extrabold font-mono" style={{ color: '#047857' }}>
                   Rp {total.toLocaleString('id-ID')}
                 </span>
@@ -1179,15 +1369,18 @@ export const CashierView: React.FC<CashierViewProps> = ({
                       if (!acquireSubmitLock()) return;
                       onOpenCheckoutModal(buildCurrentOrderDraft());
                     }}
-                    className="col-span-full flex flex-1 items-center justify-center gap-2 rounded-2xl px-4 py-3 text-xs font-extrabold text-white shadow-md transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="col-span-full flex flex-1 items-center justify-center gap-2 rounded-2xl px-4 py-3 text-xs font-extrabold text-white shadow-sm transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
                     style={{
-                      background: 'linear-gradient(180deg, #059669 0%, #047857 100%)',
+                      background: merchantChannel
+                        ? ONLINE_MERCHANT_META[merchantChannel].activeBg
+                        : 'linear-gradient(180deg, #059669 0%, #047857 100%)',
                       color: '#ffffff',
-                      boxShadow: '0 4px 14px rgba(4, 120, 87, 0.28)'
                     }}
                   >
-                    <CreditCard className="w-4 h-4 text-white" />
-                    <span className="text-[#ffffff]">Bayar</span>
+                    {merchantChannel ? <Bike className="w-4 h-4 text-white" /> : <CreditCard className="w-4 h-4 text-white" />}
+                    <span className="text-[#ffffff]">
+                      {merchantChannel ? `Proses ${ONLINE_MERCHANT_META[merchantChannel].shortLabel}` : 'Bayar'}
+                    </span>
                   </button>
                 )}
               </div>

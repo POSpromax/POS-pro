@@ -9,7 +9,7 @@ import { CheckCircle2 } from 'lucide-react';
 import { Sidebar } from './components/Navigation/Sidebar';
 import { HeaderBar } from './components/Navigation/HeaderBar';
 import { PinAuthModal } from './components/Auth/PinAuthModal';
-import { PaymentModal } from './components/POS/PaymentModal';
+import { PaymentModal, type MerchantPaymentDetails } from './components/POS/PaymentModal';
 import { ThermalReceiptModal } from './components/Printer/ThermalReceiptModal';
 import { CustomerTableManagementModal } from './components/SelfOrder/CustomerTableManagementModal';
 import { QuickTableModal } from './components/Tables/QuickTableModal';
@@ -68,6 +68,15 @@ import { recoverFromAssetVersionError } from './utils/versionRecovery';
 import { BranchRuntimeGuard } from './utils/branchRuntime';
 import { buildOrderItemVariantKey } from './utils/orderItemIdentity';
 import { withEffectiveMenuStock } from './utils/menuStock';
+import {
+  formatPaymentMethodLabel,
+  isCashOrder,
+  isNonCashOrder,
+  isOnlineMerchantOrder,
+  normalizeOnlineMerchantChannel,
+  ONLINE_MERCHANT_META,
+  resolveOrderMerchantChannel,
+} from './utils/merchantChannel';
 
 const lazyWithVersionRecovery = <T extends React.ComponentType<any>>(
   key: string,
@@ -140,6 +149,9 @@ const hasUnsavedOrderChanges = (draft: Partial<Order>, saved: Order): boolean =>
     customerName: draft.customerName || 'Guest',
     tableNumber: draft.tableNumber || '',
     type: draft.type,
+    merchantChannel: resolveOrderMerchantChannel(draft as Order) || '',
+    merchantOrderCode: draft.merchantOrderCode || '',
+    merchantGrossTotal: draft.merchantGrossTotal || 0,
     items: normalizeOrderItemsForComparison(draft.items),
     subtotal: draft.subtotal || 0,
     discount: draft.discount || 0,
@@ -151,6 +163,9 @@ const hasUnsavedOrderChanges = (draft: Partial<Order>, saved: Order): boolean =>
     customerName: saved.customerName || 'Guest',
     tableNumber: saved.tableNumber || '',
     type: saved.type,
+    merchantChannel: resolveOrderMerchantChannel(saved) || '',
+    merchantOrderCode: saved.merchantOrderCode || '',
+    merchantGrossTotal: saved.merchantGrossTotal || 0,
     items: normalizeOrderItemsForComparison(saved.items),
     subtotal: saved.subtotal || 0,
     discount: saved.discount || 0,
@@ -169,9 +184,22 @@ const buildZReportData = (shift: Shift, orders: Order[]): ZReportData => {
   const hasLoadedOrders = paidOrders.length > 0;
   const sum = (predicate: (order: Order) => boolean, value: (order: Order) => number) =>
     paidOrders.filter(predicate).reduce((total, order) => total + value(order), 0);
-  const cashSales = hasLoadedOrders ? sum((order) => order.paymentMethod === 'CASH', (order) => order.total) : shift.cashSales;
-  const qrisSales = sum((order) => order.paymentMethod === 'QRIS', (order) => order.total);
-  const debitSales = sum((order) => order.paymentMethod === 'DEBIT', (order) => order.total);
+  const cashSales = hasLoadedOrders ? sum((order) => isCashOrder(order), (order) => order.total) : shift.cashSales;
+  const qrisSales = hasLoadedOrders ? sum((order) => order.paymentMethod === 'QRIS', (order) => order.total) : 0;
+  const debitSales = hasLoadedOrders ? sum((order) => order.paymentMethod === 'DEBIT', (order) => order.total) : 0;
+  const merchantBreakdown = hasLoadedOrders
+    ? {
+        GRABFOOD: sum((order) => resolveOrderMerchantChannel(order) === 'GRABFOOD', (order) => order.total),
+        SHOPEEFOOD: sum((order) => resolveOrderMerchantChannel(order) === 'SHOPEEFOOD', (order) => order.total),
+        GOFOOD: sum((order) => resolveOrderMerchantChannel(order) === 'GOFOOD', (order) => order.total),
+      }
+    : (shift.merchantBreakdown || { GRABFOOD: 0, SHOPEEFOOD: 0, GOFOOD: 0 });
+  const merchantSales = hasLoadedOrders
+    ? sum((order) => isOnlineMerchantOrder(order), (order) => order.total)
+    : (shift.merchantOmset || 0);
+  const posOmset = hasLoadedOrders
+    ? sum((order) => !isOnlineMerchantOrder(order), (order) => order.total)
+    : (shift.posOmset ?? (shift.grossOmset - (shift.merchantOmset || 0)));
   const grossOmset = hasLoadedOrders ? paidOrders.reduce((total, order) => total + order.total, 0) : shift.grossOmset;
   const expectedCash = shift.expectedCash ?? (shift.initialCash + cashSales + shift.totalIncome - shift.totalExpense);
   const actualCash = shift.actualCash ?? expectedCash;
@@ -181,11 +209,22 @@ const buildZReportData = (shift: Shift, orders: Order[]): ZReportData => {
   const voidOrders = orders.filter((order) => order.status === 'CANCELLED' && order.completedShiftId === shift.id);
 
   return {
-    shift: { ...shift, grossOmset, cashSales },
+    shift: {
+      ...shift,
+      grossOmset,
+      posOmset,
+      cashSales,
+      nonCashSales: hasLoadedOrders ? qrisSales + debitSales : shift.nonCashSales,
+      merchantOmset: merchantSales,
+      merchantBreakdown,
+    },
+    posOmset,
     qrisSales,
     debitSales,
-    totalDiscount: hasLoadedOrders ? paidOrders.reduce((total, order) => total + (order.discount || 0), 0) : 0,
-    totalTax: hasLoadedOrders ? paidOrders.reduce((total, order) => total + (order.tax || 0), 0) : 0,
+    merchantSales,
+    merchantBreakdown,
+    totalDiscount: hasLoadedOrders ? paidOrders.filter((o) => !isOnlineMerchantOrder(o)).reduce((total, order) => total + (order.discount || 0), 0) : 0,
+    totalTax: hasLoadedOrders ? paidOrders.filter((o) => !isOnlineMerchantOrder(o)).reduce((total, order) => total + (order.tax || 0), 0) : 0,
     expectedCash,
     actualCash,
     varianceAmount: shift.varianceAmount ?? actualCash - expectedCash,
@@ -1702,6 +1741,19 @@ export default function App() {
     setTables((existing) => [...existing.filter((table) => table.branchId !== branchId), ...cloudTables]);
   };
 
+  // Segarkan saldo bahan baku cabang setelah pembayaran / void agar angka stok
+  // pada kartu POS & Inventory langsung sinkron (termasuk order merchant online).
+  const refreshBranchRawMaterials = async (branchId = currentBranch.id, branchName = currentBranch.name) => {
+    if (!cloudReadiness.supabase || !branchId) return;
+    const runtimeToken = branchRuntimeGuardRef.current.snapshot(branchId);
+    const mats = await listCloudRawMaterials(branchId);
+    if (!branchRuntimeGuardRef.current.isCurrent(runtimeToken)) return;
+    setRawMaterials((existing) => [
+      ...existing.filter((material) => material.branchId !== branchId),
+      ...mats.map((material) => ({ ...material, branchName })),
+    ]);
+  };
+
   const handleSaveHoldOrder = async (draftOrder: Order) => {
     if (!ensureOpenShift('menyimpan transaksi')) return;
     const persistedOrder = orders.find((order) => order.id === draftOrder.id);
@@ -1750,16 +1802,40 @@ export default function App() {
     setIsPaymentModalOpen(true);
   };
 
-  const handleProcessPayment = async (paymentMethod: PaymentMethod, cashPaid: number, shouldPrint: boolean) => {
+  const handleProcessPayment = async (
+    paymentMethod: PaymentMethod,
+    cashPaid: number,
+    shouldPrint: boolean,
+    merchantDetails?: MerchantPaymentDetails,
+  ) => {
     if (!activeCheckoutOrder) return;
     if (!ensureOpenShift('memproses pembayaran')) return;
 
+    const resolvedMerchant = merchantDetails?.merchantChannel || normalizeOnlineMerchantChannel(paymentMethod);
+    const effectiveGrossTotal = resolvedMerchant && merchantDetails?.merchantGrossTotal && merchantDetails.merchantGrossTotal > 0
+      ? merchantDetails.merchantGrossTotal
+      : (activeCheckoutOrder.total || 0);
+    const effectiveCustomerName = resolvedMerchant && (!activeCheckoutOrder.customerName || activeCheckoutOrder.customerName === 'Guest')
+      ? ONLINE_MERCHANT_META[resolvedMerchant].defaultCustomerName
+      : (activeCheckoutOrder.customerName || 'Guest');
+
     const fullOrder: Order = {
       ...(activeCheckoutOrder as Order),
-      paymentMethod,
+      customerName: effectiveCustomerName,
+      type: resolvedMerchant ? 'TAKE_AWAY' : (activeCheckoutOrder.type || 'DINE_IN'),
+      tableNumber: resolvedMerchant ? '' : (activeCheckoutOrder.tableNumber || ''),
+      merchantChannel: resolvedMerchant,
+      merchantOrderCode: resolvedMerchant
+        ? (merchantDetails?.merchantOrderCode ?? activeCheckoutOrder.merchantOrderCode)
+        : undefined,
+      merchantGrossTotal: resolvedMerchant
+        ? (merchantDetails?.merchantGrossTotal ?? activeCheckoutOrder.merchantGrossTotal)
+        : undefined,
+      total: effectiveGrossTotal,
+      paymentMethod: resolvedMerchant || paymentMethod,
       paymentStatus: 'PAID',
-      cashPaid,
-      change: Math.max(0, cashPaid - (activeCheckoutOrder.total || 0)),
+      cashPaid: resolvedMerchant ? effectiveGrossTotal : cashPaid,
+      change: resolvedMerchant ? 0 : Math.max(0, cashPaid - effectiveGrossTotal),
       status: activeCheckoutOrder.status || 'NEW'
     };
 
@@ -1779,12 +1855,28 @@ export default function App() {
           if (!existingOrder || hasUnsavedOrderChanges(fullOrder, existingOrder)) {
             await submitCloudOrder({ ...fullOrder, paymentStatus: 'UNPAID' });
           }
-          saved = await payCloudOrder(currentBranch.id, fullOrder.id, paymentMethod, cashPaid, currentShift.id);
+          saved = await payCloudOrder(
+            currentBranch.id,
+            fullOrder.id,
+            fullOrder.paymentMethod || paymentMethod,
+            fullOrder.cashPaid || 0,
+            currentShift.id,
+            resolvedMerchant
+              ? {
+                  merchantChannel: resolvedMerchant,
+                  merchantOrderCode: fullOrder.merchantOrderCode,
+                  merchantGrossTotal: fullOrder.merchantGrossTotal,
+                }
+              : undefined,
+          );
         } else {
           saved = await submitCloudOrder(fullOrder);
         }
         setOrders((current) => [saved, ...current.filter((order) => order.id !== fullOrder.id && order.id !== saved.id)]);
-        await refreshBranchTables(saved.branchId);
+        await Promise.all([
+          refreshBranchTables(saved.branchId),
+          refreshBranchRawMaterials(saved.branchId, currentBranch.name).catch(() => undefined),
+        ]);
         try {
           const refreshedShift = await getCloudActiveShift(currentBranch.id);
           if (refreshedShift?.id === currentShift.id) setCurrentShift(refreshedShift);
@@ -1814,7 +1906,7 @@ export default function App() {
     setActiveCheckoutOrder(null);
     setPaymentSuccessSignal({ orderId: fullOrder.id, requestId: Date.now() });
 
-    showPushToast('Pembayaran Lunas!', `Order ${saved.orderNumber} telah dibayar (${paymentMethod}). Disampaikan ke Dapur.`);
+    showPushToast('Pembayaran Lunas!', `Order ${saved.orderNumber} telah dibayar (${formatPaymentMethodLabel(saved.paymentMethod, saved.merchantChannel)}). Disampaikan ke Dapur.`);
     if (profile.soundNotificationsEnabled !== false) {
       playNewOrderSound(profile.soundPembayaranSukses || 'Success Chime');
     }
@@ -1969,6 +2061,7 @@ export default function App() {
         const [authoritative] = await Promise.all([
           getCloudOrder(currentBranch.id, orderId),
           refreshBranchTables(currentBranch.id),
+          refreshBranchRawMaterials(currentBranch.id, currentBranch.name).catch(() => undefined),
         ]);
         if (authoritative) {
           setOrders((current) => [authoritative, ...current.filter((order) => order.id !== authoritative.id)]);
@@ -2834,9 +2927,17 @@ export default function App() {
                 // hanya dipertahankan bila order tak termuat (ordersForShift kosong).
                 // Pakai o.total, konsisten dengan buildZReportData & AnalyticsExportView.
                 if (ordersForShift.length > 0) {
-                  shiftBeingClosed.grossOmset = ordersForShift.reduce((s, o) => s + o.total, 0);
-                  shiftBeingClosed.cashSales = ordersForShift.filter((o) => o.paymentMethod === 'CASH' || !o.paymentMethod).reduce((s, o) => s + o.total, 0);
-                  shiftBeingClosed.nonCashSales = ordersForShift.filter((o) => o.paymentMethod === 'QRIS' || o.paymentMethod === 'DEBIT').reduce((s, o) => s + o.total, 0);
+                  const grab = ordersForShift.filter((o) => resolveOrderMerchantChannel(o) === 'GRABFOOD').reduce((s, o) => s + o.total, 0);
+                  const shopee = ordersForShift.filter((o) => resolveOrderMerchantChannel(o) === 'SHOPEEFOOD').reduce((s, o) => s + o.total, 0);
+                  const gofood = ordersForShift.filter((o) => resolveOrderMerchantChannel(o) === 'GOFOOD').reduce((s, o) => s + o.total, 0);
+                  const merchantTotal = grab + shopee + gofood;
+                  const posTotal = ordersForShift.filter((o) => !isOnlineMerchantOrder(o)).reduce((s, o) => s + o.total, 0);
+                  shiftBeingClosed.grossOmset = posTotal + merchantTotal;
+                  shiftBeingClosed.posOmset = posTotal;
+                  shiftBeingClosed.cashSales = ordersForShift.filter((o) => isCashOrder(o)).reduce((s, o) => s + o.total, 0);
+                  shiftBeingClosed.nonCashSales = ordersForShift.filter((o) => !isOnlineMerchantOrder(o) && isNonCashOrder(o)).reduce((s, o) => s + o.total, 0);
+                  shiftBeingClosed.merchantOmset = merchantTotal;
+                  shiftBeingClosed.merchantBreakdown = { GRABFOOD: grab, SHOPEEFOOD: shopee, GOFOOD: gofood };
                 }
 
                 // Recalculate expense/income from records if shift object shows 0

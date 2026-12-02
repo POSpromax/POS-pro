@@ -4,7 +4,16 @@ import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor } from './requestAu
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ORDER_STATUSES = new Set(['NEW', 'COOKING', 'READY', 'COMPLETED', 'CANCELLED']);
 const PAYMENT_METHODS = new Set(['CASH', 'QRIS', 'DEBIT', 'TRANSFER']);
+const ONLINE_MERCHANT_CHANNELS = new Set(['GRABFOOD', 'SHOPEEFOOD', 'GOFOOD']);
 const DISCOUNT_TYPES = new Set(['NONE', 'STAFF_EATING', 'PROMO', 'VOUCHER', 'SERVICE_RECOVERY', 'OWNER_COMPLIMENTARY', 'OTHER']);
+
+const normalizeMerchantChannel = (value: unknown): 'GRABFOOD' | 'SHOPEEFOOD' | 'GOFOOD' | undefined => {
+  const upper = String(value || '').trim().toUpperCase();
+  if (upper === 'GRAB' || upper === 'GRABFOOD') return 'GRABFOOD';
+  if (upper === 'SHOPEE' || upper === 'SHOPEEFOOD') return 'SHOPEEFOOD';
+  if (upper === 'GOJEK' || upper === 'GOFOOD') return 'GOFOOD';
+  return undefined;
+};
 
 // Endpoint order adalah jalur baca tersibuk. Ambil hanya kolom yang dipetakan
 // ke model klien; select('*') ikut mengirim tenant_id, terminal_id,
@@ -29,14 +38,24 @@ const mapOrder = (row: any, items: any[] = []) => {
       : subtotal > 0 && discount >= subtotal
         ? 'STAFF_EATING'
         : 'PROMO';
+  const merchantChannel = normalizeMerchantChannel(metadata.merchantChannel || row.payment_method);
+  const merchantOrderCode = typeof metadata.merchantOrderCode === 'string' && metadata.merchantOrderCode.trim()
+    ? metadata.merchantOrderCode.trim()
+    : undefined;
+  const merchantGrossTotal = typeof metadata.merchantGrossTotal === 'number' && metadata.merchantGrossTotal > 0
+    ? metadata.merchantGrossTotal
+    : undefined;
   return ({
   id: row.id,
   orderNumber: row.order_number,
   dailyNumber: row.daily_number ?? undefined,
   customerName: row.customer_name || 'Guest',
   notes: metadata.customerNotes || undefined,
-  tableNumber: row.restaurant_tables?.number || row.table_number || metadata.tableNumber || '',
-  type: row.order_type,
+  tableNumber: merchantChannel ? '' : (row.restaurant_tables?.number || row.table_number || metadata.tableNumber || ''),
+  type: merchantChannel ? 'TAKE_AWAY' : row.order_type,
+  merchantChannel,
+  merchantOrderCode,
+  merchantGrossTotal,
   items: items.map((item) => ({
     id: item.id,
     menuId: item.menu_item_id || '',
@@ -53,7 +72,7 @@ const mapOrder = (row: any, items: any[] = []) => {
   discount,
   discountType,
   total: Number(row.total_amount || 0),
-  paymentMethod: row.payment_method || metadata.paymentMethod || undefined,
+  paymentMethod: merchantChannel || row.payment_method || metadata.paymentMethod || undefined,
   paymentStatus: row.payment_status === 'PAID' ? 'PAID' : 'UNPAID',
   cashPaid: row.paid_amount == null ? metadata.cashPaid ?? undefined : Number(row.paid_amount),
   change: row.change_amount == null ? metadata.change ?? undefined : Number(row.change_amount),
@@ -229,7 +248,9 @@ export async function handleOrderRequest(
       if (!UUID_PATTERN.test(String(payload.orderId || ''))) {
         return fail(400, 'ID pesanan tidak valid');
       }
-      if (!PAYMENT_METHODS.has(String(payload.paymentMethod || ''))) {
+      const requestedMethod = String(payload.paymentMethod || '').trim().toUpperCase();
+      const payMerchant = normalizeMerchantChannel(payload.merchantChannel || requestedMethod);
+      if (!payMerchant && !PAYMENT_METHODS.has(requestedMethod)) {
         return fail(400, 'Metode pembayaran tidak valid');
       }
       if (!UUID_PATTERN.test(String(payload.paidShiftId || ''))) {
@@ -247,13 +268,47 @@ export async function handleOrderRequest(
         return fail(400, 'Jumlah pembayaran tidak valid');
       }
 
+      // Bila order tersimpan dibayar sebagai Online Merchant (Grab/Shopee/Gojek),
+      // pastikan order_type = TAKE_AWAY (agar stok kemasan ikut dipotong oleh
+      // deduct_order_inventory) dan metadata merchant tersimpan sebelum finalisasi.
+      if (payMerchant) {
+        const { data: preOrder } = await admin.from('orders')
+          .select('payment_status,notes,total_amount')
+          .eq('id', payload.orderId)
+          .eq('branch_id', branchId)
+          .maybeSingle();
+        if (preOrder && preOrder.payment_status !== 'PAID') {
+          let prevMeta: Record<string, unknown> = {};
+          try { prevMeta = typeof preOrder.notes === 'string' ? JSON.parse(preOrder.notes) : {}; } catch { prevMeta = {}; }
+          const grossOverride = Math.floor(Number(payload.merchantGrossTotal) || 0);
+          const nextMeta = {
+            ...prevMeta,
+            merchantChannel: payMerchant,
+            paymentMethod: payMerchant,
+            tableNumber: null,
+            ...(payload.merchantOrderCode ? { merchantOrderCode: String(payload.merchantOrderCode).trim().slice(0, 60) } : {}),
+            ...(grossOverride > 0 ? { merchantGrossTotal: grossOverride } : {}),
+          };
+          await admin.from('orders').update({
+            order_type: 'TAKE_AWAY',
+            table_id: null,
+            notes: JSON.stringify(nextMeta),
+            ...(grossOverride > 0 ? { total_amount: grossOverride } : {}),
+          }).eq('id', payload.orderId).eq('branch_id', branchId).neq('payment_status', 'PAID');
+        }
+      }
+
+      // Simpan 'TRANSFER' ke kolom DB agar kompatibel penuh dengan constraint
+      // finalize_order_payment / payments.method tanpa perlu migrasi SQL baru.
+      const dbPaymentMethod = payMerchant ? 'TRANSFER' : requestedMethod;
+
       // Call finalize_order_payment RPC
       const { data: paymentResult, error: paymentError } = await admin.rpc(
         'finalize_order_payment',
         {
           p_order_id: payload.orderId,
           p_branch_id: branchId,
-          p_payment_method: payload.paymentMethod,
+          p_payment_method: dbPaymentMethod,
           p_paid_amount: paidAmount,
           p_paid_shift_id: payload.paidShiftId,
           p_cashier_user_id: actor.id,
@@ -630,7 +685,15 @@ export async function handleOrderRequest(
       ? requestedDiscountType
       : 'PROMO';
   const tax = Math.max(0, Math.floor(Number(input.tax) || 0));
-  const total = Math.max(0, subtotal - discount + tax);
+  const merchantChannel = source === 'POS'
+    ? normalizeMerchantChannel(input.merchantChannel || input.paymentMethod)
+    : undefined;
+  const merchantOrderCode = merchantChannel && input.merchantOrderCode
+    ? String(input.merchantOrderCode).trim().slice(0, 60)
+    : undefined;
+  const baseTotal = Math.max(0, subtotal - discount + tax);
+  const requestedMerchantGross = merchantChannel ? Math.floor(Number(input.merchantGrossTotal) || 0) : 0;
+  const total = merchantChannel && requestedMerchantGross > 0 ? requestedMerchantGross : baseTotal;
   const orderNumber = `${source === 'SELF_ORDER' ? 'SO' : 'POS'}-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
   // Kunci idempotensi. Utamakan clientRequestId dari terminal: kasir mengirim
   // UUID yang STABIL untuk satu bill, sehingga percobaan ulang setelah jaringan
@@ -646,28 +709,35 @@ export async function handleOrderRequest(
   const paymentStatus = source === 'SELF_ORDER'
     ? 'UNPAID'
     : input.paymentStatus === 'PAID' ? 'PAID' : 'UNPAID';
-  const paymentMethod = PAYMENT_METHODS.has(String(input.paymentMethod)) ? String(input.paymentMethod) : null;
+  const rawPaymentMethod = String(input.paymentMethod || '').trim().toUpperCase();
+  const dbPaymentMethod = merchantChannel
+    ? 'TRANSFER'
+    : (PAYMENT_METHODS.has(rawPaymentMethod) ? rawPaymentMethod : null);
   const rawCashPaid = Math.floor(Number(input.cashPaid));
-  const cashPaid = Number.isFinite(rawCashPaid) && rawCashPaid > 0 ? rawCashPaid : null;
+  const cashPaid = merchantChannel
+    ? (paymentStatus === 'PAID' ? total : null)
+    : (Number.isFinite(rawCashPaid) && rawCashPaid > 0 ? rawCashPaid : null);
   // Kembalian dihitung ulang di server; angka dari browser tidak dipercaya.
-  const change = cashPaid !== null && cashPaid >= total ? cashPaid - total : null;
+  const change = !merchantChannel && cashPaid !== null && cashPaid >= total ? cashPaid - total : 0;
 
-  const tableNumStr = input.tableNumber && input.tableNumber !== '-' ? String(input.tableNumber).trim() : null;
+  const effectiveTable = merchantChannel ? null : table;
+  const tableNumStr = !merchantChannel && input.tableNumber && input.tableNumber !== '-' ? String(input.tableNumber).trim() : null;
 
   const orderPayload = {
     order_id: existingOrderId || null,
     tenant_id: branch.tenant_id,
     branch_id: branchId,
-    table_id: table?.id || null,
+    table_id: effectiveTable?.id || null,
     table_number: tableNumStr,
     cashier_user_id: actor?.id || null,
     client_request_id: clientRequestId,
     order_number: orderNumber,
     source,
-    order_type: input.type === 'TAKE_AWAY' ? 'TAKE_AWAY' : 'DINE_IN',
+    // Order online merchant selalu TAKE_AWAY agar stok kemasan & resep terpotong otomatis.
+    order_type: merchantChannel || input.type === 'TAKE_AWAY' ? 'TAKE_AWAY' : 'DINE_IN',
     status: ORDER_STATUSES.has(input.status) ? input.status : 'NEW',
     payment_status: paymentStatus,
-    customer_name: String(input.customerName || 'Guest').trim().slice(0, 100),
+    customer_name: String(input.customerName || (merchantChannel ? ONLINE_MERCHANT_CHANNELS.has(merchantChannel) && merchantChannel : 'Guest') || 'Guest').trim().slice(0, 100),
     subtotal_amount: subtotal,
     discount_amount: discount,
     tax_amount: tax,
@@ -675,7 +745,10 @@ export async function handleOrderRequest(
     notes: JSON.stringify({
       cashierName: actor?.name || 'Self Order',
       shiftId: input.shiftId || selfOrderShiftId || '',
-      paymentMethod,
+      paymentMethod: merchantChannel || dbPaymentMethod,
+      merchantChannel,
+      merchantOrderCode,
+      merchantGrossTotal: merchantChannel && requestedMerchantGross > 0 ? requestedMerchantGross : undefined,
       cashPaid,
       change,
       tableNumber: tableNumStr,
@@ -683,7 +756,7 @@ export async function handleOrderRequest(
       discountType,
       condimentsEnabled,
     }),
-    payment_method: paymentMethod,
+    payment_method: dbPaymentMethod,
     paid_amount: cashPaid,
     change_amount: change,
     shift_id: input.shiftId ? String(input.shiftId).slice(0, 100) : (selfOrderShiftId || null),
@@ -694,7 +767,7 @@ export async function handleOrderRequest(
   // lalu dibayar ulang tetap menghasilkan satu baris payments.
   const paymentPayload = paymentStatus === 'PAID' && total > 0
     ? {
-        method: paymentMethod || 'CASH',
+        method: dbPaymentMethod || 'CASH',
         amount: total,
         paid_amount: cashPaid,
         processed_by: actor?.id || null,
@@ -722,14 +795,14 @@ export async function handleOrderRequest(
     return fail(500, 'Pesanan gagal disimpan');
   }
 
-  if (table?.id && source !== 'SELF_ORDER') {
+  if (effectiveTable?.id && source !== 'SELF_ORDER') {
     const isClosed = paymentStatus === 'PAID' && orderPayload.status === 'COMPLETED';
     const tableUpdate = isClosed
       ? await admin.from('restaurant_tables').update({
         status: 'DISABLED', self_order_enabled: false, active_order_id: null,
-      }).eq('id', table.id).eq('branch_id', branchId)
+      }).eq('id', effectiveTable.id).eq('branch_id', branchId)
       : await admin.from('restaurant_tables').update({ status: 'OCCUPIED', active_order_id: savedOrderId })
-        .eq('id', table.id).eq('branch_id', branchId);
+        .eq('id', effectiveTable.id).eq('branch_id', branchId);
     if (tableUpdate.error) {
       return fail(500, 'Pesanan tersimpan, tetapi status meja belum tersinkron. Muat ulang lalu coba lagi.');
     }

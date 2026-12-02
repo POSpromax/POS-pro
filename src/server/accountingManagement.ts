@@ -49,6 +49,7 @@ const DEFAULT_COA: DefaultAccount[] = [
   { code: '6-6000', name: 'Beban Pemasaran & Promosi', type: 'EXPENSE', normal: 'DEBIT' },
   { code: '6-7000', name: 'Beban Transportasi', type: 'EXPENSE', normal: 'DEBIT' },
   { code: '6-8000', name: 'Beban Administrasi & Bank', type: 'EXPENSE', normal: 'DEBIT' },
+  { code: '6-8100', name: 'Beban Komisi & Potongan Merchant', type: 'EXPENSE', normal: 'DEBIT', system: true },
   { code: '6-9000', name: 'Beban Lain-lain', type: 'EXPENSE', normal: 'DEBIT' },
 ];
 
@@ -136,14 +137,45 @@ const localDateKey = (iso: string, timeZone: string) => {
   return `${map.year}-${map.month}-${map.day}`;
 };
 
+export type OnlineMerchantCode = 'GRABFOOD' | 'SHOPEEFOOD' | 'GOFOOD';
+
+const MERCHANT_RECOMMENDATION_LABELS: Record<OnlineMerchantCode, string> = {
+  GRABFOOD: 'GrabFood',
+  SHOPEEFOOD: 'ShopeeFood',
+  GOFOOD: 'GoFood (Gojek)',
+};
+
+const extractOrderMerchantChannel = (row: any): OnlineMerchantCode | null => {
+  const normalize = (v: unknown): OnlineMerchantCode | null => {
+    const upper = String(v || '').trim().toUpperCase();
+    if (upper === 'GRAB' || upper === 'GRABFOOD') return 'GRABFOOD';
+    if (upper === 'SHOPEE' || upper === 'SHOPEEFOOD') return 'SHOPEEFOOD';
+    if (upper === 'GOJEK' || upper === 'GOFOOD') return 'GOFOOD';
+    return null;
+  };
+  const fromMethod = normalize(row?.payment_method);
+  if (fromMethod) return fromMethod;
+  if (typeof row?.notes === 'string' && row.notes.startsWith('{')) {
+    try {
+      const meta = JSON.parse(row.notes);
+      return normalize(meta?.merchantChannel || meta?.paymentMethod);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+};
+
 export interface JournalRecommendation {
   id: string;
-  kind: 'SALES' | 'EXPENSE' | 'INCOME' | 'PAYROLL' | 'STAFF_MEAL' | 'INVENTORY';
+  kind: 'SALES' | 'MERCHANT_SALES' | 'EXPENSE' | 'INCOME' | 'PAYROLL' | 'STAFF_MEAL' | 'INVENTORY';
   source: string;
   sourceId: string;
   date: string;
   title: string;
   amount: number;
+  merchantChannel?: OnlineMerchantCode;
+  orderCount?: number;
   lines: Array<{ code: string; debit: number; credit: number }>;
 }
 
@@ -211,7 +243,7 @@ async function buildRecommendations(
 
   const [postedRes, ordersRes, expenseRes, payrollRes] = await Promise.all([
     admin.from('journal_entries').select('source_id').eq('branch_id', branchId).eq('status', 'POSTED').not('source_id', 'is', null),
-    admin.from('orders').select('id,created_at,payment_method,total_amount,subtotal_amount,discount_amount')
+    admin.from('orders').select('id,created_at,payment_method,total_amount,subtotal_amount,discount_amount,notes')
       .eq('branch_id', branchId).eq('payment_status', 'PAID').neq('status', 'CANCELLED')
       .gte('created_at', rangeFrom).lte('created_at', rangeTo),
     admin.from('expense_income_records').select('id,record_type,amount,description,created_at')
@@ -230,13 +262,25 @@ async function buildRecommendations(
   (dismissedRows || []).forEach((row: any) => posted.add(row.source_id));
   const recommendations: JournalRecommendation[] = [];
 
-  // 1) Penjualan agregat per hari (dalam bulan periode).
+  // 1a) Penjualan outlet reguler per hari (di luar online merchant) &
+  // 1b) Penjualan Online Merchant dipisahkan PER MERCHANT (GrabFood, ShopeeFood, GoFood)
+  //     sebagai penghasilan kotor sementara agar dapat dikoreksi per merchant sebelum posting.
   const byDay = new Map<string, { cash: number; nonCash: number }>();
+  const byMerchantDay = new Map<string, { dateKey: string; channel: OnlineMerchantCode; gross: number; count: number }>();
   (ordersRes.data || []).forEach((row: any) => {
     const dateKey = localDateKey(row.created_at, timeZone);
     if (dateKey.slice(0, 7) !== period) return;
     const total = Number(row.total_amount || 0);
     if (total <= 0) return;
+    const merchantChannel = extractOrderMerchantChannel(row);
+    if (merchantChannel) {
+      const mKey = `${dateKey}|${merchantChannel}`;
+      const mBucket = byMerchantDay.get(mKey) || { dateKey, channel: merchantChannel, gross: 0, count: 0 };
+      mBucket.gross += total;
+      mBucket.count += 1;
+      byMerchantDay.set(mKey, mBucket);
+      return;
+    }
     const method = String(row.payment_method || 'CASH').toUpperCase();
     const bucket = byDay.get(dateKey) || { cash: 0, nonCash: 0 };
     if (method === 'CASH' || method === '') bucket.cash += total;
@@ -254,10 +298,38 @@ async function buildRecommendations(
     lines.push({ code: '4-1000', debit: 0, credit: total });
     recommendations.push({
       id: sourceId, kind: 'SALES', source: 'SALES', sourceId, date: dateKey,
-      title: `Penjualan ${new Date(`${dateKey}T00:00:00`).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}`,
+      title: `Penjualan Outlet ${new Date(`${dateKey}T00:00:00`).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}`,
       amount: total, lines,
     });
   });
+
+  [...byMerchantDay.values()]
+    .sort((a, b) => a.dateKey.localeCompare(b.dateKey) || a.channel.localeCompare(b.channel))
+    .forEach((entry) => {
+      const sourceId = `SALES_MERCHANT:${entry.channel}:${entry.dateKey}`;
+      if (posted.has(sourceId) || entry.gross <= 0) return;
+      const formattedDate = new Date(`${entry.dateKey}T00:00:00`).toLocaleDateString('id-ID', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      });
+      const merchantLabel = MERCHANT_RECOMMENDATION_LABELS[entry.channel];
+      recommendations.push({
+        id: sourceId,
+        kind: 'MERCHANT_SALES',
+        source: 'SALES',
+        sourceId,
+        date: entry.dateKey,
+        merchantChannel: entry.channel,
+        orderCount: entry.count,
+        title: `Penjualan Merchant ${merchantLabel} · ${formattedDate} (${entry.count} order)`,
+        amount: entry.gross,
+        lines: [
+          { code: '1-1100', debit: entry.gross, credit: 0 },
+          { code: '4-1000', debit: 0, credit: entry.gross },
+        ],
+      });
+    });
 
   // 2) Biaya & pemasukan operasional (per catatan).
   (expenseRes.data || []).forEach((row: any) => {

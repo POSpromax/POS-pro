@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Menu, Grid2X2, Printer, Search, Store, Utensils, ShoppingBag, Trash2 } from 'lucide-react';
-import { Branch, PrinterConfig, UserAccount, RestaurantTable, Order, OrderType } from '../../types/pos';
+import { Menu, Grid2X2, Printer, Search, Store, Utensils, ShoppingBag, Trash2, Bike } from 'lucide-react';
+import { Branch, PrinterConfig, UserAccount, RestaurantTable, Order, OrderType, OnlineMerchantChannel } from '../../types/pos';
+import { ONLINE_MERCHANT_CHANNELS, ONLINE_MERCHANT_META } from '../../utils/merchantChannel';
 
 interface HeaderBarProps {
   systemPortal?: 'KASIR' | 'OWNER';
@@ -25,6 +26,8 @@ interface HeaderBarProps {
   activeTab?: string;
   orderType?: OrderType;
   onSelectOrderType?: (type: OrderType) => void;
+  merchantChannel?: OnlineMerchantChannel;
+  onSelectMerchantChannel?: (channel: OnlineMerchantChannel | undefined) => void;
   onClearCart?: () => void;
   isCondimentsEnabled?: boolean;
   onToggleCondiments?: () => void;
@@ -54,6 +57,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   activeTab = 'pos',
   orderType = 'DINE_IN',
   onSelectOrderType,
+  merchantChannel,
+  onSelectMerchantChannel,
   onClearCart,
   isCondimentsEnabled = true,
   onToggleCondiments,
@@ -277,10 +282,13 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           {/* Dine In Pill Button (Solid Emerald Green #047857 when active) */}
           <button
             type="button"
-            onClick={() => onSelectOrderType?.('DINE_IN')}
-            className="flex items-center gap-1.5 font-extrabold text-[11px] sm:text-xs px-3.5 py-1.5 rounded-full transition-all cursor-pointer shrink-0 whitespace-nowrap h-8"
+            onClick={() => {
+              onSelectMerchantChannel?.(undefined);
+              onSelectOrderType?.('DINE_IN');
+            }}
+            className="flex items-center gap-1.5 font-extrabold text-[11px] sm:text-xs px-3 py-1.5 rounded-full transition-all cursor-pointer shrink-0 whitespace-nowrap h-8"
             style={
-              orderType === 'DINE_IN'
+              orderType === 'DINE_IN' && !merchantChannel
                 ? {
                     background: 'linear-gradient(180deg, #059669 0%, #047857 100%)',
                     color: '#ffffff',
@@ -294,17 +302,20 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   }
             }
           >
-            <Utensils className="h-3.5 w-3.5" style={{ color: orderType === 'DINE_IN' ? '#ffffff' : '#111827' }} />
+            <Utensils className="h-3.5 w-3.5" style={{ color: orderType === 'DINE_IN' && !merchantChannel ? '#ffffff' : '#111827' }} />
             <span>Dine In</span>
           </button>
 
           {/* Take Away Pill Button */}
           <button
             type="button"
-            onClick={() => onSelectOrderType?.('TAKE_AWAY')}
-            className="flex items-center gap-1.5 font-extrabold text-[11px] sm:text-xs px-3.5 py-1.5 rounded-full transition-all cursor-pointer shrink-0 whitespace-nowrap h-8"
+            onClick={() => {
+              onSelectMerchantChannel?.(undefined);
+              onSelectOrderType?.('TAKE_AWAY');
+            }}
+            className="flex items-center gap-1.5 font-extrabold text-[11px] sm:text-xs px-3 py-1.5 rounded-full transition-all cursor-pointer shrink-0 whitespace-nowrap h-8"
             style={
-              orderType === 'TAKE_AWAY'
+              orderType === 'TAKE_AWAY' && !merchantChannel
                 ? {
                     background: 'linear-gradient(180deg, #059669 0%, #047857 100%)',
                     color: '#ffffff',
@@ -318,9 +329,42 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   }
             }
           >
-            <ShoppingBag className="h-3.5 w-3.5" style={{ color: orderType === 'TAKE_AWAY' ? '#ffffff' : '#111827' }} />
+            <ShoppingBag className="h-3.5 w-3.5" style={{ color: orderType === 'TAKE_AWAY' && !merchantChannel ? '#ffffff' : '#111827' }} />
             <span>Take Away</span>
           </button>
+
+          {/* Quick Online Merchant Pills: Grab, Shopee, Gojek */}
+          <div className="flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 p-0.5 shrink-0">
+            {ONLINE_MERCHANT_CHANNELS.map((channel) => {
+              const meta = ONLINE_MERCHANT_META[channel];
+              const active = merchantChannel === channel;
+              return (
+                <button
+                  key={channel}
+                  type="button"
+                  onClick={() => onSelectMerchantChannel?.(active ? undefined : channel)}
+                  title={`Order Online ${meta.fullLabel} — sinkron stok & jurnal merchant`}
+                  className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-extrabold transition-all cursor-pointer whitespace-nowrap h-7"
+                  style={
+                    active
+                      ? {
+                          background: meta.activeBg,
+                          color: '#ffffff',
+                          border: `1px solid ${meta.activeBorder}`,
+                        }
+                      : {
+                          background: 'transparent',
+                          color: '#334155',
+                          border: '1px solid transparent',
+                        }
+                  }
+                >
+                  <Bike className="h-3 w-3 shrink-0" style={{ color: active ? '#ffffff' : meta.badgeText }} />
+                  <span>{meta.shortLabel}</span>
+                </button>
+              );
+            })}
+          </div>
 
           {/* Clear Cart / Trash Square Button */}
           <button

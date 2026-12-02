@@ -8,6 +8,29 @@ const ACTIVE_STATUSES = ['OPEN', 'HANDOVER'];
 const ALLOWED_ROLES = new Set(['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN', 'KASIR', 'KITCHEN']);
 const SHIFT_MUTATION_ROLES = new Set(['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN', 'KASIR']);
 
+type ShiftMerchantCode = 'GRABFOOD' | 'SHOPEEFOOD' | 'GOFOOD';
+
+const resolveShiftSaleMerchant = (method?: unknown, notes?: unknown): ShiftMerchantCode | null => {
+  const normalize = (val: unknown): ShiftMerchantCode | null => {
+    const upper = String(val || '').trim().toUpperCase();
+    if (upper === 'GRAB' || upper === 'GRABFOOD') return 'GRABFOOD';
+    if (upper === 'SHOPEE' || upper === 'SHOPEEFOOD') return 'SHOPEEFOOD';
+    if (upper === 'GOJEK' || upper === 'GOFOOD') return 'GOFOOD';
+    return null;
+  };
+  const byMethod = normalize(method);
+  if (byMethod) return byMethod;
+  if (typeof notes === 'string' && notes.startsWith('{')) {
+    try {
+      const meta = JSON.parse(notes);
+      return normalize(meta?.merchantChannel || meta?.paymentMethod);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+};
+
 export interface ShiftRequestResult {
   status: number;
   data: unknown;
@@ -44,7 +67,7 @@ async function readActiveShift(branchId: string, admin: SupabaseClient) {
 async function aggregateShiftMetrics(shiftId: string, branchId: string, admin: SupabaseClient) {
   const [paymentResult, cashResult] = await Promise.all([
     admin.from('payments')
-      .select('amount,method,orders!inner(status)')
+      .select('amount,method,orders!inner(status,notes)')
       .eq('branch_id', branchId)
       .eq('shift_id', shiftId)
       .eq('status', 'PAID')
@@ -57,30 +80,52 @@ async function aggregateShiftMetrics(shiftId: string, branchId: string, admin: S
   ]);
   if (cashResult.error) throw cashResult.error;
 
-  let sales = (paymentResult.data || []).map((payment: any) => ({
-    amount: Number(payment.amount || 0),
-    method: payment.method,
-  }));
+  let sales = (paymentResult.data || []).map((payment: any) => {
+    const ord = Array.isArray(payment.orders) ? payment.orders[0] : payment.orders;
+    return {
+      amount: Number(payment.amount || 0),
+      method: payment.method,
+      notes: ord?.notes,
+    };
+  });
   if (paymentResult.error) {
     // Fallback sampai migrasi paid_shift_id/payment.shift_id diterapkan.
     const { data: orders, error } = await admin.from('orders')
-      .select('total_amount,payment_method')
+      .select('total_amount,payment_method,notes')
       .eq('branch_id', branchId)
       .eq('shift_id', shiftId)
       .eq('payment_status', 'PAID')
       .neq('status', 'CANCELLED');
     if (error) throw error;
-    sales = (orders || []).map((order) => ({ amount: Number(order.total_amount || 0), method: order.payment_method }));
+    sales = (orders || []).map((order: any) => ({
+      amount: Number(order.total_amount || 0),
+      method: order.payment_method,
+      notes: order.notes,
+    }));
   }
 
   let grossOmset = 0;
+  let posOmset = 0;
   let cashSales = 0;
   let nonCashSales = 0;
+  let merchantOmset = 0;
+  const merchantBreakdown: Record<ShiftMerchantCode, number> = {
+    GRABFOOD: 0,
+    SHOPEEFOOD: 0,
+    GOFOOD: 0,
+  };
   for (const sale of sales) {
     const amount = sale.amount;
     grossOmset += amount;
-    if (sale.method === 'CASH') cashSales += amount;
-    else nonCashSales += amount;
+    const merchant = resolveShiftSaleMerchant(sale.method, sale.notes);
+    if (merchant) {
+      merchantOmset += amount;
+      merchantBreakdown[merchant] += amount;
+    } else {
+      posOmset += amount;
+      if (sale.method === 'CASH' || !sale.method) cashSales += amount;
+      else nonCashSales += amount;
+    }
   }
 
   let totalExpense = 0;
@@ -91,7 +136,7 @@ async function aggregateShiftMetrics(shiftId: string, branchId: string, admin: S
     else if (record.record_type === 'INCOME') totalIncome += amount;
   }
 
-  return { grossOmset, cashSales, nonCashSales, totalExpense, totalIncome };
+  return { grossOmset, posOmset, cashSales, nonCashSales, merchantOmset, merchantBreakdown, totalExpense, totalIncome };
 }
 
 /**
@@ -115,7 +160,7 @@ async function mapShiftsBatch(rows: any[], branchId: string, admin: SupabaseClie
       ? admin.from('branch_members').select('user_id,role').eq('branch_id', branchId).in('user_id', userIds)
       : Promise.resolve({ data: [], error: null }),
     admin.from('payments')
-      .select('shift_id,amount,method,orders!inner(status)')
+      .select('shift_id,amount,method,orders!inner(status,notes)')
       .eq('branch_id', branchId)
       .in('shift_id', shiftIds)
       .eq('status', 'PAID')
@@ -130,30 +175,71 @@ async function mapShiftsBatch(rows: any[], branchId: string, admin: SupabaseClie
   const roles = new Map((membersRes.data || []).map((r: any) => [r.user_id, r.role]));
 
   // Fallback bila kolom payments.shift_id belum ada (migrasi lama).
-  let salesRows: Array<{ shift_id: string; amount: number; method: string }> = [];
+  let salesRows: Array<{ shift_id: string; amount: number; method: string; notes?: string }> = [];
   if (paymentsRes.error) {
     const { data: orders } = await admin.from('orders')
-      .select('shift_id,total_amount,payment_method')
+      .select('shift_id,total_amount,payment_method,notes')
       .eq('branch_id', branchId)
       .in('shift_id', shiftIds)
       .eq('payment_status', 'PAID')
       .neq('status', 'CANCELLED');
-    salesRows = (orders || []).map((o: any) => ({ shift_id: o.shift_id, amount: Number(o.total_amount || 0), method: o.payment_method }));
+    salesRows = (orders || []).map((o: any) => ({
+      shift_id: o.shift_id,
+      amount: Number(o.total_amount || 0),
+      method: o.payment_method,
+      notes: o.notes,
+    }));
   } else {
-    salesRows = (paymentsRes.data || []).map((p: any) => ({ shift_id: p.shift_id, amount: Number(p.amount || 0), method: p.method }));
+    salesRows = (paymentsRes.data || []).map((p: any) => {
+      const ord = Array.isArray(p.orders) ? p.orders[0] : p.orders;
+      return {
+        shift_id: p.shift_id,
+        amount: Number(p.amount || 0),
+        method: p.method,
+        notes: ord?.notes,
+      };
+    });
   }
 
-  const metrics = new Map<string, { grossOmset: number; cashSales: number; nonCashSales: number; totalExpense: number; totalIncome: number }>();
+  type ShiftMetricBucket = {
+    grossOmset: number;
+    posOmset: number;
+    cashSales: number;
+    nonCashSales: number;
+    merchantOmset: number;
+    merchantBreakdown: Record<ShiftMerchantCode, number>;
+    totalExpense: number;
+    totalIncome: number;
+  };
+  const emptyBucket = (): ShiftMetricBucket => ({
+    grossOmset: 0,
+    posOmset: 0,
+    cashSales: 0,
+    nonCashSales: 0,
+    merchantOmset: 0,
+    merchantBreakdown: { GRABFOOD: 0, SHOPEEFOOD: 0, GOFOOD: 0 },
+    totalExpense: 0,
+    totalIncome: 0,
+  });
+  const metrics = new Map<string, ShiftMetricBucket>();
   const bucket = (id: string) => {
     let m = metrics.get(id);
-    if (!m) { m = { grossOmset: 0, cashSales: 0, nonCashSales: 0, totalExpense: 0, totalIncome: 0 }; metrics.set(id, m); }
+    if (!m) { m = emptyBucket(); metrics.set(id, m); }
     return m;
   };
   salesRows.forEach((s) => {
     if (!s.shift_id) return;
     const m = bucket(s.shift_id);
     m.grossOmset += s.amount;
-    if (s.method === 'CASH') m.cashSales += s.amount; else m.nonCashSales += s.amount;
+    const merchant = resolveShiftSaleMerchant(s.method, s.notes);
+    if (merchant) {
+      m.merchantOmset += s.amount;
+      m.merchantBreakdown[merchant] += s.amount;
+    } else {
+      m.posOmset += s.amount;
+      if (s.method === 'CASH' || !s.method) m.cashSales += s.amount;
+      else m.nonCashSales += s.amount;
+    }
   });
   (expensesRes.data || []).forEach((r: any) => {
     if (!r.shift_id) return;
@@ -174,7 +260,7 @@ async function mapShiftsBatch(rows: any[], branchId: string, admin: SupabaseClie
     startTime: row.opened_at,
     endTime: row.closed_at || undefined,
     initialCash: Number(row.opening_cash || 0),
-    ...(metrics.get(row.id) || { grossOmset: 0, cashSales: 0, nonCashSales: 0, totalExpense: 0, totalIncome: 0 }),
+    ...(metrics.get(row.id) || emptyBucket()),
     status: row.status === 'CLOSED' ? 'CLOSED' : 'OPEN',
     notes: row.variance_reason || undefined,
     actualCash: row.actual_cash == null ? undefined : Number(row.actual_cash),

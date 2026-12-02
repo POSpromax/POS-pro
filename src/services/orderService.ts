@@ -1,4 +1,4 @@
-import type { Order, OrderStatus, PaymentMethod } from '../types/pos';
+import type { OnlineMerchantChannel, Order, OrderStatus, PaymentMethod } from '../types/pos';
 import { ensureRealtimeAuth, getSupabase, isSupabaseConfigured } from '../lib/supabase';
 
 async function token(): Promise<string> {
@@ -104,6 +104,11 @@ export const payCloudOrder = (
   paymentMethod: PaymentMethod,
   paidAmount: number,
   paidShiftId: string,
+  merchantDetails?: {
+    merchantChannel?: OnlineMerchantChannel;
+    merchantOrderCode?: string;
+    merchantGrossTotal?: number;
+  },
 ): Promise<Order> =>
   request<Order>('/api/orders', {
     method: 'PATCH',
@@ -113,6 +118,11 @@ export const payCloudOrder = (
       paymentMethod,
       paidAmount,
       paidShiftId,
+      ...(merchantDetails?.merchantChannel ? {
+        merchantChannel: merchantDetails.merchantChannel,
+        merchantOrderCode: merchantDetails.merchantOrderCode,
+        merchantGrossTotal: merchantDetails.merchantGrossTotal,
+      } : {}),
       action: 'PAY', // Distinguish from status updates (COOKING, READY, COMPLETED, CANCELLED)
     }),
   });

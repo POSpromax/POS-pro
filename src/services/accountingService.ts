@@ -80,12 +80,14 @@ export const loadAccounting = (branchId: string, period: string, scope?: 'ALL'):
 
 export interface JournalRecommendation {
   id: string;
-  kind: 'SALES' | 'EXPENSE' | 'INCOME' | 'PAYROLL' | 'STAFF_MEAL' | 'INVENTORY';
+  kind: 'SALES' | 'MERCHANT_SALES' | 'EXPENSE' | 'INCOME' | 'PAYROLL' | 'STAFF_MEAL' | 'INVENTORY';
   source: string;
   sourceId: string;
   date: string;
   title: string;
   amount: number;
+  merchantChannel?: 'GRABFOOD' | 'SHOPEEFOOD' | 'GOFOOD';
+  orderCount?: number;
   lines: Array<{ code: string; debit: number; credit: number }>;
 }
 

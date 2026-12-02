@@ -183,7 +183,8 @@ export interface OrderItem {
 }
 
 export type OrderType = 'DINE_IN' | 'TAKE_AWAY';
-export type PaymentMethod = 'CASH' | 'QRIS' | 'DEBIT';
+export type OnlineMerchantChannel = 'GRABFOOD' | 'SHOPEEFOOD' | 'GOFOOD';
+export type PaymentMethod = 'CASH' | 'QRIS' | 'DEBIT' | 'TRANSFER' | OnlineMerchantChannel;
 export type OrderStatus = 'NEW' | 'COOKING' | 'READY' | 'COMPLETED' | 'CANCELLED';
 export type DiscountType = 'NONE' | 'STAFF_EATING' | 'PROMO' | 'VOUCHER' | 'SERVICE_RECOVERY' | 'OWNER_COMPLIMENTARY' | 'OTHER';
 
@@ -198,6 +199,10 @@ export interface Order {
   notes?: string;
   tableNumber: string;
   type: OrderType;
+  merchantChannel?: OnlineMerchantChannel;
+  merchantOrderCode?: string;
+  // Penghasilan kotor sementara sesuai aplikasi merchant (bila berbeda dari harga POS normal).
+  merchantGrossTotal?: number;
   items: OrderItem[];
   subtotal: number;
   tax: number;
@@ -238,8 +243,11 @@ export interface Shift {
   endTime?: string;
   initialCash: number;
   grossOmset: number;
+  posOmset?: number;
   cashSales: number;
   nonCashSales: number;
+  merchantOmset?: number;
+  merchantBreakdown?: Record<OnlineMerchantChannel, number>;
   totalExpense: number;
   totalIncome: number;
   status: 'OPEN' | 'CLOSED';

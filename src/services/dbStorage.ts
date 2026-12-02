@@ -566,10 +566,20 @@ export class DBStorage {
     const shift = this.getCurrentShift();
     if (shift.status === 'OPEN') {
       shift.grossOmset += order.total;
-      if (order.paymentMethod === 'CASH') {
-        shift.cashSales += order.total;
+      if (order.merchantChannel) {
+        shift.merchantOmset = (shift.merchantOmset || 0) + order.total;
+        const prev = shift.merchantBreakdown || { GRABFOOD: 0, SHOPEEFOOD: 0, GOFOOD: 0 };
+        shift.merchantBreakdown = {
+          ...prev,
+          [order.merchantChannel]: (prev[order.merchantChannel] || 0) + order.total,
+        };
       } else {
-        shift.nonCashSales += order.total;
+        shift.posOmset = (shift.posOmset || 0) + order.total;
+        if (order.paymentMethod === 'CASH' || !order.paymentMethod) {
+          shift.cashSales += order.total;
+        } else {
+          shift.nonCashSales += order.total;
+        }
       }
       setStoredItem(STORAGE_KEYS.CURRENT_SHIFT, shift);
     }
@@ -609,8 +619,8 @@ export class DBStorage {
     );
     if (shiftOrders.length > 0) {
       const calcGross = shiftOrders.reduce((s, o) => s + (o.subtotal || o.total), 0);
-      const calcCash  = shiftOrders.filter((o) => o.paymentMethod === 'CASH' || !o.paymentMethod).reduce((s, o) => s + o.total, 0);
-      const calcNonCash = shiftOrders.filter((o) => o.paymentMethod === 'QRIS' || o.paymentMethod === 'DEBIT').reduce((s, o) => s + o.total, 0);
+      const calcCash  = shiftOrders.filter((o) => (!o.paymentMethod || o.paymentMethod === 'CASH') && !o.merchantChannel).reduce((s, o) => s + o.total, 0);
+      const calcNonCash = shiftOrders.filter((o) => Boolean(o.merchantChannel) || (Boolean(o.paymentMethod) && o.paymentMethod !== 'CASH')).reduce((s, o) => s + o.total, 0);
       // Use calculated value if shift counter is zero but we have real orders
       if (shift.grossOmset === 0 && calcGross > 0)   shift.grossOmset   = calcGross;
       if (shift.cashSales === 0 && calcCash > 0)     shift.cashSales    = calcCash;

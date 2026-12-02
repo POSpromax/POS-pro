@@ -1,13 +1,31 @@
 import React, { useEffect, useState } from 'react';
-import { CreditCard, QrCode, Banknote, Printer, X, Check } from 'lucide-react';
-import { Order, PaymentMethod, RestaurantProfile } from '../../types/pos';
+import { CreditCard, QrCode, Banknote, Printer, X, Check, Bike, Hash } from 'lucide-react';
+import { Order, OnlineMerchantChannel, PaymentMethod, RestaurantProfile } from '../../types/pos';
+import {
+  formatPaymentMethodLabel,
+  normalizeOnlineMerchantChannel,
+  ONLINE_MERCHANT_CHANNELS,
+  ONLINE_MERCHANT_META,
+  resolveOrderMerchantChannel,
+} from '../../utils/merchantChannel';
+
+export interface MerchantPaymentDetails {
+  merchantChannel?: OnlineMerchantChannel;
+  merchantOrderCode?: string;
+  merchantGrossTotal?: number;
+}
 
 interface PaymentModalProps {
   isOpen: boolean;
   onClose: () => void;
   order: Partial<Order> | null;
   profile: RestaurantProfile;
-  onProcessPayment: (paymentMethod: PaymentMethod, cashPaid: number, shouldPrint: boolean) => void | Promise<void>;
+  onProcessPayment: (
+    paymentMethod: PaymentMethod,
+    cashPaid: number,
+    shouldPrint: boolean,
+    merchantDetails?: MerchantPaymentDetails,
+  ) => void | Promise<void>;
 }
 
 export const PaymentModal: React.FC<PaymentModalProps> = ({
@@ -19,20 +37,31 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 }) => {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH');
   const [cashPaid, setCashPaid] = useState<number>(order?.total || 0);
+  const [merchantOrderCode, setMerchantOrderCode] = useState<string>('');
+  const [merchantGrossInput, setMerchantGrossInput] = useState<string>('');
   // Mencegah klik ganda / double-submit selama pembayaran diproses async,
   // yang sebelumnya bisa membuat order terbayar dua kali (duplicate order).
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
-    setPaymentMethod('CASH');
-    setCashPaid(order?.total || 0);
+    const presetMerchant = resolveOrderMerchantChannel(order as Pick<Order, 'merchantChannel' | 'paymentMethod'> | null);
+    setPaymentMethod(presetMerchant || 'CASH');
+    const baseTotal = order?.total || 0;
+    setCashPaid(baseTotal);
+    setMerchantOrderCode(order?.merchantOrderCode || '');
+    setMerchantGrossInput(baseTotal > 0 ? String(baseTotal) : '');
     setIsSubmitting(false);
-  }, [isOpen, order?.id, order?.total]);
+  }, [isOpen, order?.id, order?.total, order?.merchantChannel, order?.merchantOrderCode, order?.paymentMethod]);
 
   if (!isOpen || !order) return null;
 
-  const totalAmount = order.total || 0;
+  const activeMerchant = normalizeOnlineMerchantChannel(paymentMethod);
+  const menuCalcTotal = Math.max(0, (order.subtotal || 0) - (order.discount || 0) + (order.tax || 0));
+  const parsedMerchantGross = activeMerchant ? Math.floor(Number(merchantGrossInput) || 0) : 0;
+  const totalAmount = activeMerchant
+    ? (parsedMerchantGross > 0 ? parsedMerchantGross : (order.total || menuCalcTotal))
+    : (order.total || 0);
   const changeAmount = Math.max(0, cashPaid - totalAmount);
   const canProcessPayment = (paymentMethod !== 'CASH' || cashPaid >= totalAmount) && !isSubmitting;
 
@@ -40,7 +69,19 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     if (isSubmitting || !canProcessPayment) return;
     setIsSubmitting(true);
     try {
-      await onProcessPayment(paymentMethod, cashPaid, shouldPrint);
+      const effectivePaid = paymentMethod === 'CASH' ? cashPaid : totalAmount;
+      await onProcessPayment(
+        paymentMethod,
+        effectivePaid,
+        shouldPrint,
+        activeMerchant
+          ? {
+              merchantChannel: activeMerchant,
+              merchantOrderCode: merchantOrderCode.trim() || undefined,
+              merchantGrossTotal: totalAmount !== menuCalcTotal ? totalAmount : (order.merchantGrossTotal || undefined),
+            }
+          : { merchantChannel: undefined },
+      );
     } finally {
       // Jika modal masih terbuka (pembayaran gagal), izinkan coba lagi.
       // Jika sukses, modal akan ditutup oleh parent sehingga state ini di-reset oleh effect di atas.
@@ -68,12 +109,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           <div className="mx-auto mb-1 flex h-9 w-9 items-center justify-center rounded-xl border border-white/20 bg-white/10">
             <CreditCard className="w-6 h-6 text-white" />
           </div>
-          <h2 className="text-lg font-extrabold">Konfirmasi Pembayaran</h2>
+          <h2 className="text-lg font-extrabold">
+            {activeMerchant ? `Konfirmasi Order ${ONLINE_MERCHANT_META[activeMerchant].fullLabel}` : 'Konfirmasi Pembayaran'}
+          </h2>
           <p className="my-0.5 text-2xl font-black text-amber-200">
             Rp {totalAmount.toLocaleString('id-ID')}
           </p>
           <p className="text-xs text-[var(--brand-300)] font-bold">
-            {order.items?.reduce((a, b) => a + b.quantity, 0) || 1} item • {order.customerName || 'Guest'} • Meja {order.tableNumber || '-'}
+            {order.items?.reduce((a, b) => a + b.quantity, 0) || 1} item • {order.customerName || 'Guest'} • {activeMerchant ? `Online ${ONLINE_MERCHANT_META[activeMerchant].shortLabel}${merchantOrderCode.trim() ? ` #${merchantOrderCode.trim()}` : ''}` : `Meja ${order.tableNumber || '-'}`}
           </p>
 
           <button
@@ -127,7 +170,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 <button
                   onClick={() => {
                     setPaymentMethod('DEBIT');
-                    setCashPaid(totalAmount);
+                    setCashPaid(order.total || menuCalcTotal);
                   }}
                   className={`p-3.5 rounded-2xl border flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer ${
                     paymentMethod === 'DEBIT'
@@ -138,6 +181,41 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   <CreditCard className="w-6 h-6 text-[var(--text-primary)]" />
                   <span className="text-xs font-bold">DEBIT / EDC</span>
                 </button>
+              </div>
+
+              <label className="text-[11px] font-bold text-[var(--text-secondary)] uppercase tracking-wider block mt-3 mb-2">
+                ONLINE MERCHANT (SINKRON STOK & JURNAL)
+              </label>
+              <div className="grid grid-cols-3 gap-3">
+                {ONLINE_MERCHANT_CHANNELS.map((ch) => {
+                  const meta = ONLINE_MERCHANT_META[ch];
+                  const selected = paymentMethod === ch;
+                  return (
+                    <button
+                      key={ch}
+                      type="button"
+                      onClick={() => {
+                        setPaymentMethod(ch);
+                        const initialGross = order.merchantGrossTotal || order.total || menuCalcTotal;
+                        setMerchantGrossInput(initialGross > 0 ? String(initialGross) : '');
+                        setCashPaid(initialGross);
+                      }}
+                      className={`p-3 rounded-2xl border flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
+                        selected
+                          ? 'ring-2 ring-[var(--primary)]/20 font-extrabold'
+                          : 'bg-[var(--surface-card)] border-[var(--panel-border)] text-[var(--text-secondary)] hover:bg-[var(--surface-secondary)]'
+                      }`}
+                      style={
+                        selected
+                          ? { background: meta.badgeBg, borderColor: meta.activeBorder, color: meta.badgeText }
+                          : undefined
+                      }
+                    >
+                      <Bike className="w-5 h-5" style={{ color: selected ? meta.badgeText : 'var(--primary-hover)' }} />
+                      <span className="text-xs font-extrabold">{meta.fullLabel}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -208,6 +286,60 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 <p className="font-bold text-xs text-[var(--text-primary)]">Gesek atau Tap Kartu Debit/Kredit pada Mesin EDC</p>
               </div>
             )}
+
+            {activeMerchant && (
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-700 text-white">
+                    <Bike className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-extrabold text-[var(--text-primary)]">
+                      Order Online {ONLINE_MERCHANT_META[activeMerchant].fullLabel}
+                    </p>
+                    <p className="text-[11px] font-semibold text-[var(--text-secondary)] leading-relaxed">
+                      Tidak menambah uang tunai laci kasir. Stok resep &amp; kemasan terpotong otomatis, dan masuk sebagai penghasilan kotor sementara di Rekomendasi Jurnal {ONLINE_MERCHANT_META[activeMerchant].shortLabel}.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <label className="block space-y-1">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-[var(--text-secondary)]">
+                      Kode / PIN Order Merchant (Opsional)
+                    </span>
+                    <div className="relative">
+                      <Hash className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={merchantOrderCode}
+                        onChange={(e) => setMerchantOrderCode(e.target.value)}
+                        placeholder="Mis. GF-492 / F-108"
+                        className="ui-input w-full !pl-9 text-xs font-bold"
+                      />
+                    </div>
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-[var(--text-secondary)]">
+                      Penghasilan Kotor Sementara (Rp)
+                    </span>
+                    <div className="relative">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-extrabold text-slate-400">Rp</span>
+                      <input
+                        type="number"
+                        min={0}
+                        inputMode="numeric"
+                        value={merchantGrossInput}
+                        onChange={(e) => setMerchantGrossInput(e.target.value)}
+                        placeholder={menuCalcTotal.toLocaleString('id-ID')}
+                        className="ui-input w-full !pl-9 font-mono text-xs font-extrabold"
+                      />
+                    </div>
+                  </label>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Right Column: Live Receipt Preview */}
@@ -251,8 +383,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   <span>SUBTOTAL</span>
                   <span>{order.subtotal?.toLocaleString('id-ID')}</span>
                 </div>
+                {activeMerchant && (
+                  <div className="flex justify-between text-[var(--text-secondary)]">
+                    <span>MERCHANT</span>
+                    <span>{formatPaymentMethodLabel(paymentMethod, activeMerchant)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between text-[var(--primary-hover)] text-xs font-bold pt-1">
-                  <span>TOTAL</span>
+                  <span>{activeMerchant ? 'KOTOR MERCHANT' : 'TOTAL'}</span>
                   <span>{totalAmount.toLocaleString('id-ID')}</span>
                 </div>
               </div>

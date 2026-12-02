@@ -1,4 +1,5 @@
 import { Order, RestaurantProfile, PrinterConfig, Shift, CondimentGroup, MenuItem } from '../types/pos';
+import { formatPaymentMethodLabel, ONLINE_MERCHANT_META, resolveOrderMerchantChannel } from '../utils/merchantChannel';
 import {
   connectAndroidPrinter,
   disconnectAndroidPrinter,
@@ -30,8 +31,15 @@ export interface PrinterConnectionResult {
 
 export interface ZReportData {
   shift: Shift;
+  posOmset?: number;
   qrisSales: number;
   debitSales: number;
+  merchantSales?: number;
+  merchantBreakdown?: {
+    GRABFOOD: number;
+    SHOPEEFOOD: number;
+    GOFOOD: number;
+  };
   totalDiscount: number;
   totalTax: number;
   expectedCash: number;
@@ -432,8 +440,12 @@ export class BluetoothPrinterService {
     const createdAt = new Date(order.createdAt);
     const dateStr = createdAt.toLocaleDateString('id-ID');
     const timeStr = createdAt.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const ordMerchant = resolveOrderMerchantChannel(order);
+    const typeText = ordMerchant
+      ? `ONLINE - ${ONLINE_MERCHANT_META[ordMerchant].fullLabel.toUpperCase()}${order.merchantOrderCode ? ` #${order.merchantOrderCode}` : ''}`
+      : (order.type === 'DINE_IN' ? `DINE IN / MEJA ${order.tableNumber}` : 'TAKE AWAY');
     text += justifyText('TGL / JAM', `${dateStr} ${timeStr}`);
-    text += justifyText('TIPE', order.type === 'DINE_IN' ? `DINE IN / MEJA ${order.tableNumber}` : 'TAKE AWAY');
+    text += justifyText('TIPE', typeText);
     text += justifyText('KASIR', order.cashierName || '-');
     text += justifyText('PELANGGAN', order.customerName || 'Guest');
     text += separator;
@@ -448,9 +460,9 @@ export class BluetoothPrinterService {
     if (order.tax > 0) text += justifyText('PAJAK', `Rp ${order.tax.toLocaleString('id-ID')}`);
     if (order.discount > 0) text += justifyText('DISKON', `-Rp ${order.discount.toLocaleString('id-ID')}`);
     text += separator;
-    text += justifyText('TOTAL', `Rp ${order.total.toLocaleString('id-ID')}`);
-    text += justifyText('METODE', order.paymentMethod || 'CASH');
-    if (order.paymentMethod === 'CASH' && order.cashPaid) {
+    text += justifyText(ordMerchant ? 'KOTOR MERCHANT' : 'TOTAL', `Rp ${order.total.toLocaleString('id-ID')}`);
+    text += justifyText('METODE', formatPaymentMethodLabel(order.paymentMethod, order.merchantChannel));
+    if (!ordMerchant && order.paymentMethod === 'CASH' && order.cashPaid) {
       text += justifyText('BAYAR (CASH)', `Rp ${order.cashPaid.toLocaleString('id-ID')}`);
       text += justifyText('KEMBALI', `Rp ${(order.change || 0).toLocaleString('id-ID')}`);
     }
@@ -485,13 +497,26 @@ export class BluetoothPrinterService {
     text += justify('TUTUP', endTime.toLocaleString('id-ID'));
     text += justify('KASIR', shift.staffName || '-');
     text += separator;
+    const posOmset = report.posOmset ?? (shift.posOmset ?? (shift.cashSales + report.qrisSales + report.debitSales));
+    const merchantSales = report.merchantSales ?? (shift.merchantOmset || 0);
+    const mb = report.merchantBreakdown || shift.merchantBreakdown || { GRABFOOD: 0, SHOPEEFOOD: 0, GOFOOD: 0 };
     text += justify('MODAL AWAL', money(shift.initialCash));
-    text += justify('CASH', money(shift.cashSales));
+    text += separator;
+    text += center('PENJUALAN ORDER POS');
+    text += justify('CASH (TUNAI)', money(shift.cashSales));
     text += justify('QRIS', money(report.qrisSales));
-    text += justify('DEBIT', money(report.debitSales));
-    text += justify('DISKON', `-${money(report.totalDiscount)}`);
-    text += justify('PAJAK', money(report.totalTax));
-    text += justify('TOTAL OMZET', money(shift.grossOmset));
+    text += justify('DEBIT / EDC', money(report.debitSales));
+    text += justify('DISKON POS', `-${money(report.totalDiscount)}`);
+    text += justify('PAJAK POS', money(report.totalTax));
+    text += justify('TOTAL ORDER POS', money(posOmset));
+    text += separator;
+    text += center('MERCHANT ONLINE (KOTOR)');
+    text += justify('GRABFOOD', money(mb.GRABFOOD));
+    text += justify('SHOPEEFOOD', money(mb.SHOPEEFOOD));
+    text += justify('GOFOOD', money(mb.GOFOOD));
+    text += justify('TOTAL MERCHANT', money(merchantSales));
+    text += separator;
+    text += justify('OMZET GABUNGAN', money(shift.grossOmset));
     text += separator;
     text += justify('PEMASUKAN', money(shift.totalIncome));
     text += justify('PENGELUARAN', `-${money(shift.totalExpense)}`);
@@ -542,14 +567,17 @@ export class BluetoothPrinterService {
       hour: '2-digit', minute: '2-digit',
     });
     const orderLabel = order.dailyNumber ? `#${String(order.dailyNumber).padStart(3, '0')}` : order.orderNumber;
+    const kitchenMerchant = resolveOrderMerchantChannel(order);
     const orderContext = [
       orderLabel,
-      order.type === 'DINE_IN' ? `MEJA ${order.tableNumber || '-'}` : 'TAKE AWAY',
+      kitchenMerchant
+        ? `${ONLINE_MERCHANT_META[kitchenMerchant].shortLabel.toUpperCase()}${order.merchantOrderCode ? ` #${order.merchantOrderCode}` : ''}`
+        : (order.type === 'DINE_IN' ? `MEJA ${order.tableNumber || '-'}` : 'TAKE AWAY'),
       dateTime,
     ].join('   ');
     let text = '\x1B\x40\x1B\x61\x00';
     text += wrap(orderContext);
-    text += wrap(`${order.source === 'SELF_ORDER' ? 'SELF ORDER' : 'POS KASIR'} · ${order.customerName || 'Guest'}`);
+    text += wrap(`${order.source === 'SELF_ORDER' ? 'SELF ORDER' : kitchenMerchant ? ONLINE_MERCHANT_META[kitchenMerchant].fullLabel.toUpperCase() : 'POS KASIR'} · ${order.customerName || 'Guest'}`);
     text += separator;
 
     // Urutkan item mengikuti kategori seperti tampilan Kitchen Monitor

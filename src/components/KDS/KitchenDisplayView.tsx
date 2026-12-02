@@ -27,6 +27,7 @@ import {summarizeCondimentOptions} from '../../utils/condimentUtils';
 import {groupKitchenItems} from '../../utils/kitchenGrouping';
 import {formatOrderLabel} from '../../utils/orderNumber';
 import {buildFifoRankMap, formatFifoRank, sortOrdersFifo, sortOrdersNewestFirst} from '../../utils/orderQueue';
+import {ONLINE_MERCHANT_META, resolveOrderMerchantChannel} from '../../utils/merchantChannel';
 import type {RealtimeConnectionState} from '../../services/orderService';
 
 interface KitchenDisplayViewProps {
@@ -640,9 +641,25 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
                       </span>
 
                       <div className="ml-auto flex shrink-0 items-center gap-1">
-                        <span className="inline-flex h-7 items-center rounded-md border border-slate-300 bg-white px-2 text-[9px] font-black text-slate-700 shadow-sm">
-                          {orderIsTakeAway ? 'TA' : `MEJA ${order.tableNumber || '-'}`}
-                        </span>
+                        {(() => {
+                          const ordMerchant = resolveOrderMerchantChannel(order);
+                          if (ordMerchant) {
+                            const mMeta = ONLINE_MERCHANT_META[ordMerchant];
+                            return (
+                              <span
+                                className="inline-flex h-7 items-center rounded-md border px-2 text-[9px] font-black shadow-sm"
+                                style={{ background: mMeta.badgeBg, color: mMeta.badgeText, borderColor: mMeta.badgeBorder }}
+                              >
+                                {mMeta.shortLabel.toUpperCase()}{order.merchantOrderCode ? ` · ${order.merchantOrderCode}` : ''}
+                              </span>
+                            );
+                          }
+                          return (
+                            <span className="inline-flex h-7 items-center rounded-md border border-slate-300 bg-white px-2 text-[9px] font-black text-slate-700 shadow-sm">
+                              {orderIsTakeAway ? 'TA' : `MEJA ${order.tableNumber || '-'}`}
+                            </span>
+                          );
+                        })()}
                         <button
                           type="button"
                           onClick={() => onPrintKitchenTicket(order)}
@@ -846,9 +863,15 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
                         {formatOrderLabel(order, orders)}
                       </span>
                       <p className="mt-1 text-[10px] font-bold text-[var(--text-secondary)]">
-                        {order.type === 'DINE_IN'
-                          ? `Meja ${order.tableNumber || '-'}`
-                          : 'Take Away'}
+                        {(() => {
+                          const ordMerchant = resolveOrderMerchantChannel(order);
+                          if (ordMerchant) {
+                            return `${ONLINE_MERCHANT_META[ordMerchant].fullLabel}${order.merchantOrderCode ? ` #${order.merchantOrderCode}` : ''}`;
+                          }
+                          return order.type === 'DINE_IN'
+                            ? `Meja ${order.tableNumber || '-'}`
+                            : 'Take Away';
+                        })()}
                         {' · '}
                         {order.customerName || 'Guest'}
                       </p>
