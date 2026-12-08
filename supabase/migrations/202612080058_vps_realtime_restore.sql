@@ -55,6 +55,33 @@ create trigger expense_income_operational_broadcast
 after insert or update or delete on public.expense_income_records
 for each row execute function public.broadcast_branch_operational_change();
 
+-- Fungsi ini tidak ada di DB LAMA, jadi tidak ikut ter-restore.
+-- Definisi diambil apa adanya dari 202608130019_realtime_free_tier_optimization.sql.
+create or replace function public.broadcast_menu_ingredient_change()
+returns trigger
+security definer
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_branch_id uuid;
+begin
+  select branch_id into v_branch_id
+  from public.menu_items
+  where id = coalesce(new.menu_item_id, old.menu_item_id);
+
+  if v_branch_id is not null then
+    perform realtime.send(
+      jsonb_build_object('table', tg_table_name, 'operation', tg_op),
+      tg_op,
+      'branch:' || v_branch_id::text || ':operations',
+      true
+    );
+  end if;
+  return null;
+end;
+$$;
+
 drop trigger if exists menu_item_ingredients_operational_broadcast on public.menu_item_ingredients;
 create trigger menu_item_ingredients_operational_broadcast
 after insert or update or delete on public.menu_item_ingredients
