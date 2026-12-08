@@ -25,6 +25,45 @@ const ORDER_ITEM_READ_FIELDS = 'id,order_id,menu_item_id,item_name,unit_price,qu
 export interface OrderRequestResult { status: number; data: unknown }
 const fail = (status: number, error: string): OrderRequestResult => ({ status, data: { error } });
 
+// Tagihan LUNAS (atau dibatalkan) = urusan meja selesai. Sebelumnya meja baru
+// dilepas saat PAID *dan* COMPLETED, sehingga order lunas yang status dapurnya
+// berhenti di NEW/COOKING/READY mengunci mejanya selamanya -- dan tidak ada
+// jalan keluar, karena tombol "Selesai" kasir adalah dead code. Aturan ini
+// menyamakan server dengan trigger finalize_paid_order_table_state
+// (202612080059) dan dengan isOrderClosed() di CashierView.
+const isBillSettled = (status: unknown, paymentStatus: unknown) =>
+  String(paymentStatus || '').toUpperCase() === 'PAID'
+  || String(status || '').toUpperCase() === 'CANCELLED';
+
+// Sumber kebenaran tetap trigger di database; fungsi ini hanya menjaga hasil
+// yang sama pada deployment yang triggernya belum diterapkan. Meja yang
+// self-order-nya aktif dikembalikan ke READY (bukan DISABLED) supaya QR
+// permanen di meja itu langsung bisa dipakai tamu berikutnya.
+async function syncTableForOrder(
+  admin: SupabaseClient,
+  branchId: string,
+  tableId: string,
+  orderId: string,
+  settled: boolean,
+): Promise<{ error: unknown }> {
+  const guard = `active_order_id.is.null,active_order_id.eq.${orderId}`;
+  if (!settled) {
+    const res = await admin.from('restaurant_tables')
+      .update({ status: 'OCCUPIED', active_order_id: orderId })
+      .eq('id', tableId).eq('branch_id', branchId).or(guard);
+    return { error: res.error };
+  }
+  const { data: table } = await admin.from('restaurant_tables')
+    .select('self_order_enabled')
+    .eq('id', tableId).eq('branch_id', branchId).maybeSingle();
+  const res = await admin.from('restaurant_tables')
+    .update(table?.self_order_enabled === true
+      ? { status: 'READY', self_order_enabled: true, active_order_id: null }
+      : { status: 'DISABLED', self_order_enabled: false, active_order_id: null })
+    .eq('id', tableId).eq('branch_id', branchId).or(guard);
+  return { error: res.error };
+}
+
 const mapOrder = (row: any, items: any[] = []) => {
   let metadata: any = {};
   try { metadata = typeof row.notes === 'string' ? JSON.parse(row.notes) : {}; } catch { metadata = {}; }
@@ -421,16 +460,15 @@ export async function handleOrderRequest(
       await admin.from('order_items').update({ kitchen_status: 'DONE' }).eq('order_id', payload.orderId).neq('kitchen_status', 'DONE');
     }
 
-    // Kompatibilitas sebelum trigger lifecycle 021 terbaru diterapkan.
+    // Cadangan bila trigger orders_finalize_paid_table_state belum terpasang.
     if (updated.table_id) {
-      const isClosed = updated.status === 'CANCELLED'
-        || (updated.status === 'COMPLETED' && updated.payment_status === 'PAID');
-      await admin.from('restaurant_tables').update(isClosed
-        ? { status: 'DISABLED', self_order_enabled: false, active_order_id: null }
-        : { status: 'OCCUPIED', active_order_id: payload.orderId })
-        .eq('id', updated.table_id)
-        .eq('branch_id', branchId)
-        .or(`active_order_id.is.null,active_order_id.eq.${payload.orderId}`);
+      await syncTableForOrder(
+        admin,
+        branchId,
+        updated.table_id,
+        payload.orderId,
+        isBillSettled(updated.status, updated.payment_status),
+      );
     }
 
     return { status: 200, data: { success: true } };
@@ -796,13 +834,13 @@ export async function handleOrderRequest(
   }
 
   if (effectiveTable?.id && source !== 'SELF_ORDER') {
-    const isClosed = paymentStatus === 'PAID' && orderPayload.status === 'COMPLETED';
-    const tableUpdate = isClosed
-      ? await admin.from('restaurant_tables').update({
-        status: 'DISABLED', self_order_enabled: false, active_order_id: null,
-      }).eq('id', effectiveTable.id).eq('branch_id', branchId)
-      : await admin.from('restaurant_tables').update({ status: 'OCCUPIED', active_order_id: savedOrderId })
-        .eq('id', effectiveTable.id).eq('branch_id', branchId);
+    const tableUpdate = await syncTableForOrder(
+      admin,
+      branchId,
+      effectiveTable.id,
+      savedOrderId,
+      isBillSettled(orderPayload.status, paymentStatus),
+    );
     if (tableUpdate.error) {
       return fail(500, 'Pesanan tersimpan, tetapi status meja belum tersinkron. Muat ulang lalu coba lagi.');
     }

@@ -212,7 +212,6 @@ interface CashierViewProps {
   condimentGroups?: CondimentGroup[];
   onOpenCheckoutModal: (order: Partial<Order>) => void;
   onSaveHoldOrder: (order: Order) => void;
-  onCompleteOrder?: (orderId: string) => void;
   onVoidOrder?: (orderId: string, reason: string) => void | Promise<void>;
   onPrintPreBill: (order: Order) => void;
   onSelectExistingOrderToEdit: (order: Order) => void;
@@ -241,7 +240,6 @@ export const CashierView: React.FC<CashierViewProps> = ({
   condimentGroups,
   onOpenCheckoutModal,
   onSaveHoldOrder,
-  onCompleteOrder,
   onVoidOrder,
   onPrintPreBill,
   onSelectExistingOrderToEdit,
@@ -500,7 +498,12 @@ export const CashierView: React.FC<CashierViewProps> = ({
     const normalized = tableSelectionRequest.tableNumber.trim().replace(/^0+(?=\d)/, '');
     const existing = orders.find((order) => {
       const orderTable = String(order.tableNumber || '').trim().replace(/^0+(?=\d)/, '');
-      const closed = order.status === 'CANCELLED' || (order.status === 'COMPLETED' && order.paymentStatus === 'PAID');
+      // Samakan dengan isOrderClosed(): LUNAS = tagihan meja itu sudah tutup.
+      // Aturan lama (COMPLETED *dan* PAID) membuat ketukan Quick Table memuat
+      // ulang tagihan yang sudah dibayar selama dapur belum menandai COMPLETED,
+      // bukan membuka order baru untuk tamu berikutnya.
+      const closed = String(order.status || '').toUpperCase() === 'CANCELLED'
+        || String(order.paymentStatus || '').toUpperCase() === 'PAID';
       return !closed && orderTable === normalized;
     });
     if (existing) {
@@ -844,23 +847,12 @@ export const CashierView: React.FC<CashierViewProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
-                        {/* Selesai Pesanan: hanya untuk order LUNAS yang belum selesai.
-                            Memindahkan order ke Riwayat (status COMPLETED). */}
-                        {paid && kitchenDone && !closed && onCompleteOrder && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onCompleteOrder(order.id);
-                            }}
-                            className="flex items-center gap-1 h-5 px-2 rounded-md text-white text-[10px] font-black transition-colors cursor-pointer"
-                            style={{ background: '#047857' }}
-                            title="Selesai Pesanan — pindahkan ke Riwayat"
-                          >
-                            <CheckCircle2 className="w-3 h-3" />
-                            Selesai
-                          </button>
-                        )}
+                        {/* Tombol "Selesai" dihapus: syaratnya `paid && kitchenDone
+                            && !closed`, padahal isOrderClosed() = CANCELLED ||
+                            isOrderPaid(), sehingga `!closed` tidak pernah true saat
+                            `paid` true -- tombol itu tidak pernah tampil. Order lunas
+                            memang sudah otomatis pindah ke Riwayat lewat isOrderClosed,
+                            dan mejanya dilepas oleh migration 202612080059. */}
                         <button
                           type="button"
                           onClick={(e) => {

@@ -2747,7 +2747,6 @@ export default function App() {
                   .filter(Boolean),
               )).sort((a, b) => a.localeCompare(b, 'id'))}
               onSaveHoldOrder={handleSaveHoldOrder}
-              onCompleteOrder={(orderId) => handleUpdateOrderStatus(orderId, 'COMPLETED')}
               onVoidOrder={handleVoidOrder}
               onPrintPreBill={handlePrintPreBill}
               onSelectExistingOrderToEdit={(ord) => {
