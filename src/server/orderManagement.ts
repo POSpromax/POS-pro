@@ -35,6 +35,36 @@ const isBillSettled = (status: unknown, paymentStatus: unknown) =>
   String(paymentStatus || '').toUpperCase() === 'PAID'
   || String(status || '').toUpperCase() === 'CANCELLED';
 
+// Status dapur dimiliki endpoint update-status (KDS), bukan jalur simpan order.
+// Jalur simpan dulu menulis apa pun yang dikirim browser, sehingga menyimpan
+// ulang sebuah hold order menegaskan kembali status LAMA yang dipegang tab
+// kasir. Itulah yang membuat satu order menjadi COMPLETED permanen padahal
+// belum pernah dibayar: item-nya diganti baru (kitchen_status PENDING)
+// sementara COMPLETED yang basi ikut tertulis balik, dan karena
+// isOrderClosed() hanya mengenal CANCELLED/PAID, order itu tidak pernah keluar
+// dari antrean aktif sehingga bisa diedit lagi -- lingkaran yang menutup
+// sendiri. Pola yang sama juga bisa memundurkan COOKING kembali ke NEW dari
+// tab yang stale.
+//
+// Aturan sekarang: baris di database yang berwenang atas status dapur. Satu-
+// satunya perubahan yang sah dari jalur simpan adalah menutup order ketika
+// pembayarannya diselesaikan pada permintaan yang sama.
+export const resolveSavedOrderStatus = (
+  requested: unknown,
+  paymentStatus: string,
+  existingStatus: string,
+): string => {
+  const asked = ORDER_STATUSES.has(String(requested)) ? String(requested) : 'NEW';
+  const settled = String(paymentStatus || '').toUpperCase() === 'PAID';
+  if (!existingStatus) {
+    // Order baru. POS "bayar sekarang" sah mengirim COMPLETED, tapi COMPLETED
+    // tanpa pembayaran tidak punya arti -- mulai dari NEW.
+    return asked === 'COMPLETED' && !settled ? 'NEW' : asked;
+  }
+  if (settled && asked === 'COMPLETED') return 'COMPLETED';
+  return ORDER_STATUSES.has(existingStatus) ? existingStatus : asked;
+};
+
 // Sumber kebenaran tetap trigger di database; fungsi ini hanya menjaga hasil
 // yang sama pada deployment yang triggernya belum diterapkan. Meja yang
 // self-order-nya aktif dikembalikan ke READY (bukan DISABLED) supaya QR
@@ -142,6 +172,19 @@ async function getActor(accessToken: string, branchId: string, admin: SupabaseCl
 // dipakai dashboard owner yang hanya butuh agregat total/status, bukan detail item.
 type OrderReadRow = { id: string; created_at: string; order_items?: any[]; [column: string]: any };
 
+// Order lunas yang dapurnya tidak pernah menandai COMPLETED tidak pernah keluar
+// dari snapshot bootstrap: 523 dari 10.062 order (5%) sudah menumpuk, dan tiap
+// kasir membuka aplikasi server menyeret semuanya kembali -- 524 baris, hanya 7
+// di antaranya dibuat hari itu, dan jumlahnya tumbuh selamanya.
+//
+// Tagihan yang BELUM lunas tetap diambil berapa pun umurnya: itu bill yang
+// benar-benar terbuka dan wajib terlihat kasir sampai dibayar. Yang dibatasi
+// hanya order LUNAS yang dapurnya belum selesai, karena order lunas dari bulan
+// lalu sudah pasti bukan pekerjaan dapur hari ini. Riwayat lengkap tetap ada
+// lewat jalur laporan (reportRange).
+const KITCHEN_BACKLOG_WINDOW_MS = 2 * 24 * 60 * 60 * 1000;
+const kitchenBacklogSince = () => new Date(Date.now() - KITCHEN_BACKLOG_WINDOW_MS).toISOString();
+
 async function readOrders(
   branchId: string,
   admin: SupabaseClient,
@@ -200,7 +243,7 @@ async function readOrders(
       query().order('created_at', { ascending: false }).limit(150),
       query()
         .neq('status', 'CANCELLED')
-        .or('status.neq.COMPLETED,payment_status.neq.PAID')
+        .or(`payment_status.neq.PAID,and(status.neq.COMPLETED,created_at.gte."${kitchenBacklogSince()}")`)
         .order('created_at', { ascending: false }),
     ]);
     if (recentError || openError) throw recentError || openError;
@@ -501,6 +544,7 @@ export async function handleOrderRequest(
       ? String(input.id)
       : '';
   let existingOrderId = '';
+  let existingStatus = '';
   if (requestKey) {
     const hasStoredId = UUID_PATTERN.test(String(input.id || ''));
     const [{ data: byId }, { data: byRequest }] = await Promise.all([
@@ -511,6 +555,7 @@ export async function handleOrderRequest(
     ]);
     existingOrderId = byId?.id || byRequest?.id || '';
     const existingOrder = byId || byRequest;
+    existingStatus = String(existingOrder?.status || '');
     // Konten order yang sudah lunas merupakan snapshot transaksi. UI kasir
     // menguncinya, dan API juga wajib menolak klien lama/stale yang mencoba
     // mengganti item, meja, diskon, atau catatan melalui checkout_order.
@@ -773,7 +818,7 @@ export async function handleOrderRequest(
     source,
     // Order online merchant selalu TAKE_AWAY agar stok kemasan & resep terpotong otomatis.
     order_type: merchantChannel || input.type === 'TAKE_AWAY' ? 'TAKE_AWAY' : 'DINE_IN',
-    status: ORDER_STATUSES.has(input.status) ? input.status : 'NEW',
+    status: resolveSavedOrderStatus(input.status, paymentStatus, existingStatus),
     payment_status: paymentStatus,
     customer_name: String(input.customerName || (merchantChannel ? ONLINE_MERCHANT_CHANNELS.has(merchantChannel) && merchantChannel : 'Guest') || 'Guest').trim().slice(0, 100),
     subtotal_amount: subtotal,

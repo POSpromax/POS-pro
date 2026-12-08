@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createClient } from '@supabase/supabase-js';
-import { handleOrderRequest } from '../src/server/orderManagement';
+import { handleOrderRequest, resolveSavedOrderStatus } from '../src/server/orderManagement';
 
 // Synthetic fixtures only. The SDK's real query builder is used with a mocked
 // transport: these tests never connect to Supabase or mutate operational data.
@@ -167,6 +167,51 @@ test('bootstrap retains older open orders and deduplicates overlapping snapshots
   assert.deepEqual((result.data as any[]).map((row) => row.id), [FIRST, SECOND]);
   assert.ok((result.data as any[]).every((row) => row.items.length === 1));
   assert.equal(f.reads().find((call) => call.url.searchParams.has('or'))!.url.searchParams.get('status'), 'neq.CANCELLED');
+});
+
+test('bootstrap keeps unpaid bills of any age but bounds the paid kitchen backlog', async () => {
+  const f = fixture();
+  const result = await handleOrderRequest('GET', { branchId: BRANCH }, f.token, f.admin);
+  assert.equal(result.status, 200);
+  const open = f.reads().find((call) => call.url.searchParams.has('or'))!.url.searchParams;
+  assert.equal(open.get('status'), 'neq.CANCELLED');
+  const or = open.get('or')!;
+
+  // Tagihan yang belum lunas adalah bill terbuka: harus ikut berapa pun umurnya.
+  assert.match(or, /payment_status\.neq\.PAID/);
+
+  // Hanya order LUNAS yang dapurnya belum selesai yang dibatasi jendela waktu.
+  const windowed = or.match(/and\(status\.neq\.COMPLETED,created_at\.gte\."([^"]+)"\)/);
+  assert.ok(windowed, `filter jendela dapur tidak ditemukan pada: ${or}`);
+  const ageMs = Date.now() - Date.parse(windowed[1]);
+  assert.ok(
+    ageMs > 36 * 3600_000 && ageMs < 60 * 3600_000,
+    `cutoff backlog dapur di luar dugaan (~2 hari): ${windowed[1]}`,
+  );
+
+  // Batas umur TIDAK boleh bocor ke cabang tagihan belum lunas; kalau bocor,
+  // bill lama yang belum dibayar akan hilang dari antrean kasir.
+  assert.doesNotMatch(or.replace(/and\([^)]*\)/, ''), /created_at/);
+});
+
+test('an order save cannot write COMPLETED while the bill is unpaid, nor rewind the kitchen', () => {
+  // Inilah yang membuat satu order jadi COMPLETED permanen tanpa pernah dibayar:
+  // tab kasir menyimpan ulang hold order sambil mengirim balik status lamanya.
+  assert.equal(resolveSavedOrderStatus('COMPLETED', 'UNPAID', 'COMPLETED'), 'COMPLETED');
+  assert.equal(resolveSavedOrderStatus('COMPLETED', 'UNPAID', 'COOKING'), 'COOKING');
+  assert.equal(resolveSavedOrderStatus('COMPLETED', 'UNPAID', ''), 'NEW');
+
+  // Status dapur milik KDS: jalur simpan tidak boleh memundurkannya dari tab stale.
+  assert.equal(resolveSavedOrderStatus('NEW', 'UNPAID', 'COOKING'), 'COOKING');
+  assert.equal(resolveSavedOrderStatus('COOKING', 'UNPAID', 'READY'), 'READY');
+
+  // Menutup order saat pembayaran diselesaikan di permintaan yang sama tetap sah.
+  assert.equal(resolveSavedOrderStatus('COMPLETED', 'PAID', 'COOKING'), 'COMPLETED');
+  assert.equal(resolveSavedOrderStatus('COMPLETED', 'PAID', ''), 'COMPLETED');
+
+  // Order baru biasa tetap mulai dari NEW, dan status ngawur ditolak.
+  assert.equal(resolveSavedOrderStatus('NEW', 'UNPAID', ''), 'NEW');
+  assert.equal(resolveSavedOrderStatus('BOGUS', 'UNPAID', ''), 'NEW');
 });
 
 test('report pagination and shift-attribution filters remain unchanged', async () => {
