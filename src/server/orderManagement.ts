@@ -781,6 +781,14 @@ export async function handleOrderRequest(
       : 'PROMO';
   // Sama alasannya dengan diskon; tidak ada konfigurasi pajak sisi server, dan klien
   // self-order sah memang selalu mengirim 0.
+  // PENTING saat fitur pajak diaktifkan: baris di bawah memaksa pajak nol KHUSUS
+  // self-order. Hari ini benar (pajak sudah termasuk harga menu, klien self-order
+  // mengirim 0, dan tidak ada konfigurasi pajak sisi server). Tapi begitu pajak
+  // dihitung terpisah, ini membuat pesanan QR tidak kena pajak sementara pesanan
+  // kasir kena — selisih yang baru ketahuan saat tutup buku.
+  // Yang benar saat itu: server MENGHITUNG SENDIRI pajak dari konfigurasi outlet
+  // untuk SEMUA sumber, dan berhenti mempercayai input.tax dari klien mana pun
+  // (termasuk kasir, yang juga tidak terverifikasi hari ini).
   const tax = source === 'SELF_ORDER' ? 0 : Math.max(0, Math.floor(Number(input.tax) || 0));
   const merchantChannel = source === 'POS'
     ? normalizeMerchantChannel(input.merchantChannel || input.paymentMethod)
