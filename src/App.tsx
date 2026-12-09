@@ -584,10 +584,13 @@ export default function App() {
         .finally(() => { refreshing = false; });
     };
 
-    // Satu menit cukup untuk indikator UI; klaim meja dan stok tetap
-    // divalidasi atomik pada POST order sehingga tidak bergantung polling ini.
+    // Halaman QR dapat dibuka banyak pelanggan sekaligus. Snapshot ini membaca
+    // meja, shift, menu, dan resep; polling per menit menghasilkan ribuan query
+    // dan log PostgREST tanpa menambah jaminan transaksi. Lima menit cukup untuk
+    // indikator pasif, sementara klaim meja dan stok tetap divalidasi atomik pada
+    // POST order sehingga tidak bergantung pada snapshot browser.
     refreshPublicStatus();
-    const timer = window.setInterval(refreshPublicStatus, 60_000);
+    const timer = window.setInterval(refreshPublicStatus, 300_000);
     const refreshWhenVisible = () => {
       if (document.visibilityState === 'visible') refreshPublicStatus();
     };
@@ -1770,7 +1773,10 @@ export default function App() {
       try {
         saved = await submitCloudOrder(draftOrder);
         setOrders((current) => [saved, ...current.filter((order) => order.id !== draftOrder.id && order.id !== saved.id)]);
-        await refreshBranchTables(saved.branchId);
+        // Penyegaran pasca-simpan bersifat best-effort: order SUDAH tersimpan di server di
+        // titik ini. Tanpa .catch, kegagalan baca data meja melempar ke catch di bawah dan
+        // menampilkan "Order Gagal Disimpan" untuk order yang sebenarnya masuk.
+        await refreshBranchTables(saved.branchId).catch(() => undefined);
       } catch (error) {
         setIsShiftStatusLoading(false);
         showPushToast('Order Gagal Disimpan', error instanceof Error ? error.message : 'Cloud belum menerima transaksi. Silakan coba kembali.');
@@ -1874,7 +1880,11 @@ export default function App() {
         }
         setOrders((current) => [saved, ...current.filter((order) => order.id !== fullOrder.id && order.id !== saved.id)]);
         await Promise.all([
-          refreshBranchTables(saved.branchId),
+          // Best-effort: pembayaran SUDAH tercatat di server. Tanpa .catch, jaringan goyang
+          // saat baca data meja menampilkan "Pembayaran Gagal" untuk transaksi yang lunas —
+          // kasir lalu meninju ulang dan pelanggan terkena dua kali. Saudaranya di bawah
+          // sudah memakai .catch; baris ini terlewat.
+          refreshBranchTables(saved.branchId).catch(() => undefined),
           refreshBranchRawMaterials(saved.branchId, currentBranch.name).catch(() => undefined),
         ]);
         try {
