@@ -4,6 +4,7 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { getSupabaseAdmin } from './src/server/supabaseAdmin';
 import { handlePinLogin } from './src/server/pinLogin';
+import { pinAttemptBlockedFor, recordPinFailure, clearPinFailures } from './src/server/pinRateLimit';
 import { handleStaffRequest } from './src/server/staffManagement';
 import { handleAttendanceRequest } from './src/server/attendanceManagement';
 import { handleHrRequest } from './src/server/hrManagement';
@@ -22,6 +23,10 @@ import { handleTransactionPurgeRequest } from './src/server/transactionPurge';
 async function startServer() {
   const app = express();
   const PORT = parseInt(process.env.PORT || '3000', 10);
+
+  // Di belakang Traefik: ambil IP klien asli dari X-Forwarded-For hop pertama.
+  // Nilai 1 (bukan true) supaya klien tidak bisa memalsukan rantai proxy sendiri.
+  app.set('trust proxy', 1);
 
   app.use(express.json());
 
@@ -66,9 +71,21 @@ async function startServer() {
 
   app.post('/api/auth/pin-login', async (req, res) => {
     try {
+      const ip = req.ip || req.socket.remoteAddress || 'unknown';
+      const branchId = (req.body || {}).branchId;
+      const blockedFor = pinAttemptBlockedFor(ip, branchId);
+      if (blockedFor > 0) {
+        return res.status(429).json({
+          error: `Terlalu banyak percobaan PIN. Coba lagi dalam ${blockedFor} detik.`,
+        });
+      }
       const admin = getSupabaseAdmin();
       const payload = req.body || {};
       const result = await handlePinLogin(payload, admin);
+      // Hanya kegagalan autentikasi (4xx) yang dihitung. 5xx adalah masalah server,
+      // bukan tebakan PIN, dan tidak boleh ikut memblokir kasir yang sah.
+      if (result.status >= 400 && result.status < 500) recordPinFailure(ip, branchId);
+      else if (result.status < 400) clearPinFailures(ip, branchId);
       res.status(result.status).json(result.data);
     } catch (err) {
       console.error('[PIN LOGIN EXPRESS ERROR]:', err);
