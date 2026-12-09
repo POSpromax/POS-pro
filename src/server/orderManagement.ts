@@ -662,6 +662,13 @@ export async function handleOrderRequest(
   const normalizedItems: any[] = [];
   for (const item of input.items) {
     const dbMenu: any = menuMap.get(String(item.menuId || ''));
+    // Self-order datang dari halaman QR publik TANPA login: harga wajib dari DB.
+    // Tanpa penjagaan ini, menuId karangan jatuh ke fallback di bawah yang memakai
+    // item.price dari browser, sehingga penelepon anonim bisa menetapkan harganya
+    // sendiri. Terminal kasir tetap boleh memakai item manual (dicek di bawah).
+    if (!dbMenu && source === 'SELF_ORDER') {
+      return fail(400, `Menu ${item.menuName || ''} tidak dikenal`);
+    }
     const menu: any = dbMenu || {
       id: String(item.menuId || 'custom'),
       name: String(item.menuName || 'Item').trim(),
@@ -760,14 +767,21 @@ export async function handleOrderRequest(
   }
 
   const subtotal = normalizedItems.reduce((sum, item) => sum + item.total_price, 0);
-  const discount = Math.max(0, Math.min(subtotal, Math.floor(Number(input.discount) || 0)));
+  // Self-order tidak boleh menetapkan diskon: halaman QR tidak terautentikasi, dan klien
+  // sahnya selalu mengirim 0 (SelfOrderLandingPage.tsx). Tanpa ini, penelepon anonim bisa
+  // mengirim discount = subtotal sehingga tiket masuk dapur dengan tagihan nol.
+  const discount = source === 'SELF_ORDER'
+    ? 0
+    : Math.max(0, Math.min(subtotal, Math.floor(Number(input.discount) || 0)));
   const requestedDiscountType = String(input.discountType || '').toUpperCase();
   const discountType = discount <= 0
     ? 'NONE'
     : DISCOUNT_TYPES.has(requestedDiscountType) && requestedDiscountType !== 'NONE'
       ? requestedDiscountType
       : 'PROMO';
-  const tax = Math.max(0, Math.floor(Number(input.tax) || 0));
+  // Sama alasannya dengan diskon; tidak ada konfigurasi pajak sisi server, dan klien
+  // self-order sah memang selalu mengirim 0.
+  const tax = source === 'SELF_ORDER' ? 0 : Math.max(0, Math.floor(Number(input.tax) || 0));
   const merchantChannel = source === 'POS'
     ? normalizeMerchantChannel(input.merchantChannel || input.paymentMethod)
     : undefined;
