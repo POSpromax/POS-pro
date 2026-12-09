@@ -2975,9 +2975,10 @@ export default function App() {
 
                 // Block cloud sync during close window to prevent race condition
                 isClosingShiftRef.current = true;
+                let serverClose: Awaited<ReturnType<typeof closeCloudShift>> | null = null;
                 try {
                   if (cloudReadiness.supabase) {
-                    await closeCloudShift({
+                    serverClose = await closeCloudShift({
                       branchId: currentBranch.id,
                       shiftId: shiftBeingClosed.id,
                       notes,
@@ -2992,9 +2993,11 @@ export default function App() {
                       status: 'CLOSED' as const,
                       endTime: new Date().toISOString(),
                       notes,
-                      actualCash,
-                      expectedCash,
-                      varianceAmount: actualCash - expectedCash,
+                      // Angka dari SERVER: itulah yang tersimpan dan yang dilihat pemilik.
+                      // Hitungan lokal bisa berbeda dan membuat struk Z-Report berselisih dengan buku.
+                      actualCash: serverClose?.actualCash ?? actualCash,
+                      expectedCash: serverClose?.expectedCash ?? expectedCash,
+                      varianceAmount: serverClose?.varianceAmount ?? (actualCash - expectedCash),
                     }
                     : DBStorage.closeShift(notes, shiftBeingClosed);
                   setShiftHistory((current) => [closed, ...current.filter((shift) => shift.id !== closed.id)]);

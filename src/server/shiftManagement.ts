@@ -453,9 +453,32 @@ export async function handleShiftRequest(
         // Skema cashier_shifts menyimpan catatan penutupan pada variance_reason.
         variance_reason: String(payload.notes || payload.closingNotes || '').slice(0, 1000),
       };
-      if (payload.actualCash !== undefined) updateData.actual_cash = Math.floor(Number(payload.actualCash));
-      if (payload.expectedCash !== undefined) updateData.expected_cash = Math.floor(Number(payload.expectedCash));
-      if (payload.varianceAmount !== undefined) updateData.variance_amount = Math.floor(Number(payload.varianceAmount));
+      // Kas yang DIHARAPKAN dan SELISIH dihitung di server, tidak lagi diterima
+      // dari klien. Sebelumnya ketiganya disimpan apa adanya dari payload,
+      // sehingga angka selisih -- satu-satunya hal yang ingin dihasilkan oleh
+      // penutupan shift -- dipasok oleh orang yang sedang diaudit. Kasir yang
+      // mengambil uang laci bisa mengirim expectedCash sama dengan sisa fisik
+      // dan selisih nol, lalu setiap tampilan berikutnya mengulang angka itu
+      // (klien lebih memilih nilai tersimpan: shift.expectedCash ?? hitung).
+      //
+      // aggregateShiftMetrics sudah menghitung semua masukan rumus ini dari
+      // payments / expense_income_records / orders, dan sudah dipakai saat
+      // membaca riwayat shift. Penutupan shift hanya belum memanggilnya.
+      const metrics = await aggregateShiftMetrics(target.data.id, branchId, admin);
+      const openingCash = Math.floor(Number(target.data.opening_cash || 0));
+      const expectedCash = openingCash + metrics.cashSales + metrics.totalIncome - metrics.totalExpense;
+      updateData.expected_cash = expectedCash;
+
+      // actualCash tetap SAH datang dari klien: itu uang fisik yang dihitung
+      // kasir, dan server tidak punya cara mengetahuinya. Yang tidak sah adalah
+      // menerima angka TURUNAN. Bila hitungan fisik tidak dikirim, selisih
+      // dibiarkan kosong -- lebih jujur daripada memalsukan nol.
+      const rawActual = Number(payload.actualCash);
+      if (payload.actualCash !== undefined && Number.isFinite(rawActual) && rawActual >= 0) {
+        const actualCash = Math.floor(rawActual);
+        updateData.actual_cash = actualCash;
+        updateData.variance_amount = actualCash - expectedCash;
+      }
 
       const { data: closed, error: updateError } = await admin
         .from('cashier_shifts')
@@ -471,7 +494,16 @@ export async function handleShiftRequest(
 
       return {
         status: 200,
-        data: { success: true, closedShiftId: closed.id, closedAt: closed.closed_at || closedAt },
+        data: {
+          success: true,
+          closedShiftId: closed.id,
+          closedAt: closed.closed_at || closedAt,
+          // Angka hasil hitungan SERVER, supaya layar penutupan & struk Z-Report
+          // menampilkan yang benar-benar tersimpan, bukan hitungan lokal.
+          expectedCash,
+          actualCash: updateData.actual_cash ?? null,
+          varianceAmount: updateData.variance_amount ?? null,
+        },
       };
     } catch (error) {
       console.error('Error closing cashier shift:', error);

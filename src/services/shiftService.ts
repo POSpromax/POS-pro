@@ -79,8 +79,8 @@ export async function closeCloudShift(params: {
   actualCash?: number;
   expectedCash?: number;
   varianceAmount?: number;
-}): Promise<{ success: true; closedShiftId: string | null; closedAt: string | null }> {
-  return request<{ success: true; closedShiftId: string | null; closedAt: string | null }>('/api/shifts', {
+}): Promise<{ success: true; closedShiftId: string | null; closedAt: string | null; expectedCash?: number; actualCash?: number | null; varianceAmount?: number | null }> {
+  return request<{ success: true; closedShiftId: string | null; closedAt: string | null; expectedCash?: number; actualCash?: number | null; varianceAmount?: number | null }>('/api/shifts', {
     method: 'POST',
     body: JSON.stringify({
       action: 'CLOSE',
