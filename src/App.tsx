@@ -77,6 +77,7 @@ import {
   ONLINE_MERCHANT_META,
   resolveOrderMerchantChannel,
 } from './utils/merchantChannel';
+import { INCREMENTAL_ORDER_SYNC_LIMIT } from './shared/orderSync';
 
 const lazyWithVersionRecovery = <T extends React.ComponentType<any>>(
   key: string,
@@ -1168,6 +1169,19 @@ export default function App() {
       void listCloudOrdersSince(branchId, since)
         .then((changed) => {
           if (!isRuntimeActive()) return;
+          // Halaman PENUH berarti server memotong hasilnya: masih ada order
+          // berubah yang tidak ikut terkirim. advanceCursor memakai updatedAt
+          // TERTINGGI, jadi memajukan kursor di sini akan melompati sisanya
+          // selamanya -- dan yang terlewat justru order TERLAMA, yaitu bill
+          // yang masih terbuka dan belum lunas. Kasir kehilangan tagihan dari
+          // layarnya tanpa tanda apa pun sampai halaman dimuat ulang.
+          //
+          // Penulis sudah menutup jalur serupa untuk jam perangkat yang meleset
+          // (lihat komentar pada lastSyncAt); ini pintu kedua ke kegagalan yang
+          // sama. Jatuhkan ke muat ulang penuh: jarang terjadi (tablet bangun
+          // dari tidur lama, atau operasi massal) dan benar saat terjadi.
+          // refresh() mencatat kesehatan sinkron & memajukan kursornya sendiri.
+          if (changed.length >= INCREMENTAL_ORDER_SYNC_LIMIT) { refresh(); return; }
           advanceCursor(changed);
           setOrderSyncHealth((current) => ({ ...current, lastSuccessfulSync: Date.now() }));
           branchRuntimeGuardRef.current.recordSync(runtimeToken, 'ORDERS');

@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor } from './requestAuthorization';
+import { INCREMENTAL_ORDER_SYNC_LIMIT } from '../shared/orderSync';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ORDER_STATUSES = new Set(['NEW', 'COOKING', 'READY', 'COMPLETED', 'CANCELLED']);
@@ -235,7 +236,7 @@ async function readOrders(
     const { data, error } = await query()
       .gt('updated_at', since)
       .order('updated_at', { ascending: false })
-      .limit(200);
+      .limit(INCREMENTAL_ORDER_SYNC_LIMIT);
     if (error) throw error;
     rows = data || [];
   } else {
