@@ -37,7 +37,7 @@ import {
 } from './types/pos';
 import { DBStorage } from './services/dbStorage';
 import { INITIAL_BRANCHES } from './data/initialData';
-import { cloudReadiness } from './lib/runtimeEnv';
+import { cloudReadiness, demoModeAllowed } from './lib/runtimeEnv';
 import { getSupabase } from './lib/supabase';
 import { getTerminalPrinterConfig, saveTerminalPrinterConfig } from './lib/terminalPrinterConfig';
 import { watchSessionExpiry } from './lib/sessionGuard';
@@ -275,7 +275,10 @@ interface SyncHealth {
 // Penyimpanan browser hanya dipakai untuk mode demo tanpa Supabase. Saat cloud
 // aktif, jangan membuat atau memigrasikan salinan data operasional lokal karena
 // salinan itu mudah disalahartikan sebagai sumber sinkronisasi lintas perangkat.
-if (typeof window !== 'undefined' && !cloudReadiness.supabase) {
+// demoModeAllowed menahan penyemaian ini pada build PRODUKSI yang kehilangan
+// konfigurasi Supabase: build seperti itu ditolak di main.tsx, dan tidak boleh
+// meninggalkan jejak data demo di penyimpanan browser kasir.
+if (typeof window !== 'undefined' && !cloudReadiness.supabase && demoModeAllowed) {
   DBStorage.initDefaults();
 
   // One-time migration: normalize table numbers (strip old leading zeros: '01' → '1', '02' → '2')
