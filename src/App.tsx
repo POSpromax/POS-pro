@@ -54,7 +54,9 @@ import { AttendanceSessionError, listCloudAttendance, saveCloudAttendance } from
 import { deleteCloudMenuItem, deleteCloudRawMaterial, listCloudCatalog, listCloudRawMaterials, saveCloudMenuItem, saveCloudRawMaterial } from './services/catalogService';
 import { deleteCloudCondimentGroup, listCloudCondiments, saveCloudCondimentGroup } from './services/condimentService';
 import { getCloudOrder, getCloudOrdersByIds, listCloudOrders, listCloudOrdersForReport, listCloudOrdersForShiftAudit, listCloudOrdersSince, payCloudOrder, submitCloudOrder, subscribeCloudOrders, updateCloudOrderStatus, RealtimeConnectionState } from './services/orderService';
-import { getCloudActiveShift, listCloudShiftHistory, openCloudShift, closeCloudShift, ShiftServiceError } from './services/shiftService';
+import { getCloudActiveShift, listCloudShiftHistory, openCloudShift, closeCloudShift, subscribeCloudShift, ShiftServiceError } from './services/shiftService';
+import { subscribeBranchOperations } from './services/operationalRealtimeService';
+import { selectCashierShiftOrders, selectKitchenDisplayOrders } from './utils/orderQueue';
 import { getPublicCatalogContext, getPublicSelfOrderStatus } from './services/publicCatalogService';
 import { createCloudTable, listCloudTables, setAllCloudTablesEnabled, updateCloudTableSession } from './services/tableService';
 import { defaultBranchOperationalConfig, getCloudBranchOperationalConfig, saveCloudBranchOperationalConfig } from './services/branchConfigService';
@@ -594,7 +596,7 @@ export default function App() {
     // indikator pasif, sementara klaim meja dan stok tetap divalidasi atomik pada
     // POST order sehingga tidak bergantung pada snapshot browser.
     refreshPublicStatus();
-    const timer = window.setInterval(refreshPublicStatus, 300_000);
+    const timer = window.setInterval(refreshPublicStatus, 12_000);
     const refreshWhenVisible = () => {
       if (document.visibilityState === 'visible') refreshPublicStatus();
     };
@@ -627,11 +629,16 @@ export default function App() {
 
   const [menuItems, setMenuItems] = useState<MenuItem[]>(() => cloudReadiness.supabase ? [] : DBStorage.getMenuItems());
   const [rawMaterials, setRawMaterials] = useState<RawMaterial[]>(() => cloudReadiness.supabase ? [] : DBStorage.getRawMaterials());
-  // Recipe-linked menu stock is a derived view of the inventory ledger balance.
-  // Keep menu_items.stock_count only for menus that deliberately have no recipe.
+  const [orders, setOrders] = useState<Order[]>(() => cloudReadiness.supabase ? [] : DBStorage.getOrders());
+  // Recipe-linked menu stock is a derived view of the inventory ledger balance
+  // MINUS active UNPAID order reservations (automatically released upon PAID/CANCELLED).
   const effectiveMenuItems = useMemo(
-    () => withEffectiveMenuStock(menuItems, rawMaterials),
-    [menuItems, rawMaterials],
+    () => withEffectiveMenuStock(
+      menuItems,
+      rawMaterials,
+      orders.filter((order) => !order.branchId || order.branchId === currentBranch.id),
+    ),
+    [menuItems, rawMaterials, orders, currentBranch.id],
   );
   const catalogLoadedBranchRef = useRef('');
   const catalogLoadingBranchRef = useRef('');
@@ -645,7 +652,6 @@ export default function App() {
   useEffect(() => { condimentGroupsRef.current = condimentGroups; }, [condimentGroups]);
   const menuItemsRef = useRef(menuItems);
   useEffect(() => { menuItemsRef.current = menuItems; }, [menuItems]);
-  const [orders, setOrders] = useState<Order[]>(() => cloudReadiness.supabase ? [] : DBStorage.getOrders());
   const [ownerMonitorData, setOwnerMonitorData] = useState<{
     branchIds: string[];
     orders: Order[];
@@ -1032,6 +1038,7 @@ export default function App() {
   // refresh supaya tidak menghabiskan connection, broadcast, dan log quota.
   // Boolean turunan juga mencegah reconnect ketika berpindah POS <-> KDS.
   const needsLiveOrders = !isAttendanceTerminal && systemPortal === 'KASIR' && ['pos', 'kds'].includes(activeTab);
+  const needsLiveOperations = !isAttendanceTerminal && (systemPortal === 'KASIR' || ['tables', 'inventory', 'settings', 'selforder'].includes(activeTab));
   const needsShiftSnapshot = !isAttendanceTerminal && systemPortal === 'KASIR' && ['pos', 'kds', 'shift'].includes(activeTab);
 
   useEffect(() => {
@@ -1095,16 +1102,19 @@ export default function App() {
 
           // Mendeteksi order baru dan tambahan item pada bill yang sama.
           if (!isFirstLoad && changedOrders.length > 0) {
-            const selfOrders = changedOrders.filter((order) => order.source === 'SELF_ORDER');
+            const selfOrders = changedOrders.filter((order) => order.source === 'SELF_ORDER' || order.source === 'MERCHANT_API');
 
             if (selfOrders.length > 0) {
               if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') {
                 playSelfOrderAlertSound(profileRef.current.soundCustomerOrder);
               }
               selfOrders.forEach((order) => {
+                const merchant = resolveOrderMerchantChannel(order);
                 showPushToast(
-                  'Pesanan Self-order Masuk',
-                  `Meja ${order.tableNumber} — ${order.orderNumber} menerima item baru.`
+                  merchant ? `Order ${ONLINE_MERCHANT_META[merchant].fullLabel} Masuk` : 'Pesanan Self-order Masuk',
+                  merchant
+                    ? `${order.merchantOrderCode ? `#${order.merchantOrderCode} · ` : ''}${order.orderNumber} siap diproses dapur.`
+                    : `Meja ${order.tableNumber} — ${order.orderNumber} menerima item baru.`
                 );
               });
             } else {
@@ -1203,10 +1213,18 @@ export default function App() {
             return [...map.values()].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
           });
           if (!isFirstLoad && changedForNotify.length > 0) {
-            const selfOrders = changedForNotify.filter((order) => order.source === 'SELF_ORDER');
+            const selfOrders = changedForNotify.filter((order) => order.source === 'SELF_ORDER' || order.source === 'MERCHANT_API');
             if (selfOrders.length > 0) {
               if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') playSelfOrderAlertSound(profileRef.current.soundCustomerOrder);
-              selfOrders.forEach((order) => showPushToast('Pesanan Self-order Masuk', `Meja ${order.tableNumber} — ${order.orderNumber} menerima item baru.`));
+              selfOrders.forEach((order) => {
+                const merchant = resolveOrderMerchantChannel(order);
+                showPushToast(
+                  merchant ? `Order ${ONLINE_MERCHANT_META[merchant].fullLabel} Masuk` : 'Pesanan Self-order Masuk',
+                  merchant
+                    ? `${order.merchantOrderCode ? `#${order.merchantOrderCode} · ` : ''}${order.orderNumber} siap diproses dapur.`
+                    : `Meja ${order.tableNumber} — ${order.orderNumber} menerima item baru.`,
+                );
+              });
               if (printerConfigRef.current.autoPrintKitchenOnNewOrder) {
                 selfOrders.forEach((order) => {
                   void BluetoothPrinterService.printKitchenTicket(order, profileRef.current, printerConfigRef.current, condimentGroupsRef.current, menuItemsRef.current).then((result) => {
@@ -1249,10 +1267,18 @@ export default function App() {
         });
 
         if (changedForNotify.length > 0) {
-          const selfOrders = changedForNotify.filter((order) => order.source === 'SELF_ORDER');
+          const selfOrders = changedForNotify.filter((order) => order.source === 'SELF_ORDER' || order.source === 'MERCHANT_API');
           if (selfOrders.length > 0) {
             if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') playSelfOrderAlertSound(profileRef.current.soundCustomerOrder);
-            selfOrders.forEach((order) => showPushToast('Pesanan Self-order Masuk', `Meja ${order.tableNumber} — ${order.orderNumber} menerima item baru.`));
+            selfOrders.forEach((order) => {
+              const merchant = resolveOrderMerchantChannel(order);
+              showPushToast(
+                merchant ? `Order ${ONLINE_MERCHANT_META[merchant].fullLabel} Masuk` : 'Pesanan Self-order Masuk',
+                merchant
+                  ? `${order.merchantOrderCode ? `#${order.merchantOrderCode} · ` : ''}${order.orderNumber} siap diproses dapur.`
+                  : `Meja ${order.tableNumber} — ${order.orderNumber} menerima item baru.`,
+              );
+            });
           } else if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') {
             playNewOrderSound(profileRef.current.soundPesananMasuk);
           }
@@ -1277,7 +1303,7 @@ export default function App() {
     // beruntun menjadi satu refresh agar klaim/bebas meja dari self-order tetap
     // terlihat cepat.
     const scheduleBranchTableRefresh = () => {
-      if (activeTabRef.current !== 'pos') return;
+      if (!['pos', 'tables', 'settings', 'selforder'].includes(activeTabRef.current)) return;
       window.clearTimeout(tableRefreshTimer);
       tableRefreshTimer = window.setTimeout(() => {
         void refreshBranchTables(branchId).catch(() => undefined);
@@ -1425,6 +1451,22 @@ export default function App() {
 
     lastForegroundSyncAt = Date.now();
     void syncShiftFromCloud(true);
+    let shiftRealtimeState: RealtimeConnectionState = 'CONNECTING';
+    const unsubscribeShift = subscribeCloudShift(
+      branchId,
+      () => {
+        if (!isRuntimeCurrent()) return;
+        branchRuntimeGuardRef.current.recordRealtime(runtimeToken, 'SHIFT');
+        void syncShiftFromCloud(true);
+      },
+      (state) => {
+        if (!isRuntimeCurrent()) return;
+        const recovered = shiftRealtimeState === 'DEGRADED' && state === 'HEALTHY';
+        shiftRealtimeState = state;
+        branchRuntimeGuardRef.current.recordConnection(runtimeToken, 'SHIFT', state);
+        if (recovered) void syncShiftFromCloud(true);
+      },
+    );
     const pollTimer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void syncShiftFromCloud();
     }, 60_000);
@@ -1438,12 +1480,108 @@ export default function App() {
     document.addEventListener('visibilitychange', syncWhenVisible);
     return () => {
       cancelled = true;
+      unsubscribeShift();
       window.clearInterval(pollTimer);
       window.removeEventListener('focus', syncWhenVisible);
       window.removeEventListener('online', syncWhenVisible);
       document.removeEventListener('visibilitychange', syncWhenVisible);
     };
   }, [isAttendanceTerminal, isTerminalUnlocked, currentBranch.id, needsShiftSnapshot]);
+
+  // Kanal realtime operasional cabang (dipulihkan untuk VPS self-hosted):
+  // menyinkronkan ON/OFF meja, stok bahan baku, ketersediaan menu, condiment,
+  // dan konfigurasi cabang antar-terminal secara instan (< 1 detik).
+  useEffect(() => {
+    if (!cloudReadiness.supabase || !isTerminalUnlocked || !currentBranch.id || !needsLiveOperations) return;
+    let cancelled = false;
+    const branchId = currentBranch.id;
+    const branchName = currentBranch.name;
+    const runtimeToken = branchRuntimeGuardRef.current.snapshot(branchId);
+    const isRuntimeCurrent = () => !cancelled && branchRuntimeGuardRef.current.isCurrent(runtimeToken);
+    let opsRealtimeState: RealtimeConnectionState = 'CONNECTING';
+
+    const refreshDomainSnapshot = async (tasks: Promise<unknown>[]) => {
+      if (tasks.length === 0) return;
+      await Promise.allSettled(tasks);
+      if (isRuntimeCurrent()) {
+        branchRuntimeGuardRef.current.recordSync(runtimeToken, 'OPERATIONS');
+      }
+    };
+
+    const unsubscribeOps = subscribeBranchOperations(
+      branchId,
+      (changedTables) => {
+        if (!isRuntimeCurrent()) return;
+        branchRuntimeGuardRef.current.recordRealtime(runtimeToken, 'OPERATIONS');
+        const tasks: Promise<unknown>[] = [];
+
+        if (changedTables.has('restaurant_tables')) {
+          tasks.push(refreshBranchTables(branchId));
+        }
+
+        if (changedTables.has('menu_items') || changedTables.has('menu_item_ingredients')) {
+          tasks.push(refreshCloudCatalog(branchId, branchName));
+        } else if (changedTables.has('raw_materials')) {
+          tasks.push(refreshBranchRawMaterials(branchId, branchName));
+        }
+
+        if (changedTables.has('condiment_groups') || changedTables.has('condiment_options')) {
+          tasks.push(
+            listCloudCondiments(branchId).then((groups) => {
+              if (!isRuntimeCurrent()) return;
+              setCondimentGroups(groups);
+              condimentLoadedBranchRef.current = branchId;
+            }),
+          );
+        }
+
+        if (changedTables.has('branch_operational_config')) {
+          tasks.push(
+            Promise.all([getCloudBranchOperationalConfig(branchId), getCloudTenantBrand()]).then(
+              ([config, tenantBrand]) => {
+                if (!isRuntimeCurrent()) return;
+                setBranchOperationalConfig(config);
+                setIsSelfOrderSystemEnabled(config.selfOrderEnabled);
+                setProfile({
+                  ...DBStorage.getProfile(),
+                  ...tenantBrand,
+                  ...(config.profileOverrides || {}),
+                  isSelfOrderEnabled: config.selfOrderEnabled,
+                });
+              },
+            ),
+          );
+        }
+
+        if (changedTables.has('expense_income_records') && activeTabRef.current === 'shift') {
+          tasks.push(
+            listCloudExpenseRecords(branchId).then((records) => {
+              if (isRuntimeCurrent()) setExpenseRecords(records);
+            }),
+          );
+        }
+
+        void refreshDomainSnapshot(tasks);
+      },
+      (state) => {
+        if (!isRuntimeCurrent()) return;
+        const recovered = opsRealtimeState === 'DEGRADED' && state === 'HEALTHY';
+        opsRealtimeState = state;
+        branchRuntimeGuardRef.current.recordConnection(runtimeToken, 'OPERATIONS', state);
+        if (recovered) {
+          void refreshDomainSnapshot([
+            refreshBranchTables(branchId),
+            refreshBranchRawMaterials(branchId, branchName),
+          ]);
+        }
+      },
+    );
+
+    return () => {
+      cancelled = true;
+      unsubscribeOps();
+    };
+  }, [isAttendanceTerminal, isTerminalUnlocked, currentBranch.id, currentBranch.name, needsLiveOperations]);
 
   useEffect(() => {
     if (!cloudReadiness.supabase || !isTerminalUnlocked || isAttendanceTerminal || !currentBranch.id || !['pos', 'kds', 'settings', 'selforder'].includes(activeTab)) return;
@@ -2431,12 +2569,8 @@ export default function App() {
   // lunas ikut terbawa ke SETIAP shift berikutnya dan muncul lagi berhari-hari
   // kemudian di daftar aktif. Order yang BELUM dibayar tetap terbawa — itu memang
   // tagihan terbuka yang harus diselesaikan.
-  const isOrderOperationallyClosed = (order: Order) => (
-    order.status === 'CANCELLED' || order.paymentStatus === 'PAID'
-  );
-  const shiftOrders = currentShift.status === 'OPEN'
-    ? branchOrders.filter((order) => (order.createdShiftId || order.shiftId) === currentShift.id || !isOrderOperationallyClosed(order))
-    : [];
+  const shiftOrders = selectCashierShiftOrders(branchOrders, currentShift);
+  const kdsOrders = selectKitchenDisplayOrders(branchOrders, currentShift);
   const branchTables = tables
     .filter((table) => table.branchId === currentBranch.id)
     .slice()
@@ -2793,7 +2927,7 @@ export default function App() {
 
           {activeTab === 'kds' && (
             <KitchenDisplayView
-              orders={shiftOrders}
+              orders={kdsOrders}
               condimentGroups={condimentGroups}
               menuItems={effectiveMenuItems}
               categoryOrder={profile.kdsCategoryOrder}

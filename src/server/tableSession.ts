@@ -89,9 +89,18 @@ export async function handleTableSessionRequest(
         .is('active_order_id', null);
       if (readyError) return { status: 500, data: { error: 'Status operasional meja belum siap. Jalankan migrasi meja terbaru.' } };
     } else {
-      const { error: disableError } = await admin.from('restaurant_tables').update({
-        self_order_enabled: false, status: 'DISABLED', active_order_id: null,
+      let { error: disableError } = await admin.from('restaurant_tables').update({
+        self_order_enabled: false,
+        status: 'DISABLED',
+        active_order_id: null,
+        self_order_session_token_hash: null,
+        self_order_session_expires_at: null,
       }).eq('branch_id', branchId).is('active_order_id', null);
+      if (disableError?.code === '42703') {
+        ({ error: disableError } = await admin.from('restaurant_tables').update({
+          self_order_enabled: false, status: 'DISABLED', active_order_id: null,
+        }).eq('branch_id', branchId).is('active_order_id', null));
+      }
       if (disableError) return { status: 500, data: { error: 'Struktur meja belum lengkap. Jalankan migrasi meja terbaru.' } };
     }
     // Repair any row that owns a bill but carries a stale visual status.
@@ -107,13 +116,23 @@ export async function handleTableSessionRequest(
     if (!['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(member.role)) {
       return { status: 403, data: { error: 'Akun tidak memiliki izin mereset status meja' } };
     }
-    const { error: readyResetError } = await admin.from('restaurant_tables').update({
-      status: 'READY', active_order_id: null,
+    let { error: readyResetError } = await admin.from('restaurant_tables').update({
+      status: 'READY', active_order_id: null, self_order_session_token_hash: null, self_order_session_expires_at: null,
     }).eq('branch_id', branchId).eq('self_order_enabled', true).is('active_order_id', null);
+    if (readyResetError?.code === '42703') {
+      ({ error: readyResetError } = await admin.from('restaurant_tables').update({
+        status: 'READY', active_order_id: null,
+      }).eq('branch_id', branchId).eq('self_order_enabled', true).is('active_order_id', null));
+    }
     if (readyResetError) return { status: 500, data: { error: 'Meja aktif gagal direkonsiliasi' } };
-    const { error: disabledResetError } = await admin.from('restaurant_tables').update({
-      status: 'DISABLED', active_order_id: null,
+    let { error: disabledResetError } = await admin.from('restaurant_tables').update({
+      status: 'DISABLED', active_order_id: null, self_order_session_token_hash: null, self_order_session_expires_at: null,
     }).eq('branch_id', branchId).eq('self_order_enabled', false).is('active_order_id', null);
+    if (disabledResetError?.code === '42703') {
+      ({ error: disabledResetError } = await admin.from('restaurant_tables').update({
+        status: 'DISABLED', active_order_id: null,
+      }).eq('branch_id', branchId).eq('self_order_enabled', false).is('active_order_id', null));
+    }
     if (disabledResetError) return { status: 500, data: { error: 'Meja nonaktif gagal direkonsiliasi' } };
     const { error: occupiedResetError } = await admin.from('restaurant_tables').update({ status: 'OCCUPIED' })
       .eq('branch_id', branchId).not('active_order_id', 'is', null);
@@ -134,10 +153,16 @@ export async function handleTableSessionRequest(
     if (!enabled && hasActiveBill) {
       return { status: 409, data: { error: 'Meja masih memiliki bill aktif. Selesaikan pembayaran/order terlebih dahulu.' } };
     }
-    const changes = enabled
+    const baseChanges = enabled
       ? { self_order_enabled: true, status: hasActiveBill ? 'OCCUPIED' : 'READY' }
       : { self_order_enabled: false, status: 'DISABLED', active_order_id: null };
-    const { data: updated, error } = await admin.from('restaurant_tables').update(changes).eq('id', table.id).select(TABLE_READ_FIELDS).single();
+    const fullChanges = enabled
+      ? baseChanges
+      : { ...baseChanges, self_order_session_token_hash: null, self_order_session_expires_at: null };
+    let { data: updated, error } = await admin.from('restaurant_tables').update(fullChanges).eq('id', table.id).select(TABLE_READ_FIELDS).single();
+    if (error?.code === '42703') {
+      ({ data: updated, error } = await admin.from('restaurant_tables').update(baseChanges).eq('id', table.id).select(TABLE_READ_FIELDS).single());
+    }
     if (error) return { status: 500, data: { error: 'Pengaturan meja gagal disimpan. Pastikan migrasi meja terbaru sudah dijalankan.' } };
     return { status: 200, data: { table: mapTable(updated) } };
   }
@@ -155,10 +180,17 @@ export async function handleTableSessionRequest(
     const normalizedStatus = requestedStatus === 'READY' && table.self_order_enabled !== true
       ? 'DISABLED'
       : requestedStatus;
-    const { data: updated, error } = await admin.from('restaurant_tables').update({
+    const baseStatusChanges = {
       status: normalizedStatus,
       ...(normalizedStatus === 'OCCUPIED' ? {} : { active_order_id: null }),
-    }).eq('id', table.id).select(TABLE_READ_FIELDS).single();
+    };
+    const fullStatusChanges = normalizedStatus === 'OCCUPIED'
+      ? baseStatusChanges
+      : { ...baseStatusChanges, self_order_session_token_hash: null, self_order_session_expires_at: null };
+    let { data: updated, error } = await admin.from('restaurant_tables').update(fullStatusChanges).eq('id', table.id).select(TABLE_READ_FIELDS).single();
+    if (error?.code === '42703') {
+      ({ data: updated, error } = await admin.from('restaurant_tables').update(baseStatusChanges).eq('id', table.id).select(TABLE_READ_FIELDS).single());
+    }
     if (error) return { status: 500, data: { error: 'Status meja gagal disimpan' } };
     return { status: 200, data: { table: mapTable(updated) } };
   }

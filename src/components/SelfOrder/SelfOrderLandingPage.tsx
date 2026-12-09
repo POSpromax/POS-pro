@@ -43,8 +43,56 @@ import {
   RestaurantTable,
   SelectedCondimentGroup,
 } from '../../types/pos';
-import {getPublicOrderStatus} from '../../services/orderService';
+import {getPublicOrder, getPublicOrderStatus} from '../../services/orderService';
 import {CondimentSelectionModal} from '../POS/CondimentSelectionModal';
+
+interface SelfOrderDeviceSession {
+  branchId: string;
+  orderId: string;
+  orderNumber: string;
+  tableNumber: string;
+  customerName: string;
+  sessionToken: string;
+  savedAt: number;
+}
+
+const DEVICE_SESSION_STORAGE_PREFIX = 'omnipos_so_device_session_v1:';
+const SELF_ORDER_DEVICE_TTL_MS = 4 * 60 * 60 * 1000;
+
+const readStoredDeviceSession = (branchId?: string): SelfOrderDeviceSession | null => {
+  if (!branchId || typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(`${DEVICE_SESSION_STORAGE_PREFIX}${branchId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SelfOrderDeviceSession;
+    if (!parsed?.orderId || !parsed?.sessionToken || !parsed?.tableNumber) return null;
+    if (Date.now() - Number(parsed.savedAt || 0) > SELF_ORDER_DEVICE_TTL_MS) {
+      window.localStorage.removeItem(`${DEVICE_SESSION_STORAGE_PREFIX}${branchId}`);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const writeStoredDeviceSession = (session: SelfOrderDeviceSession) => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(`${DEVICE_SESSION_STORAGE_PREFIX}${session.branchId}`, JSON.stringify(session));
+  } catch {
+    // ignore storage quota errors on private browsing
+  }
+};
+
+const clearStoredDeviceSession = (branchId?: string) => {
+  if (!branchId || typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(`${DEVICE_SESSION_STORAGE_PREFIX}${branchId}`);
+  } catch {
+    // ignore
+  }
+};
 
 export type SelfOrderStep = 'LANDING' | 'TABLE_INPUT' | 'MENU' | 'CART' | 'SENDING' | 'ORDER_SUCCESS';
 
@@ -135,6 +183,8 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
   const [editingCartItemId, setEditingCartItemId] = useState<string | null>(null);
   const [submittedOrderId, setSubmittedOrderId] = useState<string | null>(null);
   const [submittedOrderSnapshot, setSubmittedOrderSnapshot] = useState<Order | null>(null);
+  const [deviceSession, setDeviceSession] = useState<SelfOrderDeviceSession | null>(() => readStoredDeviceSession(currentBranch.id));
+  const [isAddonMode, setIsAddonMode] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [localToast, setLocalToast] = useState<string | null>(null);
   const [expandedNoteIds, setExpandedNoteIds] = useState<Set<string>>(new Set());
@@ -188,11 +238,46 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
           : { label: 'Belum aktif', className: 'bg-slate-100 text-slate-600' };
   const canProceedToMenu = Boolean(customerName.trim() && selectedTableObj && isShiftActive);
 
+  useEffect(() => {
+    setDeviceSession(readStoredDeviceSession(currentBranch.id));
+  }, [currentBranch.id]);
+
+  // Hanguskan token di HP otomatis begitu meja sudah dilepas / tagihan selesai di server.
+  useEffect(() => {
+    if (!deviceSession || tables.length === 0) return;
+    const sessionTable = tables.find(
+      (table) =>
+        (!table.branchId || table.branchId === currentBranch.id)
+        && normalizeTableNum(table.number) === normalizeTableNum(deviceSession.tableNumber),
+    );
+    if (!sessionTable) return;
+    const tableStillOwnedByThisBill =
+      sessionTable.status === 'OCCUPIED'
+      && sessionTable.isSelfOrderEnabled !== false
+      && (!sessionTable.activeOrderId || sessionTable.activeOrderId === deviceSession.orderId);
+    if (!tableStillOwnedByThisBill) {
+      clearStoredDeviceSession(currentBranch.id);
+      setDeviceSession(null);
+      setIsAddonMode(false);
+    }
+  }, [tables, currentBranch.id, deviceSession]);
+
   const liveSubmittedOrder = orders.find((order) => order.id === submittedOrderId) || submittedOrderSnapshot;
+
+  // Begitu pesanan PAID atau CANCELLED, hapus token perangkat seketika.
+  useEffect(() => {
+    if (!liveSubmittedOrder || !deviceSession) return;
+    if (liveSubmittedOrder.id !== deviceSession.orderId) return;
+    if (liveSubmittedOrder.paymentStatus === 'PAID' || liveSubmittedOrder.status === 'CANCELLED') {
+      clearStoredDeviceSession(currentBranch.id);
+      setDeviceSession(null);
+      setIsAddonMode(false);
+    }
+  }, [liveSubmittedOrder?.id, liveSubmittedOrder?.paymentStatus, liveSubmittedOrder?.status, currentBranch.id, deviceSession]);
 
   useEffect(() => {
     if (activeStep !== 'ORDER_SUCCESS' || !submittedOrderId || !currentBranch.id) return;
-    if (submittedOrderSnapshot?.status === 'READY' || submittedOrderSnapshot?.status === 'COMPLETED' || submittedOrderSnapshot?.status === 'CANCELLED') return;
+    if (submittedOrderSnapshot?.paymentStatus === 'PAID' || submittedOrderSnapshot?.status === 'CANCELLED') return;
     let active = true;
     let refreshing = false;
 
@@ -202,6 +287,11 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       void getPublicOrderStatus(currentBranch.id, submittedOrderId)
         .then((order) => {
           if (active && order) {
+            if (order.paymentStatus === 'PAID' || order.status === 'CANCELLED') {
+              clearStoredDeviceSession(currentBranch.id);
+              setDeviceSession(null);
+              setIsAddonMode(false);
+            }
             setSubmittedOrderSnapshot((current) => current ? {
               ...current,
               status: order.status,
@@ -215,9 +305,9 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     };
 
     refreshSubmittedOrder();
-    // Tracking pelanggan bukan jalur transaksi. Tiga puluh detik menjaga
-    // status tetap nyaman dibaca sambil memangkas setengah request publik.
-    const timer = window.setInterval(refreshSubmittedOrder, 30_000);
+    // Polling 10 detik: progres dapur terlihat responsif & token perangkat
+    // langsung terhapus begitu kasir menandai LUNAS / VOID.
+    const timer = window.setInterval(refreshSubmittedOrder, 10_000);
     const refreshWhenVisible = () => {
       if (document.visibilityState === 'visible') refreshSubmittedOrder();
     };
@@ -230,7 +320,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       window.removeEventListener('focus', refreshSubmittedOrder);
       document.removeEventListener('visibilitychange', refreshWhenVisible);
     };
-  }, [activeStep, submittedOrderId, currentBranch.id, submittedOrderSnapshot?.status]);
+  }, [activeStep, submittedOrderId, currentBranch.id, submittedOrderSnapshot?.paymentStatus, submittedOrderSnapshot?.status]);
 
   const filteredMenu = useMemo(() => menuItems.filter((item) => {
     if (item.isManualPrice) return false;
@@ -244,6 +334,49 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
   const totalCartQty = cartItems.reduce((total, item) => total + item.quantity, 0);
   const totalAmount = cartItems.reduce((total, item) => total + item.price * item.quantity, 0);
+  const submittedItemCount = (liveSubmittedOrder?.items || cartItems).reduce((total, item) => total + item.quantity, 0);
+  const canAddMoreToActiveBill = Boolean(
+    isShiftActive
+    && deviceSession
+    && (!liveSubmittedOrder || (liveSubmittedOrder.paymentStatus === 'UNPAID' && liveSubmittedOrder.status !== 'CANCELLED')),
+  );
+
+  const handleStartAddonOrder = () => {
+    if (!deviceSession) return;
+    if (!isShiftActive) {
+      toast('Shift Kasir Tutup', 'Outlet sedang tidak menerima tambahan pesanan. Silakan hubungi kasir.');
+      return;
+    }
+    setSelectedTable(deviceSession.tableNumber);
+    setCustomerName(deviceSession.customerName);
+    setCartItems([]);
+    setOrderNotes('');
+    setSearchQuery('');
+    setSelectedCategory('ALL');
+    setIsAddonMode(true);
+    setActiveStep('MENU');
+  };
+
+  const handleResumeActiveOrderStatus = async () => {
+    if (!deviceSession) return;
+    setSelectedTable(deviceSession.tableNumber);
+    setCustomerName(deviceSession.customerName);
+    setSubmittedOrderId(deviceSession.orderId);
+    setActiveStep('ORDER_SUCCESS');
+    try {
+      const latest = await getPublicOrder(currentBranch.id, deviceSession.orderId);
+      if (!latest || latest.paymentStatus === 'PAID' || latest.status === 'CANCELLED') {
+        clearStoredDeviceSession(currentBranch.id);
+        setDeviceSession(null);
+        setIsAddonMode(false);
+        if (latest) setSubmittedOrderSnapshot(latest);
+        return;
+      }
+      setSubmittedOrderSnapshot(latest);
+    } catch {
+      // keep existing snapshot
+    }
+  };
   const getItemCartQty = (menuId: string) => cartItems
     .filter((item) => item.menuId === menuId)
     .reduce((total, item) => total + item.quantity, 0);
@@ -416,7 +549,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       toast('Pesanan Belum Dapat Dikirim', 'Shift kasir sedang tutup. Silakan hubungi kasir.');
       return;
     }
-    if (!customerName.trim() || !selectedTableObj || cartItems.length === 0) {
+    if (!customerName.trim() || (!selectedTableObj && !isAddonMode) || cartItems.length === 0) {
       toast('Periksa Pesanan', 'Nama, nomor meja, dan isi keranjang wajib tersedia sebelum pesanan dikirim.');
       return;
     }
@@ -476,17 +609,24 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       toast('Meja Tidak Ditemukan', `Meja ${selectedTable} tidak tersedia. Silakan hubungi kasir.`);
       return;
     }
-    if (freshTable.status !== 'READY') {
-      toast('Meja Sudah Terpakai', `Meja ${selectedTable} baru saja digunakan. Silakan hubungi kasir.`);
-      return;
-    }
     if (!freshTable.isSelfOrderEnabled) {
       toast('Meja Belum Diaktifkan', `Meja ${selectedTable} belum diaktifkan untuk self-order.`);
+      return;
+    }
+    const validAddonTarget = Boolean(
+      isAddonMode
+      && deviceSession
+      && freshTable.status === 'OCCUPIED'
+      && (!freshTable.activeOrderId || freshTable.activeOrderId === deviceSession.orderId),
+    );
+    if (!validAddonTarget && freshTable.status !== 'READY') {
+      toast('Meja Sudah Terpakai', `Meja ${selectedTable} baru saja digunakan. Silakan hubungi kasir.`);
       return;
     }
 
     const draftOrder: Order = {
       id: crypto.randomUUID(),
+      clientRequestId: crypto.randomUUID(),
       orderNumber: `#${Math.floor(100 + Math.random() * 900)}`,
       customerName: customerName.trim(),
       notes: orderNotes.trim() || undefined,
@@ -506,6 +646,12 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       cashierName: `Self Order - ${currentBranch.code || currentBranch.name}`,
       source: 'SELF_ORDER',
       parentOrderId: freshTable.activeOrderId,
+      ...(validAddonTarget && deviceSession
+        ? {
+            appendToOrderId: deviceSession.orderId,
+            tableSessionToken: deviceSession.sessionToken,
+          }
+        : {}),
     };
 
     setIsSubmitting(true);
@@ -513,6 +659,22 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
     try {
       const savedOrder = await onSubmitCustomerOrder(draftOrder);
+      if (savedOrder.selfOrderSessionToken) {
+        const nextSession: SelfOrderDeviceSession = {
+          branchId: currentBranch.id,
+          orderId: savedOrder.id,
+          orderNumber: savedOrder.orderNumber,
+          tableNumber: savedOrder.tableNumber || selectedTable,
+          customerName: savedOrder.customerName || customerName.trim(),
+          sessionToken: savedOrder.selfOrderSessionToken,
+          savedAt: Date.now(),
+        };
+        writeStoredDeviceSession(nextSession);
+        setDeviceSession(nextSession);
+      }
+      setIsAddonMode(false);
+      setCartItems([]);
+      setOrderNotes('');
       setSubmittedOrderId(savedOrder.id);
       setSubmittedOrderSnapshot(savedOrder);
       setActiveStep('ORDER_SUCCESS');
@@ -534,11 +696,14 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
   };
 
   const handleResetToLanding = () => {
+    setIsAddonMode(false);
     setSubmittedOrderId(null);
     setSubmittedOrderSnapshot(null);
     setCartItems([]);
     setOrderNotes('');
-    setCustomerName('');
+    if (!deviceSession) {
+      setCustomerName('');
+    }
     setSearchQuery('');
     setSelectedCategory('ALL');
     setActiveStep('LANDING');
@@ -788,6 +953,39 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                 </div>
               )}
 
+              {canAddMoreToActiveBill && deviceSession && (
+                <div className="so-card border-emerald-200 bg-emerald-50/85 p-4 so-reveal-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-2.5 py-1 text-[7px] font-black uppercase tracking-wider text-white">
+                      <ShieldCheck className="h-3 w-3" /> Sesi Meja {deviceSession.tableNumber} Aktif
+                    </span>
+                    <span className="text-[8px] font-black text-emerald-800">{deviceSession.orderNumber}</span>
+                  </div>
+                  <p className="mt-2.5 text-[12px] font-black text-emerald-950">
+                    Hai {deviceSession.customerName}, tagihan meja kamu masih terbuka
+                  </p>
+                  <p className="mt-1 text-[9px] font-semibold leading-relaxed text-emerald-800/80">
+                    Kamu bisa langsung menambah menu ke tagihan yang sama dari HP ini sampai pembayaran selesai di kasir.
+                  </p>
+                  <div className="mt-3 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleResumeActiveOrderStatus()}
+                      className="rounded-xl border border-emerald-300 bg-white px-3 py-2.5 text-[9px] font-black text-emerald-800 transition active:scale-95"
+                    >
+                      Lihat Status
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleStartAddonOrder}
+                      className="rounded-xl bg-emerald-600 px-3 py-2.5 text-[9px] font-black text-white shadow-sm transition active:scale-95"
+                    >
+                      + Tambah Pesanan
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <button type="button" onClick={handleStartOrder} disabled={!serviceOpen} className="so-primary-cta group so-reveal-4">
                 <span className="text-left">
                   <span className="block text-[8px] font-black uppercase tracking-[.18em] text-white/72">Menu tersedia</span>
@@ -876,8 +1074,8 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
           <main className="flex h-[100dvh] flex-col overflow-hidden bg-[var(--so-canvas)] animate-fadeIn">
             <header className="z-20 shrink-0 border-b border-[var(--so-border)] bg-white/[.96] px-4 pb-3 pt-4 backdrop-blur-xl">
               <div className="flex items-center gap-3">
-                <button type="button" onClick={() => setActiveStep('TABLE_INPUT')} aria-label="Kembali ke identitas pesanan" className="so-icon-button"><ArrowLeft className="h-4 w-4" /></button>
-                <div className="min-w-0 flex-1"><p className="text-[8px] font-black uppercase tracking-[.16em] text-[var(--so-brand)]">{profile.name}</p><h2 className="truncate text-[14px] font-black">Hai {customerName}, mau makan apa?</h2></div>
+                <button type="button" onClick={() => { if (isAddonMode && submittedOrderId) { setIsAddonMode(false); setCartItems([]); setActiveStep('ORDER_SUCCESS'); } else if (isAddonMode) { setIsAddonMode(false); setCartItems([]); setActiveStep('LANDING'); } else { setActiveStep('TABLE_INPUT'); } }} aria-label="Kembali" className="so-icon-button"><ArrowLeft className="h-4 w-4" /></button>
+                <div className="min-w-0 flex-1"><p className="text-[8px] font-black uppercase tracking-[.16em] text-[var(--so-brand)]">{isAddonMode ? `Tambah ke Tagihan ${deviceSession?.orderNumber || ''}` : profile.name}</p><h2 className="truncate text-[14px] font-black">{isAddonMode ? `Tambah menu · ${customerName}` : `Hai ${customerName}, mau makan apa?`}</h2></div>
                 <span className="rounded-full bg-[var(--so-brand-soft)] px-3 py-2 text-[8px] font-black text-[var(--so-brand)]">Meja {selectedTable}</span>
               </div>
               <div className="relative mt-3">
@@ -1001,11 +1199,39 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
             </section>
 
             <section className="so-card mt-4 p-4">
-              <div className="flex items-center justify-between border-b border-[var(--so-border)] pb-3"><div className="flex items-center gap-2"><Receipt className="h-4 w-4 text-[var(--so-brand)]" /><p className="text-[9px] font-black uppercase tracking-widest">Struk Pesanan</p></div><span className="text-[8px] font-black text-[var(--so-text-muted)]">{totalCartQty} item</span></div>
+              <div className="flex items-center justify-between border-b border-[var(--so-border)] pb-3"><div className="flex items-center gap-2"><Receipt className="h-4 w-4 text-[var(--so-brand)]" /><p className="text-[9px] font-black uppercase tracking-widest">Struk Pesanan</p></div><span className="text-[8px] font-black text-[var(--so-text-muted)]">{submittedItemCount} item</span></div>
               <div className="divide-y divide-[var(--so-border)]">{(liveSubmittedOrder?.items || cartItems).map((item) => <div key={item.id} className="flex items-start gap-3 py-3"><span className="flex h-7 min-w-7 items-center justify-center rounded-lg bg-[var(--so-surface-soft)] text-[8px] font-black text-[var(--so-text-soft)]">{item.quantity}×</span><div className="min-w-0 flex-1"><p className="text-[10px] font-black">{item.menuName}</p>{item.selectedCondiments?.map((group) => <p key={`${item.id}-${group.groupName}`} className="mt-1 text-[8px] font-medium text-[var(--so-text-muted)]">{group.groupName}: {group.options.join(', ')}</p>)}{item.notes && <p className="mt-1 text-[8px] font-bold text-[var(--so-brand)]">Catatan: {item.notes}</p>}</div><span className="text-[9px] font-black">{formatMoney(item.price * item.quantity)}</span></div>)}</div>
               {liveSubmittedOrder?.notes && <div className="rounded-xl bg-[var(--so-surface-soft)] px-3 py-2 text-[8px] font-medium text-[var(--so-text-soft)]">Catatan umum: {liveSubmittedOrder.notes}</div>}
-              <div className="mt-3 flex items-end justify-between border-t border-dashed border-[var(--so-border)] pt-3"><span className="so-meta-label">Total</span><span className="text-[17px] font-black text-[var(--so-text)]">{formatMoney(liveSubmittedOrder?.total || totalAmount)}</span></div>
+              <div className="mt-3 flex items-end justify-between border-t border-dashed border-[var(--so-border)] pt-3"><span className="so-meta-label">{liveSubmittedOrder?.paymentStatus === 'PAID' ? 'Total · LUNAS' : 'Total Tagihan'}</span><span className="text-[17px] font-black text-[var(--so-text)]">{formatMoney(liveSubmittedOrder?.total || totalAmount)}</span></div>
             </section>
+
+            {canAddMoreToActiveBill && liveSubmittedOrder?.paymentStatus !== 'PAID' ? (
+              <section className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50/90 p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-[8px] font-black uppercase tracking-[.16em] text-emerald-700">Perangkat Terverifikasi · Meja {selectedTable}</p>
+                    <p className="mt-1 text-[12px] font-black text-emerald-950">Mau tambah minuman atau porsi lagi?</p>
+                    <p className="mt-0.5 text-[8px] font-semibold leading-relaxed text-emerald-800/80">Tambahan langsung masuk ke tagihan yang sama. Akses otomatis terkunci begitu tagihan selesai dibayar.</p>
+                  </div>
+                  <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-600" />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleStartAddonOrder}
+                  className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3.5 text-[10px] font-black text-white shadow-sm transition active:scale-[.988]"
+                >
+                  <Plus className="h-4 w-4" /> Tambah Pesanan ke Meja {selectedTable}
+                </button>
+              </section>
+            ) : liveSubmittedOrder?.paymentStatus === 'PAID' ? (
+              <section className="mt-4 flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-emerald-900">
+                <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-600" />
+                <div>
+                  <p className="text-[10px] font-black">Tagihan Sudah Lunas — Terima Kasih!</p>
+                  <p className="text-[8px] font-semibold text-emerald-800/80">Sesi perangkat untuk meja ini telah ditutup otomatis.</p>
+                </div>
+              </section>
+            ) : null}
 
             <section className="mt-4 grid grid-cols-2 gap-3">
               <button type="button" onClick={handleSaveReceiptPng} className="so-action-card"><Download className="h-5 w-5 text-[var(--so-brand)]" /><span>Simpan Struk PNG</span></button>

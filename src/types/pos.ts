@@ -224,9 +224,22 @@ export interface Order {
   cashierName: string;
   isOfflineCreated?: boolean;
   syncStatus?: 'SYNCED' | 'PENDING';
-  source?: 'POS' | 'SELF_ORDER';
+  source?: 'POS' | 'SELF_ORDER' | 'MERCHANT_API';
   condimentsEnabled?: boolean;
   parentOrderId?: string;
+  // Token sesi perangkat pemesan pertama (dikembalikan sekali saat pembuatan order QR,
+  // dihanguskan otomatis di server & perangkat begitu tagihan PAID / CANCELLED / meja direset).
+  selfOrderSessionToken?: string;
+  appendToOrderId?: string;
+  tableSessionToken?: string;
+  // Metadata Open Platform Merchant API (GrabFood / ShopeeFood / GoFood)
+  externalOrderId?: string;
+  merchantPinCode?: string;
+  driverName?: string;
+  driverPlate?: string;
+  platformGrossAmount?: number;
+  platformCommissionAmount?: number;
+  platformNetPayout?: number;
 }
 
 export interface Shift {

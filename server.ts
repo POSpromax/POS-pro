@@ -19,6 +19,10 @@ import { handleTableSessionRequest } from './src/server/tableSession';
 import { handleBranchRequest } from './src/server/branchManagement';
 import { handleDataResetRequest } from './src/server/dataReset';
 import { handleTransactionPurgeRequest } from './src/server/transactionPurge';
+import {
+  handleIncomingMerchantWebhook,
+  handleMerchantIntegrationRequest,
+} from './src/server/merchantOpenPlatform';
 
 async function startServer() {
   const app = express();
@@ -28,7 +32,11 @@ async function startServer() {
   // Nilai 1 (bukan true) supaya klien tidak bisa memalsukan rantai proxy sendiri.
   app.set('trust proxy', 1);
 
-  app.use(express.json());
+  app.use(express.json({
+    verify: (req, _res, buf) => {
+      (req as any).rawBody = buf.toString('utf8');
+    },
+  }));
 
   // Health check endpoint
   app.get('/api/health', (_req, res) => {
@@ -238,7 +246,7 @@ async function startServer() {
       // berbagi satu hasil dan hanya menyisakan 4 panggilan per menit per outlet.
       // Keterlambatan 15 detik aman: klaim meja dan stok tetap divalidasi atomik
       // saat POST order, bukan bergantung pada polling ini.
-      res.setHeader('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=60');
+      res.setHeader('Cache-Control', 'public, max-age=3, s-maxage=5, stale-while-revalidate=10');
       const result = await getPublicSelfOrderStatus(
         String(req.query.branchId || ''),
         getSupabaseAdmin(),
@@ -262,12 +270,57 @@ async function startServer() {
     }
   });
 
+  app.all('/api/merchant-integrations', async (req, res) => {
+    try {
+      const admin = getSupabaseAdmin();
+      const authorization = req.header('Authorization') || '';
+      const accessToken = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+      const payload = req.method === 'GET' ? req.query : (req.body || {});
+      const origin = process.env.APP_URL || `${req.protocol}://${req.get('host') || 'pos.ggsupply.id'}`;
+      const result = await handleMerchantIntegrationRequest(req.method, payload as Record<string, any>, accessToken, admin, origin);
+      res.status(result.status).json(result.data);
+    } catch {
+      res.status(503).json({ error: 'Server integrasi merchant belum dikonfigurasi' });
+    }
+  });
+
+  app.post('/api/webhooks/merchants/:platform', async (req, res) => {
+    try {
+      const admin = getSupabaseAdmin();
+      const rawBody = typeof (req as any).rawBody === 'string'
+        ? (req as any).rawBody
+        : JSON.stringify(req.body || {});
+      const headers: Record<string, string | undefined> = {};
+      Object.entries(req.headers).forEach(([k, v]) => {
+        headers[k.toLowerCase()] = Array.isArray(v) ? v[0] : v;
+      });
+      const result = await handleIncomingMerchantWebhook(
+        String(req.params.platform || ''),
+        rawBody,
+        headers,
+        req.query.branchId ? String(req.query.branchId) : undefined,
+        admin,
+      );
+      res.status(result.status).json(result.data);
+    } catch {
+      res.status(503).json({ error: 'Server webhook merchant belum dikonfigurasi' });
+    }
+  });
+
   app.post('/api/push-notify', (_req, res) => {
     res.status(501).json({error: 'Push notification adapter belum dikonfigurasi'});
   });
 
   app.get('/api/sync/status', (_req, res) => {
-    res.status(501).json({status: 'not_implemented', message: 'Adapter sinkronisasi transaksi belum aktif'});
+    res.json({
+      status: 'ready',
+      realtimeChannels: ['orders', 'operations', 'shift'],
+      openPlatformAdapters: {
+        GRABFOOD: Boolean(process.env.GRABFOOD_WEBHOOK_SECRET),
+        SHOPEEFOOD: Boolean(process.env.SHOPEEFOOD_WEBHOOK_SECRET),
+        GOFOOD: Boolean(process.env.GOFOOD_WEBHOOK_SECRET),
+      },
+    });
   });
 
   // Vite middleware for development vs static serve for production

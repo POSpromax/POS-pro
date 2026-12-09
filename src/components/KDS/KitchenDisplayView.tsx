@@ -360,7 +360,7 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
       : [];
 
     if (soundEnabled && added.length > 0) {
-      if (added.some((order) => order.source === 'SELF_ORDER')) {
+      if (added.some((order) => order.source === 'SELF_ORDER' || order.source === 'MERCHANT_API')) {
         playSelfOrderAlertSound(selfOrderSound);
       } else {
         playNewOrderSound(newOrderSound);

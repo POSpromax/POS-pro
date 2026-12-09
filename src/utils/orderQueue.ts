@@ -1,4 +1,4 @@
-import type { Order } from '../types/pos';
+import type { Order, Shift } from '../types/pos';
 
 const INVALID_TIMESTAMP = Number.MAX_SAFE_INTEGER;
 
@@ -53,4 +53,48 @@ export function buildFifoRankMap(orders: Order[]): Map<string, number> {
 export function formatFifoRank(rank: number, total: number): string {
   const width = Math.max(2, String(Math.max(total, 1)).length);
   return String(rank).padStart(width, '0');
+}
+
+export const KDS_PAID_CARRYOVER_WINDOW_MS = 6 * 60 * 60 * 1000;
+
+export const isOrderOperationallyClosed = (
+  order: Pick<Order, 'status' | 'paymentStatus'>,
+): boolean => order.status === 'CANCELLED' || order.paymentStatus === 'PAID';
+
+export function selectCashierShiftOrders(
+  branchOrders: readonly Order[],
+  currentShift: Pick<Shift, 'id' | 'status'>,
+): Order[] {
+  if (currentShift.status !== 'OPEN') return [];
+  return branchOrders.filter(
+    (order) =>
+      (order.createdShiftId || order.shiftId) === currentShift.id
+      || !isOrderOperationallyClosed(order),
+  );
+}
+
+/**
+ * Kitchen Monitor (KDS) tidak boleh kehilangan tiket yang sedang dimasak
+ * hanya karena kasir berganti shift setelah pesanan dibayar di awal (PAID)
+ * atau masuk dari kanal Online Merchant.
+ */
+export function selectKitchenDisplayOrders(
+  branchOrders: readonly Order[],
+  currentShift: Pick<Shift, 'id' | 'status'>,
+  nowMs = Date.now(),
+): Order[] {
+  const isShiftOpen = currentShift.status === 'OPEN';
+  return branchOrders.filter((order) => {
+    if (isShiftOpen && (order.createdShiftId || order.shiftId) === currentShift.id) {
+      return true;
+    }
+    if (order.status === 'COMPLETED' || order.status === 'CANCELLED') {
+      return false;
+    }
+    if (order.paymentStatus !== 'PAID') {
+      return isShiftOpen;
+    }
+    const activityStamp = safeTimestamp(order.updatedAt || order.createdAt);
+    return activityStamp !== INVALID_TIMESTAMP && nowMs - activityStamp <= KDS_PAID_CARRYOVER_WINDOW_MS;
+  });
 }

@@ -599,7 +599,14 @@ export class BluetoothPrinterService {
       const drinkIndex = CATEGORY_ORDER.indexOf('MINUMAN');
       return drinkIndex >= 0 ? drinkIndex - 0.5 : CATEGORY_ORDER.length;
     };
-    const sortedItems = order.items
+    const pendingItems = order.items.filter((item) => item.status !== 'DONE');
+    const itemsForTicket = pendingItems.length > 0 ? pendingItems : order.items;
+    const isAddonTicket = pendingItems.length > 0 && pendingItems.length < order.items.length;
+    if (isAddonTicket) {
+      text += '\x1D\x21\x01' + wrap('*** TAMBAHAN PESANAN ***') + '\x1D\x21\x00';
+      text += separator;
+    }
+    const sortedItems = itemsForTicket
       .map((item, index) => ({
         item,
         index,

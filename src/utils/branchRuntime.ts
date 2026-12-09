@@ -1,7 +1,5 @@
-// Hanya ORDERS adalah koneksi realtime. Domain lain tetap dicatat sebagai
-// snapshot agar diagnostik tidak menyiratkan socket yang sebenarnya tidak ada.
-export type BranchRuntimeRealtimeChannel = 'ORDERS';
-export type BranchRuntimeSyncDomain = BranchRuntimeRealtimeChannel | 'SHIFT';
+export type BranchRuntimeRealtimeChannel = 'ORDERS' | 'OPERATIONS' | 'SHIFT';
+export type BranchRuntimeSyncDomain = BranchRuntimeRealtimeChannel;
 export type BranchRuntimeConnectionState = 'CONNECTING' | 'HEALTHY' | 'DEGRADED';
 
 export interface BranchRuntimeToken {
@@ -20,6 +18,8 @@ export interface BranchRuntimeDiagnostic {
 
 const initialChannels = (): Record<BranchRuntimeRealtimeChannel, BranchRuntimeConnectionState> => ({
   ORDERS: 'CONNECTING',
+  OPERATIONS: 'CONNECTING',
+  SHIFT: 'CONNECTING',
 });
 
 /**

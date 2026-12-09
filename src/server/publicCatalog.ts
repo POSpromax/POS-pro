@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { loadServerUnpaidReservations } from './stockReservation';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -58,30 +59,46 @@ export async function getPublicCatalog(branchId: string, admin: SupabaseClient, 
     ? { ...tenantProfile, ...((branchConfig?.profile_overrides || {}) as Record<string, unknown>), isSelfOrderEnabled: true }
     : null;
   const menuIds = (menus || []).map((row) => row.id);
-  const { data: ingredientRows } = menuIds.length
-    ? await admin
-      .from('menu_item_ingredients')
-      .select('menu_item_id,raw_material_id,amount_needed,raw_materials(stock_quantity)')
-      .in('menu_item_id', menuIds)
-    : { data: [] };
+  const [{ data: ingredientRows }, unpaidReservation] = await Promise.all([
+    menuIds.length
+      ? await admin
+        .from('menu_item_ingredients')
+        .select('menu_item_id,raw_material_id,amount_needed,raw_materials(stock_quantity)')
+        .in('menu_item_id', menuIds)
+      : Promise.resolve({ data: [] as any[] }),
+    loadServerUnpaidReservations(admin, branch.id),
+  ]);
+  const reservedRawById = unpaidReservation.reservedByRawId;
   const unavailableByInventory = new Set<string>();
   const recipeLinkedMenuIds = new Set<string>();
   for (const ingredient of ingredientRows || []) {
     // Bahan custom menambah HPP, tetapi memang tidak memiliki saldo inventory.
     // Hanya resep yang menunjuk raw_material yang menentukan stok menu.
-    if (!(ingredient as any).raw_material_id) continue;
+    const rawId = (ingredient as any).raw_material_id;
+    if (!rawId) continue;
     recipeLinkedMenuIds.add((ingredient as any).menu_item_id);
     const material = Array.isArray((ingredient as any).raw_materials)
       ? (ingredient as any).raw_materials[0]
       : (ingredient as any).raw_materials;
-    if (!material || Number(material.stock_quantity || 0) < Number((ingredient as any).amount_needed || 0)) {
+    const effectiveRawQty = Math.max(
+      0,
+      Number(material?.stock_quantity || 0) - (reservedRawById.get(rawId) || 0),
+    );
+    if (!material || effectiveRawQty < Number((ingredient as any).amount_needed || 0)) {
       unavailableByInventory.add((ingredient as any).menu_item_id);
     }
   }
-  const availableMenuIds = new Set((menus || []).filter((row) => (
-    (recipeLinkedMenuIds.has(row.id) || row.stock_count === null || row.stock_count === undefined || Number(row.stock_count) > 0)
-    && !unavailableByInventory.has(row.id)
-  )).map((row) => row.id));
+  const availableMenuIds = new Set((menus || []).filter((row) => {
+    const reservedMenuQty = unpaidReservation.reservedByMenuId.get(row.id) || 0;
+    const effectiveMenuStock =
+      row.stock_count === null || row.stock_count === undefined
+        ? null
+        : Math.max(0, Number(row.stock_count) - reservedMenuQty);
+    return (
+      (recipeLinkedMenuIds.has(row.id) || effectiveMenuStock === null || effectiveMenuStock > 0)
+      && !unavailableByInventory.has(row.id)
+    );
+  }).map((row) => row.id));
   return {
     status: 200,
     data: {

@@ -1,6 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor } from './requestAuthorization';
 import { INCREMENTAL_ORDER_SYNC_LIMIT } from '../shared/orderSync';
+import { loadServerUnpaidReservations } from './stockReservation';
+import {
+  createSelfOrderSessionToken,
+  hashSelfOrderSessionToken,
+  verifySelfOrderSessionToken,
+} from './selfOrderSessionToken';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ORDER_STATUSES = new Set(['NEW', 'COOKING', 'READY', 'COMPLETED', 'CANCELLED']);
@@ -87,11 +93,17 @@ async function syncTableForOrder(
   const { data: table } = await admin.from('restaurant_tables')
     .select('self_order_enabled')
     .eq('id', tableId).eq('branch_id', branchId).maybeSingle();
-  const res = await admin.from('restaurant_tables')
-    .update(table?.self_order_enabled === true
-      ? { status: 'READY', self_order_enabled: true, active_order_id: null }
-      : { status: 'DISABLED', self_order_enabled: false, active_order_id: null })
+  const baseClear = table?.self_order_enabled === true
+    ? { status: 'READY', self_order_enabled: true, active_order_id: null }
+    : { status: 'DISABLED', self_order_enabled: false, active_order_id: null };
+  let res = await admin.from('restaurant_tables')
+    .update({ ...baseClear, self_order_session_token_hash: null, self_order_session_expires_at: null })
     .eq('id', tableId).eq('branch_id', branchId).or(guard);
+  if ((res.error as any)?.code === '42703') {
+    res = await admin.from('restaurant_tables')
+      .update(baseClear)
+      .eq('id', tableId).eq('branch_id', branchId).or(guard);
+  }
   return { error: res.error };
 }
 
@@ -126,6 +138,13 @@ const mapOrder = (row: any, items: any[] = []) => {
   merchantChannel,
   merchantOrderCode,
   merchantGrossTotal,
+  ...(typeof metadata.externalOrderId === 'string' && metadata.externalOrderId ? { externalOrderId: metadata.externalOrderId } : {}),
+  ...(typeof metadata.merchantPinCode === 'string' && metadata.merchantPinCode ? { merchantPinCode: metadata.merchantPinCode } : {}),
+  ...(typeof metadata.driverName === 'string' && metadata.driverName ? { driverName: metadata.driverName } : {}),
+  ...(typeof metadata.driverPlate === 'string' && metadata.driverPlate ? { driverPlate: metadata.driverPlate } : {}),
+  ...(typeof metadata.platformGrossAmount === 'number' ? { platformGrossAmount: metadata.platformGrossAmount } : {}),
+  ...(typeof metadata.platformCommissionAmount === 'number' ? { platformCommissionAmount: metadata.platformCommissionAmount } : {}),
+  ...(typeof metadata.platformNetPayout === 'number' ? { platformNetPayout: metadata.platformNetPayout } : {}),
   items: items.map((item) => ({
     id: item.id,
     menuId: item.menu_item_id || '',
@@ -576,27 +595,67 @@ export async function handleOrderRequest(
       return fail(409, 'Pesanan yang dibatalkan tidak dapat diubah');
     }
   }
-  if (source === 'SELF_ORDER' && existingOrderId) {
+  const appendToOrderId = source === 'SELF_ORDER' && UUID_PATTERN.test(String(input.appendToOrderId || ''))
+    ? String(input.appendToOrderId)
+    : '';
+  const rawTableSessionToken = source === 'SELF_ORDER' && typeof input.tableSessionToken === 'string'
+    ? input.tableSessionToken.trim()
+    : '';
+
+  if (source === 'SELF_ORDER' && existingOrderId && !appendToOrderId) {
     const orders = await readOrders(branchId, admin, existingOrderId);
     return { status: 200, data: orders[0] };
   }
 
   let table: any = null;
   if (input.tableNumber) {
-    const { data } = await admin.from('restaurant_tables')
-      .select('id,number,status,self_order_enabled,active_order_id')
+    let tableRes = await admin.from('restaurant_tables')
+      .select('id,number,status,self_order_enabled,active_order_id,self_order_session_token_hash,self_order_session_expires_at')
       .eq('branch_id', branchId)
       .eq('number', String(input.tableNumber))
       .maybeSingle();
-    table = data;
+    if ((tableRes.error as any)?.code === '42703') {
+      tableRes = await admin.from('restaurant_tables')
+        .select('id,number,status,self_order_enabled,active_order_id')
+        .eq('branch_id', branchId)
+        .eq('number', String(input.tableNumber))
+        .maybeSingle() as any;
+    }
+    table = tableRes.data;
   }
+
+  let newSelfOrderSessionToken = '';
+  let newSelfOrderSessionTokenHash = '';
   if (source === 'SELF_ORDER') {
-    // Per-table self_order_enabled + READY is the only self-order gate.
-    // The legacy branch-wide flag is intentionally ignored.
-    if (!table || table.self_order_enabled !== true || table.status !== 'READY') {
-      return fail(409, table?.status === 'OCCUPIED'
-        ? `Meja ${input.tableNumber || ''} sedang digunakan. Minta nomor meja lain kepada kasir.`
-        : `Meja ${input.tableNumber || ''} belum diaktifkan untuk self-order. Silakan hubungi kasir.`);
+    if (appendToOrderId) {
+      if (!table || table.self_order_enabled !== true || table.status !== 'OCCUPIED' || table.active_order_id !== appendToOrderId) {
+        return fail(409, `Tagihan Meja ${input.tableNumber || ''} sudah selesai atau tidak aktif. Silakan pindai ulang QR untuk pesanan baru.`);
+      }
+      const tokenValid = await verifySelfOrderSessionToken(
+        rawTableSessionToken,
+        table.self_order_session_token_hash,
+        table.self_order_session_expires_at,
+      );
+      if (!tokenValid) {
+        return fail(409, `Meja ${input.tableNumber || ''} sedang digunakan. Tambah pesanan hanya dapat dilakukan dari HP pemesan awal atau melalui kasir.`);
+      }
+      const { data: targetOrder } = await admin.from('orders')
+        .select('id,status,payment_status')
+        .eq('id', appendToOrderId)
+        .eq('branch_id', branchId)
+        .maybeSingle();
+      if (!targetOrder || targetOrder.payment_status !== 'UNPAID' || targetOrder.status === 'CANCELLED') {
+        return fail(409, 'Tagihan meja ini sudah lunas atau ditutup. Silakan buat pesanan baru.');
+      }
+    } else {
+      // Per-table self_order_enabled + READY is the only self-order gate for initial orders.
+      if (!table || table.self_order_enabled !== true || table.status !== 'READY') {
+        return fail(409, table?.status === 'OCCUPIED'
+          ? `Meja ${input.tableNumber || ''} sedang digunakan. Minta nomor meja lain kepada kasir.`
+          : `Meja ${input.tableNumber || ''} belum diaktifkan untuk self-order. Silakan hubungi kasir.`);
+      }
+      newSelfOrderSessionToken = createSelfOrderSessionToken();
+      newSelfOrderSessionTokenHash = await hashSelfOrderSessionToken(newSelfOrderSessionToken);
     }
   }
 
@@ -622,11 +681,17 @@ export async function handleOrderRequest(
   }
 
   const menuIds = [...new Set(input.items.map((item: any) => String(item.menuId || '')).filter((id: string) => UUID_PATTERN.test(id)))];
-  const [{ data: menus }, { data: groups }, { data: config }, { data: branchOrderConfig }] = await Promise.all([
+  // Saat kasir mengedit ulang hold order yang sudah ada (existingOrderId),
+  // item lama milik order ITU SENDIRI dikecualikan dari reservasi agar tidak
+  // dihitung dua kali. Untuk Tambah Pesanan Self-Order (appendToOrderId),
+  // input.items hanya berisi item TAMBAHAN baru, jadi item lama tetap dihitung!
+  const reservationExcludeId = source === 'POS' && existingOrderId ? existingOrderId : undefined;
+  const [{ data: menus }, { data: groups }, { data: config }, { data: branchOrderConfig }, unpaidReservation] = await Promise.all([
     menuIds.length ? admin.from('menu_items').select('id,name,category,price,is_available,stock_count').eq('branch_id', branchId).in('id', menuIds) : Promise.resolve({ data: [] }),
     admin.from('condiment_groups').select('id,name,required,min_select,max_select,target_categories').eq('branch_id', branchId).eq('is_active', true),
     admin.from('tenant_config').select('kds_config').eq('tenant_id', branch.tenant_id).maybeSingle(),
     admin.from('branch_operational_config').select('condiment_scopes').eq('branch_id', branchId).maybeSingle(),
+    loadServerUnpaidReservations(admin, branchId, reservationExcludeId),
   ]);
   const groupIds = (groups || []).map((group) => group.id);
   const { data: options } = groupIds.length
@@ -652,6 +717,7 @@ export async function handleOrderRequest(
     }
   }
   const requiredRawStock = new Map<string, number>();
+  const requestedMenuQuantities = new Map<string, { name: string; stockCount: number | null; qty: number }>();
   const groupMap = new Map((groups || []).map((group) => [String(group.name).trim().toLocaleLowerCase('id-ID'), group]));
   const optionPrice = new Map((options || []).map((option) => [`${option.group_id}:${String(option.name).trim().toLocaleLowerCase('id-ID')}`, Number(option.price || 0)]));
   const scopes = (branchOrderConfig?.condiment_scopes || (config?.kds_config as any)?.condimentScopes || {}) as Record<string, {
@@ -681,8 +747,15 @@ export async function handleOrderRequest(
     const isManual = /^(menu tambahan )?lain(ya|nya)$/i.test(String(menu.name).trim());
     if (isManual && source === 'SELF_ORDER') return fail(403, 'Item manual hanya tersedia di terminal kasir');
     const quantity = Math.max(1, Math.min(99, Math.floor(Number(item.quantity) || 1)));
-    if (!recipeLinkedMenuIds.has(menu.id) && menu.stock_count !== null && menu.stock_count !== undefined && Number(menu.stock_count) < quantity) {
-      return fail(409, `Stok menu ${menu.name} tidak mencukupi`);
+    if (!recipeLinkedMenuIds.has(menu.id) && menu.stock_count !== null && menu.stock_count !== undefined) {
+      const prevReq = requestedMenuQuantities.get(menu.id)?.qty || 0;
+      const nextReq = prevReq + quantity;
+      const reservedQty = unpaidReservation.reservedByMenuId.get(menu.id) || 0;
+      const effectiveMenuStock = Math.max(0, Number(menu.stock_count) - reservedQty);
+      if (effectiveMenuStock < nextReq) {
+        return fail(409, `Stok menu ${menu.name} tidak mencukupi (tersisa ${effectiveMenuStock} porsi, sebagian sedang dipesan meja lain)`);
+      }
+      requestedMenuQuantities.set(menu.id, { name: menu.name, stockCount: Number(menu.stock_count), qty: nextReq });
     }
     for (const ingredient of ingredientsByMenu.get(menu.id) || []) {
       if (!ingredient.raw_material_id) continue;
@@ -762,8 +835,10 @@ export async function handleOrderRequest(
 
   for (const [rawMaterialId, required] of requiredRawStock) {
     const available = rawStock.get(rawMaterialId);
-    if (!available || available.quantity < required) {
-      return fail(409, `Stok ${available?.name || 'bahan baku'} tidak mencukupi untuk pesanan ini`);
+    const reservedRaw = unpaidReservation.reservedByRawId.get(rawMaterialId) || 0;
+    const effectiveRawAvailable = Math.max(0, (available?.quantity || 0) - reservedRaw);
+    if (!available || effectiveRawAvailable < required) {
+      return fail(409, `Stok ${available?.name || 'bahan baku'} tidak mencukupi untuk pesanan ini (sebagian sedang terpesan pada tagihan aktif)`);
     }
   }
 
@@ -880,14 +955,33 @@ export async function handleOrderRequest(
       }
     : null;
 
-  // Self-order memakai RPC khusus yang mengunci row meja sebelum membuat order.
-  // POS tetap memakai checkout umum karena kasir boleh mengelola bill aktif.
+  // Self-order memakai RPC khusus yang mengunci row meja sebelum membuat order,
+  // atau append_self_order_items ketika perangkat pemesan pertama menambah item.
   const checkoutItems = normalizedItems.map(({ category: _category, ...item }) => item);
+  const appendTokenHash = appendToOrderId ? await hashSelfOrderSessionToken(rawTableSessionToken) : '';
   const { data: checkout, error: checkoutError } = source === 'SELF_ORDER'
-    ? await admin.rpc('checkout_self_order', {
-      p_order: orderPayload,
-      p_items: checkoutItems,
-    })
+    ? (appendToOrderId
+      ? await admin.rpc('append_self_order_items', {
+        p_order: {
+          order_id: appendToOrderId,
+          tenant_id: branch.tenant_id,
+          branch_id: branchId,
+          table_id: table.id,
+          table_session_token_hash: appendTokenHash,
+          added_subtotal_amount: subtotal,
+          added_tax_amount: tax,
+          added_total_amount: total,
+          appended_customer_notes: input.notes ? String(input.notes).trim().slice(0, 240) : null,
+        },
+        p_items: checkoutItems,
+      })
+      : await admin.rpc('checkout_self_order', {
+        p_order: {
+          ...orderPayload,
+          ...(newSelfOrderSessionTokenHash ? { table_session_token_hash: newSelfOrderSessionTokenHash } : {}),
+        },
+        p_items: checkoutItems,
+      }))
     : await admin.rpc('checkout_order', {
       p_order: orderPayload,
       p_items: checkoutItems,
@@ -895,8 +989,19 @@ export async function handleOrderRequest(
     });
   const savedOrderId = (checkout as any)?.order_id;
   if (checkoutError || !savedOrderId) {
-    if (source === 'SELF_ORDER' && checkoutError?.message?.includes('SELF_ORDER_TABLE_UNAVAILABLE')) {
+    const errMsg = checkoutError?.message || '';
+    if (source === 'SELF_ORDER' && errMsg.includes('SELF_ORDER_TABLE_UNAVAILABLE')) {
       return fail(409, `Meja ${input.tableNumber || ''} baru saja digunakan pelanggan lain. Minta nomor meja lain kepada kasir.`);
+    }
+    if (source === 'SELF_ORDER' && errMsg.includes('SELF_ORDER_SESSION_INVALID')) {
+      return fail(409, `Sesi tambah pesanan Meja ${input.tableNumber || ''} sudah tidak berlaku. Silakan tambah pesanan melalui kasir.`);
+    }
+    if (source === 'SELF_ORDER' && errMsg.includes('SELF_ORDER_ALREADY_CLOSED')) {
+      return fail(409, 'Tagihan meja ini sudah lunas atau ditutup. Silakan buat pesanan baru.');
+    }
+    if (errMsg.includes('INSUFFICIENT_RESERVED_STOCK:')) {
+      const materialOrMenu = errMsg.split('INSUFFICIENT_RESERVED_STOCK:')[1]?.split('\n')[0]?.trim() || 'menu';
+      return fail(409, `Stok ${materialOrMenu} baru saja habis dipesan meja lain.`);
     }
     return fail(500, 'Pesanan gagal disimpan');
   }
@@ -925,5 +1030,17 @@ export async function handleOrderRequest(
     category: (menuMap.get(item.menu_item_id) as any)?.category || 'MAKANAN',
   }));
 
-  return { status: (checkout as any)?.created ? 201 : 200, data: mapOrder(savedRow, hydratedItems) };
+  const mappedResult = mapOrder(savedRow, hydratedItems);
+  const shouldExposeSessionToken = Boolean(
+    source === 'SELF_ORDER'
+    && !appendToOrderId
+    && newSelfOrderSessionToken
+    && (checkout as any)?.created,
+  );
+  return {
+    status: (checkout as any)?.created ? 201 : 200,
+    data: shouldExposeSessionToken
+      ? { ...mappedResult, selfOrderSessionToken: newSelfOrderSessionToken }
+      : mappedResult,
+  };
 }

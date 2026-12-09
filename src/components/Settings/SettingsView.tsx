@@ -38,7 +38,8 @@ import {
   MonitorCog,
   Upload,
   ImageIcon,
-  GripVertical
+  GripVertical,
+  Bike
 } from 'lucide-react';
 import {
   RestaurantProfile,
@@ -58,6 +59,7 @@ import { playNewOrderSound, playSelfOrderAlertSound } from '../../utils/audioNot
 import { uploadImage } from '../../services/cloudinaryMedia';
 import { CondimentPreviewPanel } from './CondimentPreviewPanel';
 import { CondimentBuilderPanel } from './CondimentBuilderPanel';
+import { MerchantOpenPlatformPanel } from './MerchantOpenPlatformPanel';
 import { purgeCompletedOrders } from '../../services/transactionPurgeService';
 import { resetPosData, type DataResetMode, type DataResetScope } from '../../services/dataResetService';
 import { resolveMapsShortLink } from '../../services/geoService';
@@ -240,7 +242,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (onShowToast) onShowToast(title, message);
   };
   const [activeTab, setActiveTab] = useState<
-    'PROFILE' | 'LANDING' | 'KDS' | 'STAFF' | 'CONDIMENTS' | 'FINANCE' | 'ACCESS' | 'DATABASE'
+    'PROFILE' | 'LANDING' | 'KDS' | 'STAFF' | 'CONDIMENTS' | 'FINANCE' | 'MERCHANT_API' | 'ACCESS' | 'DATABASE'
   >('PROFILE');
 
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
@@ -766,6 +768,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     { id: 'STAFF' as const, label: 'Karyawan & Shift', shortLabel: 'Karyawan', icon: Users },
     { id: 'CONDIMENTS' as const, label: 'Isian & Topping', shortLabel: 'Isian', icon: Grid },
     { id: 'FINANCE' as const, label: 'Keuangan & Kasir', shortLabel: 'Keuangan', icon: CreditCard },
+    { id: 'MERCHANT_API' as const, label: 'Open Platform Ojol', shortLabel: 'API Ojol', icon: Bike },
     ...(canManageTenant ? [{ id: 'ACCESS' as const, label: 'Hak Akses', shortLabel: 'Akses', icon: Shield }] : []),
     { id: 'DATABASE' as const, label: 'Sistem & Data', shortLabel: 'Sistem', icon: Database },
   ];
@@ -2259,6 +2262,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
 
               </div>
+            )}
+
+            {activeTab === 'MERCHANT_API' && (
+              <MerchantOpenPlatformPanel
+                currentBranch={currentBranch}
+                menuItems={menuItems}
+                cloudMode={cloudMode}
+                onShowToast={toast}
+              />
             )}
 
             {/* 8. DATABASE & RESET (Matching Image 8) */}
