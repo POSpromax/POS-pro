@@ -361,6 +361,17 @@ export interface RestaurantProfile {
   promoBannerDescription?: string;
   wallpaperBackgroundUrl?: string;
   googleReviewUrl?: string;
+  // ---- Kustomisasi landing self-order (disimpan per cabang di profile_overrides) ----
+  /** Mode tampilan halaman pelanggan. AUTO mengikuti pengaturan gelap/terang HP. */
+  landingTheme?: 'LIGHT' | 'DARK' | 'AUTO';
+  /** Warna aksen brand (hex), mis. #ff5c1a. */
+  landingAccentColor?: string;
+  landingHeadline?: string;
+  landingSubheadline?: string;
+  /** Tampilkan deretan menu andalan bergambar di landing. */
+  landingShowFeaturedMenu?: boolean;
+  landingPromos?: LandingPromo[];
+  landingLinks?: LandingLink[];
   googleReviewText?: string;
 
   // Dapur & KDS Config
@@ -427,4 +438,23 @@ export interface AccessControlRule {
   canAccessAttendance?: boolean;
   canGiveDiscount?: boolean;
   canOpenDrawer?: boolean;
+}
+
+export interface LandingPromo {
+  id: string;
+  title: string;
+  description?: string;
+  badge?: string;
+  imageUrl?: string;
+  linkUrl?: string;
+  active?: boolean;
+}
+
+export type LandingLinkType = 'INSTAGRAM' | 'TIKTOK' | 'WHATSAPP' | 'MAPS' | 'WEBSITE' | 'GOFOOD' | 'GRABFOOD' | 'SHOPEEFOOD' | 'OTHER';
+
+export interface LandingLink {
+  id: string;
+  type: LandingLinkType;
+  label?: string;
+  url: string;
 }

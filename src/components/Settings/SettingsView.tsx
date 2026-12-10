@@ -57,6 +57,7 @@ import { INITIAL_CONDIMENT_GROUPS } from '../../data/initialData';
 import { CustomerTableManagementModal } from '../SelfOrder/CustomerTableManagementModal';
 import { playNewOrderSound, playSelfOrderAlertSound, announceCustomerOrder } from '../../utils/audioNotification';
 import { uploadImage } from '../../services/cloudinaryMedia';
+import { LandingCustomizationPanel } from './LandingCustomizationPanel';
 import { CondimentPreviewPanel } from './CondimentPreviewPanel';
 import { CondimentBuilderPanel } from './CondimentBuilderPanel';
 import { MerchantOpenPlatformPanel } from './MerchantOpenPlatformPanel';
@@ -308,7 +309,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const centralBrandDirty = changedByKeys(['name', 'logoUrl', 'instagram', 'tiktok']);
   const changedDomains = [
     changedByKeys(['name', 'logoUrl', 'instagram', 'tiktok', 'tagline', 'address', 'phone']) ? 'Profil & Brand' : '',
-    changedByKeys(['promoBannerTitle', 'promoBannerDescription', 'wallpaperBackgroundUrl', 'googleReviewUrl', 'googleReviewText', 'allowedSelfOrderTables']) ? 'Self-Order & Meja' : '',
+    changedByKeys(['landingTheme', 'landingAccentColor', 'landingHeadline', 'landingSubheadline', 'landingShowFeaturedMenu', 'landingPromos', 'landingLinks', 'promoBannerTitle', 'promoBannerDescription', 'wallpaperBackgroundUrl', 'googleReviewUrl', 'googleReviewText', 'allowedSelfOrderTables']) ? 'Self-Order & Meja' : '',
     changedByKeys(['orderTimeLimitMinutes', 'soundNotificationsEnabled', 'soundOrderBaru', 'soundPesananMasuk', 'soundPembayaranSukses', 'soundCustomerOrder', 'voiceAnnouncementEnabled', 'kdsCategoryOrder', 'runningText']) ? 'Dapur & KDS' : '',
     changedByKeys(['isAttendanceEnabled', 'shiftScheduleKitchen', 'shiftScheduleCashier', 'shiftScheduleStaff', 'shiftScheduleAdmin', 'latenessToleranceMinutes', 'gpsLatitude', 'gpsLongitude', 'gpsRadiusMeters', 'maxGpsAccuracyMeters', 'requireSelfiePhoto', 'requireGpsActive', 'weeklyOffDays']) ? 'Karyawan & Shift' : '',
     changedByKeys(['taxRatePercent', 'isTaxEnabled', 'serviceChargePercent', 'isServiceChargeEnabled', 'isManualDiscountEnabled', 'roundingMode', 'isRoundingEnabled', 'confirmBeforeSaveOrder', 'confirmBeforePayment']) ? 'Keuangan & Kasir' : '',
@@ -1119,6 +1120,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </p>
                   )}
                 </div>
+
+                <LandingCustomizationPanel value={formProfile} onChange={setFormProfile} branchId={currentBranch.id} onToast={toast} />
 
                 {/* Banner Promo Utama Card */}
                 <div className="rounded-2xl border border-orange-200 bg-orange-50/60 p-5 text-slate-900 shadow-sm space-y-4">

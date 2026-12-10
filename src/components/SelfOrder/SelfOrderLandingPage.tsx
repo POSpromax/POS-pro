@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import {isGroupApplicable} from '../../utils/condimentUtils';
 import {optimizeCloudinaryImage} from '../../utils/imageUrl';
+import {activeLandingPromos, landingLinks, landingThemeVars, LANDING_LINK_META, safeExternalUrl, timeGreeting} from '../../utils/landingCustomization';
 import {
   Branch,
   CategoryType,
@@ -393,6 +394,22 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     .reduce((total, item) => total + item.quantity, 0);
 
   const serviceOpen = isShiftActive;
+  const landingPromoList = useMemo(() => activeLandingPromos(profile), [profile]);
+  const brandLinks = useMemo(() => landingLinks(profile), [profile]);
+  const featuredMenus = useMemo(
+    () => (profile.landingShowFeaturedMenu === false ? [] : menuItems.filter((item) => item.isAvailable !== false && item.image).slice(0, 8)),
+    [menuItems, profile.landingShowFeaturedMenu],
+  );
+  const [prefersDark, setPrefersDark] = useState(() => typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!mq) return undefined;
+    const onChange = (e: MediaQueryListEvent) => setPrefersDark(e.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+  const isDarkTheme = profile.landingTheme === 'DARK' || (profile.landingTheme === 'AUTO' && prefersDark);
+  const themeStyle = useMemo(() => landingThemeVars(profile, isDarkTheme), [profile, isDarkTheme]);
   const supportPhone = normalizeWhatsappNumber(currentBranch.phone || profile.phone || '');
   const googleReviewUrl = profile.googleReviewUrl?.trim() || '';
   const wallpaperUrl = profile.wallpaperBackgroundUrl
@@ -882,7 +899,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     : '';
 
   return (
-    <div className="theme-self-order min-h-[100dvh] w-full font-sans text-[var(--so-text)] antialiased">
+    <div className={`theme-self-order min-h-[100dvh] w-full font-sans text-[var(--so-text)] antialiased ${isDarkTheme ? 'so-dark' : ''}`} style={themeStyle as React.CSSProperties}>
       {localToast && (
         <div
           role="status"
@@ -894,75 +911,48 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
       <div className="relative mx-auto min-h-[100dvh] w-full max-w-[540px] overflow-hidden bg-[var(--so-canvas)] shadow-[0_0_70px_rgba(15,23,42,.08)]">
         {activeStep === 'LANDING' && (
-          <main className={`min-h-[100dvh] pb-8 ${stepMotion}`}>
-            <section className="relative min-h-[43dvh] overflow-hidden bg-[#111315] px-5 pb-11 pt-5 text-white">
+          <main className={`min-h-[100dvh] pb-10 ${stepMotion}`}>
+            <section className="relative min-h-[46dvh] overflow-hidden bg-[#0d0f12] px-5 pb-14 pt-5 text-white">
               {wallpaperUrl && (
-                <img
-                  src={wallpaperUrl}
-                  alt=""
-                  aria-hidden="true"
-                  decoding="async"
-                  className="absolute inset-0 h-full w-full object-cover opacity-46 motion-safe:animate-[selfOrderHeroZoom_18s_ease-in-out_infinite_alternate]"
-                />
+                <img src={wallpaperUrl} alt="" aria-hidden="true" decoding="async" fetchPriority="high"
+                  className="absolute inset-0 h-full w-full object-cover opacity-50 motion-safe:animate-[selfOrderHeroZoom_18s_ease-in-out_infinite_alternate]" />
               )}
-              <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(10,12,15,.34)_0%,rgba(10,12,15,.58)_46%,rgba(10,12,15,.94)_100%)]" />
+              {/* Glow brand beranimasi: hanya transform/opacity (GPU), mati saat reduced-motion. */}
+              <div aria-hidden="true" className="so-hero-glow" />
+              <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(10,12,15,.28)_0%,rgba(10,12,15,.55)_50%,rgba(10,12,15,.95)_100%)]" />
 
               <div className="relative z-10 flex items-center justify-between gap-3 so-reveal-1">
                 <span className="inline-flex items-center gap-2 rounded-full border border-white/12 bg-white/10 px-3 py-1.5 text-[9px] font-black uppercase tracking-[.18em] text-white/85 backdrop-blur-md">
-                  <QrCode className="h-3.5 w-3.5 text-[#ff8a55]" /> Dine-in Self Order
+                  <QrCode className="h-3.5 w-3.5 text-[var(--so-brand-weak)]" /> Self Order{selectedTable ? ` · Meja ${selectedTable}` : ''}
                 </span>
                 <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[9px] font-black uppercase tracking-wider backdrop-blur-md ${serviceOpen ? 'border-emerald-300/20 bg-emerald-400/12 text-emerald-200' : 'border-rose-300/20 bg-rose-400/12 text-rose-200'}`}>
-                  <span className={`h-1.5 w-1.5 rounded-full ${serviceOpen ? 'bg-emerald-400' : 'bg-rose-400'}`} />
-                  {serviceOpen ? 'Online' : 'Tutup'}
+                  <span className={`h-1.5 w-1.5 rounded-full ${serviceOpen ? 'bg-emerald-400 so-live-dot' : 'bg-rose-400'}`} />
+                  {serviceOpen ? 'Buka' : 'Tutup'}
                 </span>
               </div>
 
-              <div className="relative z-10 mx-auto mt-10 max-w-[360px] text-center">
-                <div className="mx-auto flex h-20 w-20 items-center justify-center overflow-hidden rounded-[1.65rem] border border-white/15 bg-white/10 shadow-[0_18px_45px_rgba(0,0,0,.18)] backdrop-blur-md so-reveal-2">
+              <div className="relative z-10 mx-auto mt-9 max-w-[380px] text-center">
+                <div className="mx-auto flex h-20 w-20 items-center justify-center overflow-hidden rounded-[1.65rem] border border-white/15 bg-white/10 shadow-[0_18px_45px_rgba(0,0,0,.25)] backdrop-blur-md so-reveal-2">
                   {profile.logoUrl
                     ? <img src={optimizeCloudinaryImage(profile.logoUrl, 220)} alt={profile.name} decoding="async" className="h-full w-full object-contain p-2" />
-                    : <Store className="h-8 w-8 text-[#ffb08b]" />}
+                    : <Store className="h-8 w-8 text-[var(--so-brand-weak)]" />}
                 </div>
-                <p className="mt-5 text-[9px] font-black uppercase tracking-[.26em] text-[#ffb08b] so-reveal-3">{currentBranch.code || 'Bakso Ujo'}</p>
-                <h1 className="mt-2 text-[30px] font-black leading-none tracking-[-.04em] so-reveal-3">{profile.name || 'BAKSO UJO'}</h1>
-                <p className="mx-auto mt-3 max-w-[310px] text-[12px] font-semibold leading-relaxed text-white/68 so-reveal-4">Pesan langsung dari meja kamu. Cepat, praktis, dan langsung masuk ke kasir &amp; dapur.</p>
-                <div className="mt-6 inline-flex items-center gap-2 text-[9px] font-bold text-white/42 so-reveal-4">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#ff7a3d]" /> Scan · Pilih · Kirim · Santai
-                </div>
+                <p className="mt-5 text-[10px] font-black uppercase tracking-[.26em] text-[var(--so-brand-weak)] so-reveal-3">{timeGreeting()} 👋</p>
+                <h1 className="mt-2 text-[32px] font-black leading-[1.02] tracking-[-.04em] so-reveal-3">{profile.landingHeadline || profile.name || 'Selamat datang'}</h1>
+                <p className="mx-auto mt-3 max-w-[320px] text-[12.5px] font-semibold leading-relaxed text-white/70 so-reveal-4">
+                  {profile.landingSubheadline || 'Pesan langsung dari meja kamu. Cepat, praktis, langsung masuk ke kasir & dapur.'}
+                </p>
               </div>
             </section>
 
-            <section className="relative z-20 -mt-5 space-y-3.5 px-[18px] sm:px-5">
-              <div className="so-card p-4 so-reveal-3">
-                <div className="flex items-center gap-3">
-                  <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-[var(--so-brand-soft)]">
-                    {profile.logoUrl
-                      ? <img src={optimizeCloudinaryImage(profile.logoUrl, 120)} alt="" className="h-full w-full object-contain p-1.5" />
-                      : <Store className="h-5 w-5 text-[var(--so-brand)]" />}
-                    <span className="absolute bottom-1 right-1 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <h2 className="truncate text-[13px] font-black">{currentBranch.name}</h2>
-                      <span className={`rounded-full px-2 py-1 text-[7px] font-black uppercase ${serviceOpen ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'}`}>{serviceOpen ? 'Menerima order' : 'Shift tutup'}</span>
-                    </div>
-                    <p className="mt-1 flex items-start gap-1.5 text-[9px] font-semibold leading-relaxed text-[var(--so-text-muted)]">
-                      <MapPin className="mt-0.5 h-3 w-3 shrink-0 text-[var(--so-brand)]" />
-                      <span className="line-clamp-2">{currentBranch.address || profile.address}</span>
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              {(profile.promoBannerTitle || profile.promoBannerDescription) && (
-                <div className="so-card p-4 so-reveal-4">
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--so-brand-soft)] px-2.5 py-1 text-[7px] font-black uppercase tracking-wider text-[var(--so-brand)]">
-                    <Sparkles className="h-3 w-3" /> Featured
-                  </span>
-                  <p className="mt-3 text-[13px] font-black uppercase leading-snug text-[var(--so-text)]">{profile.promoBannerTitle || 'Promo spesial hari ini'}</p>
-                  <p className="mt-1.5 text-[9px] font-bold uppercase leading-relaxed text-[var(--so-text-muted)]">{profile.promoBannerDescription || 'Tanyakan promo yang tersedia kepada kasir.'}</p>
-                </div>
-              )}
+            <section className="relative z-20 -mt-8 space-y-4 px-[18px] sm:px-5">
+              <button type="button" onClick={handleStartOrder} disabled={!serviceOpen} className="so-primary-cta group so-reveal-3">
+                <span className="text-left">
+                  <span className="block text-[8px] font-black uppercase tracking-[.18em] text-white/72">{availableTables.length ? `${availableTables.length} meja siap` : 'Menu tersedia'}</span>
+                  <span className="mt-1 block text-[22px] font-black leading-none text-white">Mulai Pesan</span>
+                </span>
+                <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white text-[var(--so-brand)] shadow-sm transition group-active:translate-x-0.5"><ArrowRight className="h-5 w-5" /></span>
+              </button>
 
               {canAddMoreToActiveBill && deviceSession && (
                 <div className="so-card border-emerald-200 bg-emerald-50/85 p-4 so-reveal-4">
@@ -997,14 +987,6 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                 </div>
               )}
 
-              <button type="button" onClick={handleStartOrder} disabled={!serviceOpen} className="so-primary-cta group so-reveal-4">
-                <span className="text-left">
-                  <span className="block text-[8px] font-black uppercase tracking-[.18em] text-white/72">Menu tersedia</span>
-                  <span className="mt-1 block text-[22px] font-black leading-none text-white">Pesan Makan</span>
-                </span>
-                <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white text-[var(--so-brand)] shadow-sm transition group-active:translate-x-0.5"><ArrowRight className="h-5 w-5" /></span>
-              </button>
-
               {!serviceOpen && (
                 <div className="flex gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-rose-800">
                   <Info className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1012,29 +994,92 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3 so-reveal-5">
-                <div className="so-card p-4 text-center">
-                  <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--so-brand-soft)] text-[var(--so-brand)]"><Wifi className="h-4 w-4" /></span>
-                  <p className="mt-3 text-[8px] font-black uppercase tracking-wider text-[var(--so-text-faint)]">Status outlet</p>
-                  <p className={`mt-1 text-[10px] font-black ${serviceOpen ? '' : 'text-rose-600'}`}>{serviceOpen ? `${availableTables.length} meja siap` : 'Belum menerima order'}</p>
+              {landingPromoList.length > 0 && (
+                <div className="so-reveal-4">
+                  <div className="mb-2 flex items-center justify-between px-1">
+                    <p className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-[.16em] text-[var(--so-text-muted)]"><Sparkles className="h-3.5 w-3.5 text-[var(--so-brand)]" /> Promo & info</p>
+                    {landingPromoList.length > 1 && <p className="text-[9px] font-bold text-[var(--so-text-faint)]">Geser →</p>}
+                  </div>
+                  <div className="so-snap-row -mx-[18px] flex gap-3 overflow-x-auto px-[18px] pb-1 sm:-mx-5 sm:px-5">
+                    {landingPromoList.map((promo, i) => {
+                      const href = safeExternalUrl(promo.linkUrl);
+                      const body = (
+                        <>
+                          {promo.imageUrl
+                            ? <img src={optimizeCloudinaryImage(promo.imageUrl, 640)} alt="" loading={i === 0 ? 'eager' : 'lazy'} decoding="async" className="absolute inset-0 h-full w-full object-cover" />
+                            : <span aria-hidden="true" className="absolute inset-0" style={{ backgroundImage: 'var(--so-brand-gradient)' }} />}
+                          <span className="absolute inset-0 bg-[linear-gradient(180deg,rgba(0,0,0,0)_25%,rgba(0,0,0,.78)_100%)]" />
+                          <span className="relative mt-auto block p-4 text-left text-white">
+                            {promo.badge && <span className="mb-2 inline-block rounded-full bg-white/90 px-2.5 py-1 text-[8px] font-black uppercase tracking-wider text-[var(--so-brand)]">{promo.badge}</span>}
+                            <span className="block text-[16px] font-black leading-tight">{promo.title}</span>
+                            {promo.description && <span className="mt-1 block text-[10.5px] font-semibold leading-snug text-white/80 line-clamp-2">{promo.description}</span>}
+                          </span>
+                        </>
+                      );
+                      const cls = `so-promo-card relative flex h-[168px] w-[82%] max-w-[340px] shrink-0 snap-start flex-col overflow-hidden rounded-[1.4rem] ${landingPromoList.length === 1 ? 'w-full max-w-none' : ''}`;
+                      return href
+                        ? <a key={promo.id} href={href} target="_blank" rel="noreferrer noopener" className={cls}>{body}</a>
+                        : <div key={promo.id} className={cls}>{body}</div>;
+                    })}
+                  </div>
                 </div>
-                <a href={whatsappOrderUrl || undefined} onClick={(event) => {if (!whatsappOrderUrl) event.preventDefault();}} target="_blank" rel="noreferrer" className={`so-card p-4 text-center ${whatsappOrderUrl ? '' : 'pointer-events-none opacity-50'}`}>
-                  <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600"><MessageCircle className="h-4 w-4" /></span>
-                  <p className="mt-3 text-[8px] font-black uppercase tracking-wider text-[var(--so-text-faint)]">WhatsApp</p>
-                  <p className="mt-1 text-[10px] font-black">Hubungi Kami</p>
-                </a>
+              )}
+
+              {featuredMenus.length > 0 && (
+                <div className="so-reveal-5">
+                  <p className="mb-2 flex items-center gap-1.5 px-1 text-[10px] font-black uppercase tracking-[.16em] text-[var(--so-text-muted)]"><Star className="h-3.5 w-3.5 text-[var(--so-brand)]" /> Menu andalan</p>
+                  <div className="so-snap-row -mx-[18px] flex gap-2.5 overflow-x-auto px-[18px] pb-1 sm:-mx-5 sm:px-5">
+                    {featuredMenus.map((item) => (
+                      <button key={item.id} type="button" onClick={handleStartOrder} disabled={!serviceOpen}
+                        className="so-card w-[132px] shrink-0 snap-start overflow-hidden p-0 text-left transition active:scale-[.97]">
+                        <span className="block aspect-square bg-[var(--so-surface-soft)]">
+                          <img src={optimizeCloudinaryImage(item.image || '', 280)} alt={item.name} loading="lazy" decoding="async" className="h-full w-full object-cover" />
+                        </span>
+                        <span className="block p-2.5">
+                          <span className="block truncate text-[11px] font-black">{item.name}</span>
+                          <span className="mt-0.5 block text-[10px] font-bold text-[var(--so-brand)]">{formatMoney(item.price)}</span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="so-card p-4 so-reveal-5">
+                <div className="flex items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[var(--so-brand-soft)] text-[var(--so-brand)]"><MapPin className="h-4 w-4" /></span>
+                  <div className="min-w-0 flex-1">
+                    <h2 className="truncate text-[13px] font-black">{currentBranch.name}</h2>
+                    <p className="mt-0.5 line-clamp-2 text-[10px] font-semibold leading-relaxed text-[var(--so-text-muted)]">{currentBranch.address || profile.address}</p>
+                  </div>
+                </div>
+                {(brandLinks.length > 0 || whatsappOrderUrl) && (
+                  <div className="mt-3.5 flex flex-wrap gap-2 border-t border-[var(--so-border)] pt-3.5">
+                    {whatsappOrderUrl && !brandLinks.some((l) => l.type === 'WHATSAPP') && (
+                      <a href={whatsappOrderUrl} target="_blank" rel="noreferrer noopener" className="so-link-chip" style={{ ['--chip' as string]: LANDING_LINK_META.WHATSAPP.color }}>
+                        <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
+                      </a>
+                    )}
+                    {brandLinks.map((link) => (
+                      <a key={link.id} href={link.href} target="_blank" rel="noreferrer noopener" className="so-link-chip" style={{ ['--chip' as string]: LANDING_LINK_META[link.type].color }}>
+                        {link.type === 'INSTAGRAM' ? <Instagram className="h-3.5 w-3.5" /> : link.type === 'MAPS' ? <MapPin className="h-3.5 w-3.5" /> : link.type === 'WHATSAPP' ? <MessageCircle className="h-3.5 w-3.5" /> : <ExternalLink className="h-3.5 w-3.5" />}
+                        {link.label || LANDING_LINK_META[link.type].label}
+                      </a>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              <a href={googleReviewUrl || undefined} onClick={(event) => {if (!googleReviewUrl) event.preventDefault();}} target="_blank" rel="noreferrer" className={`so-card flex items-center gap-3 p-4 ${googleReviewUrl ? '' : 'pointer-events-none opacity-50'}`}>
-                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#f5f2ee] text-[var(--so-text-soft)]"><ExternalLink className="h-4 w-4" /></span>
-                <span className="min-w-0 flex-1"><span className="block text-[11px] font-black">Beri Ulasan di Google</span><span className="mt-0.5 block text-[9px] font-semibold text-[var(--so-text-muted)]">Bagikan pengalaman makanmu.</span></span>
-                <ChevronRight className="h-4 w-4 text-[var(--so-text-faint)]" />
-              </a>
+              {googleReviewUrl && (
+                <a href={googleReviewUrl} target="_blank" rel="noreferrer noopener" className="so-card flex items-center gap-3 p-4">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-amber-50 text-amber-500"><Star className="h-4 w-4 fill-current" /></span>
+                  <span className="min-w-0 flex-1"><span className="block text-[11px] font-black">Beri ulasan di Google</span><span className="mt-0.5 block text-[9px] font-semibold text-[var(--so-text-muted)]">Bagikan pengalaman makanmu.</span></span>
+                  <ChevronRight className="h-4 w-4 text-[var(--so-text-faint)]" />
+                </a>
+              )}
 
-              <div className="flex items-center justify-center gap-3 pb-2 pt-1">
-                {profile.instagram && <a href={`https://instagram.com/${profile.instagram.replace('@', '')}`} target="_blank" rel="noreferrer" className="so-icon-button"><Instagram className="h-4 w-4" /></a>}
-                {profile.tiktok && <a href={`https://www.tiktok.com/@${profile.tiktok.replace('@', '')}`} target="_blank" rel="noreferrer" className="so-icon-button min-w-11 px-3 text-[9px] font-black">TikTok</a>}
-                <button type="button" onClick={() => void handleShare()} aria-label="Bagikan tautan self-order" className="so-icon-button"><Share2 className="h-4 w-4" /></button>
+              <div className="flex items-center justify-center pb-2 pt-1">
+                <button type="button" onClick={() => void handleShare()} className="inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-[10px] font-black text-[var(--so-text-muted)]"><Share2 className="h-3.5 w-3.5" /> Bagikan halaman ini</button>
               </div>
             </section>
           </main>

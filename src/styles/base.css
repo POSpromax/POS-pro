@@ -479,3 +479,86 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
 .kds-comfort article .bg-slate-50,
 .kds-comfort article .bg-slate-100 { background: #232833 !important; }
 .kds-comfort .text-\[var\(--text-secondary\)\] { color: #aab2c0 !important; }
+
+/* ---------------------------------------------------------------------------
+ * Landing self-order: motion modern yang tetap ringan
+ * Semua animasi hanya transform/opacity (dikomposit GPU), tanpa library JS,
+ * dan dimatikan oleh prefers-reduced-motion.
+ * ------------------------------------------------------------------------- */
+.theme-self-order .so-hero-glow {
+  position: absolute;
+  inset: -30% -20% auto;
+  height: 120%;
+  background:
+    radial-gradient(42% 38% at 30% 40%, color-mix(in srgb, var(--so-brand) 55%, transparent) 0%, transparent 70%),
+    radial-gradient(36% 34% at 75% 30%, color-mix(in srgb, var(--so-brand-weak) 40%, transparent) 0%, transparent 70%);
+  opacity: .55;
+  will-change: transform;
+  animation: soGlowDrift 14s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+@keyframes soGlowDrift {
+  from { transform: translate3d(-4%, 0, 0) scale(1); }
+  to { transform: translate3d(5%, 4%, 0) scale(1.12); }
+}
+.theme-self-order .so-live-dot { animation: soLiveDot 1.8s ease-in-out infinite; }
+@keyframes soLiveDot { 50% { opacity: .35; transform: scale(.7); } }
+
+.theme-self-order .so-snap-row {
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: 18px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+.theme-self-order .so-snap-row::-webkit-scrollbar { display: none; }
+.theme-self-order .so-promo-card {
+  box-shadow: 0 14px 34px rgb(15 23 42 / 16%);
+  transform: translateZ(0);
+  transition: transform 180ms var(--so-spring-out);
+}
+.theme-self-order .so-promo-card:active { transform: scale3d(.975, .975, 1); }
+.theme-self-order .so-link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: .375rem;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--chip, #64748b) 28%, transparent);
+  background: color-mix(in srgb, var(--chip, #64748b) 10%, transparent);
+  color: var(--chip, #475569);
+  padding: .45rem .8rem;
+  font-size: 10.5px;
+  font-weight: 900;
+  transition: transform 150ms var(--so-spring-out);
+}
+.theme-self-order .so-link-chip:active { transform: scale3d(.95, .95, 1); }
+
+/* Mode gelap halaman pelanggan (dipilih di Settings: Gelap / Ikuti HP). */
+.theme-self-order.so-dark {
+  --so-canvas: #0e0f12;
+  --so-surface: #17191e;
+  --so-surface-soft: #1d2026;
+  --so-surface-muted: #252932;
+  --so-border: #2a2e37;
+  --so-border-strong: #3a3f4b;
+  --so-text: #f3f4f7;
+  --so-text-soft: #d5d8df;
+  --so-text-muted: #a3a9b6;
+  --so-text-faint: #767d8b;
+  --so-brand-soft: color-mix(in srgb, var(--so-brand) 20%, #17191e);
+  background: var(--so-canvas);
+  color-scheme: dark;
+}
+.theme-self-order.so-dark .bg-white,
+.theme-self-order.so-dark .bg-white\/\[\.96\] { background-color: var(--so-surface) !important; }
+.theme-self-order.so-dark .bg-slate-50,
+.theme-self-order.so-dark .bg-slate-100 { background-color: var(--so-surface-soft) !important; }
+.theme-self-order.so-dark .text-\[\#111215\],
+.theme-self-order.so-dark .text-slate-900 { color: var(--so-text) !important; }
+.theme-self-order.so-dark .border-slate-200 { border-color: var(--so-border) !important; }
+.theme-self-order.so-dark .so-link-chip { color: color-mix(in srgb, var(--chip, #94a3b8) 55%, white); }
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-self-order .so-hero-glow,
+  .theme-self-order .so-live-dot { animation: none !important; }
+}
