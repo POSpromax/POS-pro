@@ -95,6 +95,7 @@ const clearStoredDeviceSession = (branchId?: string) => {
 };
 
 export type SelfOrderStep = 'LANDING' | 'TABLE_INPUT' | 'MENU' | 'CART' | 'SENDING' | 'ORDER_SUCCESS';
+const SELF_ORDER_STEP_ORDER: SelfOrderStep[] = ['LANDING', 'TABLE_INPUT', 'MENU', 'CART', 'SENDING', 'ORDER_SUCCESS'];
 
 interface SelfOrderLandingPageProps {
   tables: RestaurantTable[];
@@ -172,6 +173,15 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
   isShiftActive = true,
 }) => {
   const [activeStep, setActiveStep] = useState<SelfOrderStep>('LANDING');
+  // Arah transisi antar-layar: maju geser dari kanan, mundur dari kiri.
+  // Hanya transform+opacity (GPU), dan dimatikan oleh prefers-reduced-motion di base.css.
+  const prevStepRef = useRef<SelfOrderStep>(activeStep);
+  const stepDirRef = useRef<'forward' | 'backward'>('forward');
+  if (prevStepRef.current !== activeStep) {
+    stepDirRef.current = SELF_ORDER_STEP_ORDER.indexOf(activeStep) >= SELF_ORDER_STEP_ORDER.indexOf(prevStepRef.current) ? 'forward' : 'backward';
+    prevStepRef.current = activeStep;
+  }
+  const stepMotion = stepDirRef.current === 'forward' ? 'so-step-forward' : 'so-step-backward';
   const [selectedTable, setSelectedTable] = useState(initialTableNumber);
   const [customerName, setCustomerName] = useState('');
   const [orderNotes, setOrderNotes] = useState('');
@@ -883,7 +893,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
       <div className="relative mx-auto min-h-[100dvh] w-full max-w-[540px] overflow-hidden bg-[var(--so-canvas)] shadow-[0_0_70px_rgba(15,23,42,.08)]">
         {activeStep === 'LANDING' && (
-          <main className="min-h-[100dvh] pb-8 animate-fadeIn">
+          <main className={`min-h-[100dvh] pb-8 ${stepMotion}`}>
             <section className="relative min-h-[43dvh] overflow-hidden bg-[#111315] px-5 pb-11 pt-5 text-white">
               {wallpaperUrl && (
                 <img
@@ -1030,7 +1040,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         )}
 
         {activeStep === 'TABLE_INPUT' && (
-          <main className="min-h-[100dvh] bg-[var(--so-canvas)] px-[18px] pb-8 pt-5 sm:px-5 animate-fadeIn">
+          <main className={`min-h-[100dvh] bg-[var(--so-canvas)] px-[18px] pb-8 pt-5 sm:px-5 ${stepMotion}`}>
             <header className="flex items-center justify-between">
               <button type="button" onClick={() => setActiveStep('LANDING')} aria-label="Kembali ke halaman awal" className="so-icon-button"><ArrowLeft className="h-4 w-4" /></button>
               <span className="text-[9px] font-black uppercase tracking-[.2em] text-[var(--so-brand)]">Identitas Pesanan</span>
@@ -1071,7 +1081,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         )}
 
         {activeStep === 'MENU' && (
-          <main className="flex h-[100dvh] flex-col overflow-hidden bg-[var(--so-canvas)] animate-fadeIn">
+          <main className={`flex h-[100dvh] flex-col overflow-hidden bg-[var(--so-canvas)] ${stepMotion}`}>
             <header className="z-20 shrink-0 border-b border-[var(--so-border)] bg-white/[.96] px-4 pb-3 pt-4 backdrop-blur-xl">
               <div className="flex items-center gap-3">
                 <button type="button" onClick={() => { if (isAddonMode && submittedOrderId) { setIsAddonMode(false); setCartItems([]); setActiveStep('ORDER_SUCCESS'); } else if (isAddonMode) { setIsAddonMode(false); setCartItems([]); setActiveStep('LANDING'); } else { setActiveStep('TABLE_INPUT'); } }} aria-label="Kembali" className="so-icon-button"><ArrowLeft className="h-4 w-4" /></button>
@@ -1122,7 +1132,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         )}
 
         {activeStep === 'CART' && (
-          <main className="flex h-[100dvh] flex-col overflow-hidden bg-[var(--so-canvas)] animate-fadeIn">
+          <main className={`flex h-[100dvh] flex-col overflow-hidden bg-[var(--so-canvas)] ${stepMotion}`}>
             <header className="z-20 shrink-0 border-b border-[var(--so-border)] bg-white/[.96] px-4 py-3.5 backdrop-blur-xl">
               <div className="flex items-center gap-3">
                 <button type="button" onClick={() => setActiveStep('MENU')} aria-label="Kembali ke daftar menu" className="so-icon-button"><ArrowLeft className="h-4 w-4" /></button>
@@ -1177,7 +1187,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         )}
 
         {activeStep === 'SENDING' && (
-          <main className="relative flex min-h-[100dvh] flex-col items-center justify-center overflow-hidden bg-[var(--so-canvas)] px-6 text-center animate-fadeIn" aria-live="polite">
+          <main className={`relative flex min-h-[100dvh] flex-col items-center justify-center overflow-hidden bg-[var(--so-canvas)] px-6 text-center ${stepMotion}`} aria-live="polite">
             <div className="absolute left-1/2 top-1/2 h-72 w-72 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--so-brand-soft)]/60 blur-3xl" />
             <div className="relative"><div className="absolute inset-[-22px] rounded-full border border-[var(--so-border)] motion-safe:animate-[selfOrderOrbit_6s_linear_infinite]" /><span className="relative flex h-20 w-20 items-center justify-center rounded-[1.6rem] bg-[var(--so-brand)] text-white shadow-[0_20px_50px_rgba(237,95,30,.24)]"><ChefHat className="h-8 w-8" /></span></div>
             <p className="mt-12 text-[9px] font-black uppercase tracking-[.22em] text-[var(--so-brand)]">Menghubungkan ke outlet</p><h2 className="mt-2 text-[22px] font-black tracking-[-.04em]">Mengirim pesanan...</h2><p className="mt-2 max-w-[280px] text-[10px] font-semibold leading-relaxed text-[var(--so-text-muted)]">Mohon tunggu sebentar. Jangan tutup halaman sampai pesanan berhasil diterima.</p><div className="mt-7 flex items-center gap-2">{[0, 1, 2].map((index) => <span key={index} className="h-2.5 w-2.5 rounded-full bg-[var(--so-brand)] motion-safe:animate-[selfOrderDot_1.2s_ease-in-out_infinite]" style={{animationDelay: `${index * 150}ms`}} />)}</div><div className="mt-9 flex items-center gap-2 rounded-full border border-[var(--so-border)] bg-white px-4 py-2.5 text-[8px] font-bold text-[var(--so-text-muted)] shadow-sm"><ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> Proteksi duplikasi aktif</div>
@@ -1185,7 +1195,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         )}
 
         {activeStep === 'ORDER_SUCCESS' && (
-          <main className="min-h-[100dvh] bg-[var(--so-canvas)] px-[18px] pb-8 pt-5 sm:px-5 animate-fadeIn">
+          <main className={`min-h-[100dvh] bg-[var(--so-canvas)] px-[18px] pb-8 pt-5 sm:px-5 ${stepMotion}`}>
             <section className="relative overflow-hidden rounded-[1.8rem] bg-[var(--so-text)] p-5 text-white shadow-[0_20px_55px_rgba(28,28,30,.18)]"><span className="absolute inset-x-0 top-0 h-1 bg-[var(--so-brand)]" />
               <div className="flex items-start justify-between gap-4"><span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-400 text-[#173020] so-success-pop"><Check className="h-7 w-7 stroke-[3]" /></span><span className="rounded-full border border-white/10 bg-white/[.08] px-3 py-1.5 text-[8px] font-black uppercase tracking-widest text-white/65">{liveSubmittedOrder?.orderNumber}</span></div>
               <p className="mt-5 text-[8px] font-black uppercase tracking-[.18em] text-emerald-300">Pesanan diterima</p><h2 className="mt-1 text-[25px] font-black tracking-[-.04em]">Pesanan berhasil!</h2><p className="mt-2 text-[10px] font-medium leading-relaxed text-white/58">Pesanan sudah masuk ke {currentBranch.name}. Silakan tetap di meja dan pantau statusnya.</p>

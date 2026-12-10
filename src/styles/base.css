@@ -55,57 +55,106 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
 .animate-slideUp { animation: slideUp 260ms cubic-bezier(0.16, 1, 0.3, 1); }
 .animate-shake { animation: shake 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97); }
 
-/* Self Order: one lightweight motion vocabulary. */
+/* Self Order V7 — Featherweight 60fps GPU Motion & Flagship Mobile UX (0 KB JS deps) */
 @keyframes selfOrderHeroZoom {
-  from { transform: scale(1.015) translate3d(0, 0, 0); }
-  to { transform: scale(1.07) translate3d(0, -1%, 0); }
+  from { transform: scale3d(1.02, 1.02, 1) translate3d(0, 0, 0); }
+  to { transform: scale3d(1.08, 1.08, 1) translate3d(0, -1.2%, 0); }
 }
 @keyframes selfOrderOrbit { to { transform: rotate(360deg); } }
+@keyframes selfOrderOrbitReverse { to { transform: rotate(-360deg); } }
 @keyframes selfOrderReveal {
-  from { opacity: 0; transform: translate3d(0, 12px, 0); }
+  from { opacity: 0; transform: translate3d(0, 14px, 0) scale3d(.985, .985, 1); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes selfOrderStepForward {
+  from { opacity: 0; transform: translate3d(18px, 0, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
+@keyframes selfOrderStepBackward {
+  from { opacity: 0; transform: translate3d(-18px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes selfOrderCardStagger {
+  from { opacity: 0; transform: translate3d(0, 14px, 0) scale3d(.97, .97, 1); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
 @keyframes selfOrderDot {
-  0%, 100% { opacity: .25; transform: scale(.78); }
-  50% { opacity: 1; transform: scale(1); }
+  0%, 100% { opacity: .25; transform: scale3d(.76, .76, 1); }
+  50% { opacity: 1; transform: scale3d(1.05, 1.05, 1); }
 }
 @keyframes selfOrderSuccessPop {
-  0% { opacity: 0; transform: scale(.72); }
-  68% { opacity: 1; transform: scale(1.06); }
-  100% { transform: scale(1); }
+  0% { opacity: 0; transform: scale3d(.62, .62, 1) rotate(-8deg); }
+  65% { opacity: 1; transform: scale3d(1.08, 1.08, 1) rotate(2deg); }
+  100% { opacity: 1; transform: scale3d(1, 1, 1) rotate(0deg); }
 }
 @keyframes selfOrderCartPop {
-  0% { transform: scale(.82); }
-  72% { transform: scale(1.08); }
-  100% { transform: scale(1); }
+  0% { transform: scale3d(.72, .72, 1); }
+  65% { transform: scale3d(1.18, 1.18, 1); }
+  100% { transform: scale3d(1, 1, 1); }
 }
-.so-reveal-1 { animation: selfOrderReveal 300ms cubic-bezier(.16,1,.3,1) both; }
-.so-reveal-2 { animation: selfOrderReveal 340ms 45ms cubic-bezier(.16,1,.3,1) both; }
-.so-reveal-3 { animation: selfOrderReveal 360ms 80ms cubic-bezier(.16,1,.3,1) both; }
-.so-reveal-4 { animation: selfOrderReveal 390ms 115ms cubic-bezier(.16,1,.3,1) both; }
-.so-reveal-5 { animation: selfOrderReveal 410ms 150ms cubic-bezier(.16,1,.3,1) both; }
-.so-success-pop { animation: selfOrderSuccessPop 420ms cubic-bezier(.16,1,.3,1) both; }
-.so-cart-pop { animation: selfOrderCartPop 240ms cubic-bezier(.16,1,.3,1); }
+@keyframes selfOrderIslandFloatIn {
+  0% { opacity: 0; transform: translate3d(0, 28px, 0) scale3d(.94, .94, 1); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes selfOrderCtaSheen {
+  0%, 72% { transform: translate3d(-140%, 0, 0) skewX(-20deg); }
+  100% { transform: translate3d(260%, 0, 0) skewX(-20deg); }
+}
+@keyframes selfOrderPulseRing {
+  0% { opacity: .65; transform: scale3d(.92, .92, 1); }
+  100% { opacity: 0; transform: scale3d(1.55, 1.55, 1); }
+}
+@keyframes selfOrderSheetUp {
+  from { opacity: .6; transform: translate3d(0, 100%, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+.so-reveal-1 { animation: selfOrderReveal 320ms cubic-bezier(.22,1,.36,1) both; }
+.so-reveal-2 { animation: selfOrderReveal 360ms 45ms cubic-bezier(.22,1,.36,1) both; }
+.so-reveal-3 { animation: selfOrderReveal 390ms 85ms cubic-bezier(.22,1,.36,1) both; }
+.so-reveal-4 { animation: selfOrderReveal 420ms 125ms cubic-bezier(.22,1,.36,1) both; }
+.so-reveal-5 { animation: selfOrderReveal 450ms 165ms cubic-bezier(.22,1,.36,1) both; }
+.so-step-forward { animation: selfOrderStepForward 250ms cubic-bezier(.22,1,.36,1) backwards; }
+.so-step-backward { animation: selfOrderStepBackward 250ms cubic-bezier(.22,1,.36,1) backwards; }
+.so-success-pop { animation: selfOrderSuccessPop 480ms cubic-bezier(.34,1.56,.64,1) both; }
+.so-cart-pop { animation: selfOrderCartPop 280ms cubic-bezier(.34,1.56,.64,1); }
+.so-island-enter { animation: selfOrderIslandFloatIn 320ms cubic-bezier(.22,1,.36,1) both; }
+.so-sheet-enter { animation: selfOrderSheetUp 300ms cubic-bezier(.22,1,.36,1) both; }
+.so-pulse-ring {
+  position: relative;
+}
+.so-pulse-ring::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: inherit;
+  border: 2px solid currentColor;
+  pointer-events: none;
+  animation: selfOrderPulseRing 1.9s cubic-bezier(.22,1,.36,1) infinite;
+}
 
 /* --------------------------------------------------------------------------
-   Self Order V6.1.2 — calmer mobile ordering system
-   Neutral canvas, white content surfaces and one orange brand accent.
+   Self Order V7 — Modern Culinary Flagship Surface & Tactile Micro-Motion
+   Warm alabaster canvas, crisp white cards, ember gradient CTA, 60fps transforms.
    -------------------------------------------------------------------------- */
 .theme-self-order {
-  --so-canvas: #f2f2f7;
+  --so-canvas: #f5f4f0;
   --so-surface: #ffffff;
-  --so-surface-soft: #f7f7fa;
-  --so-surface-muted: #ececf1;
-  --so-border: #e5e5ea;
-  --so-border-strong: #c7c7cc;
-  --so-text: #1c1c1e;
-  --so-text-soft: #3a3a3c;
-  --so-text-muted: #636366;
-  --so-text-faint: #8e8e93;
-  --so-brand: #ff6422;
-  --so-brand-strong: #e95012;
-  --so-brand-soft: #fff0e8;
-  --so-brand-weak: #ffb28f;
+  --so-surface-soft: #f8f7f4;
+  --so-surface-muted: #edece7;
+  --so-border: #e7e5df;
+  --so-border-strong: #cfccc4;
+  --so-text: #161618;
+  --so-text-soft: #36363a;
+  --so-text-muted: #646469;
+  --so-text-faint: #909096;
+  --so-brand: #ff5c1a;
+  --so-brand-strong: #e34809;
+  --so-brand-gradient: linear-gradient(135deg, #ff7033 0%, #f54d0a 100%);
+  --so-brand-soft: #fff1ea;
+  --so-brand-weak: #ffb391;
+  --so-spring-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --so-spring-pop: cubic-bezier(0.34, 1.56, 0.64, 1);
   background: var(--so-canvas);
   color: var(--so-text);
 }
@@ -126,46 +175,70 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
 
 .theme-self-order .so-card {
   border: 1px solid var(--so-border);
-  border-radius: 1.35rem;
+  border-radius: 1.4rem;
   background: var(--so-surface);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 3%), 0 10px 30px rgb(0 0 0 / 2%);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 4%), 0 10px 26px rgb(15 23 42 / 3.5%);
+  transition: transform 180ms var(--so-spring-out), border-color 180ms ease, box-shadow 180ms ease;
 }
 
 .theme-self-order .so-primary-cta {
+  position: relative;
+  overflow: hidden;
   display: flex;
   width: 100%;
   align-items: center;
   justify-content: space-between;
   gap: .9rem;
-  border-radius: 1.35rem;
-  background: var(--so-brand);
-  padding: 1rem 1.1rem;
+  border-radius: 1.45rem;
+  background: var(--so-brand-gradient);
+  padding: 1.05rem 1.15rem;
   color: #fff;
-  box-shadow: 0 10px 24px rgb(240 90 31 / 18%);
-  transition: transform 150ms ease, background 150ms ease, box-shadow 150ms ease;
+  box-shadow: 0 14px 32px rgb(245 77 10 / 26%), inset 0 1px 0 rgb(255 255 255 / 28%);
+  transition: transform 180ms var(--so-spring-out), box-shadow 180ms ease;
 }
-.theme-self-order .so-primary-cta:hover { background: var(--so-brand-strong); }
-.theme-self-order .so-primary-cta:active,
-.theme-self-order .so-primary-button:active { transform: scale(.988); }
-.theme-self-order .so-primary-cta:disabled { opacity: .52; box-shadow: none; }
+.theme-self-order .so-primary-cta::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 42%;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 22%), transparent);
+  animation: selfOrderCtaSheen 4.8s ease-in-out infinite;
+}
+.theme-self-order .so-primary-cta:hover:not(:disabled) {
+  transform: translate3d(0, -1px, 0);
+  box-shadow: 0 18px 36px rgb(245 77 10 / 32%), inset 0 1px 0 rgb(255 255 255 / 32%);
+}
+.theme-self-order .so-primary-cta:active:not(:disabled),
+.theme-self-order .so-primary-button:active:not(:disabled) {
+  transform: scale3d(.976, .976, 1);
+}
+.theme-self-order .so-primary-cta:disabled { opacity: .5; box-shadow: none; }
+.theme-self-order .so-primary-cta:disabled::after { display: none; }
 
 .theme-self-order .so-primary-button {
+  position: relative;
+  overflow: hidden;
   display: flex;
   width: 100%;
-  min-height: 3.2rem;
+  min-height: 3.3rem;
   align-items: center;
   justify-content: center;
-  gap: .45rem;
-  border-radius: 1.05rem;
-  background: var(--so-brand);
-  padding: .9rem 1rem;
+  gap: .5rem;
+  border-radius: 1.15rem;
+  background: var(--so-brand-gradient);
+  padding: .92rem 1.1rem;
   color: #fff;
-  font-size: .78rem;
+  font-size: .82rem;
   font-weight: 800;
-  box-shadow: 0 8px 20px rgb(240 90 31 / 16%);
-  transition: transform 150ms ease, background 150ms ease;
+  letter-spacing: -0.01em;
+  box-shadow: 0 10px 24px rgb(245 77 10 / 22%), inset 0 1px 0 rgb(255 255 255 / 26%);
+  transition: transform 170ms var(--so-spring-out), box-shadow 170ms ease, opacity 150ms ease;
 }
-.theme-self-order .so-primary-button:hover { background: var(--so-brand-strong); }
+.theme-self-order .so-primary-button:hover:not(:disabled) {
+  box-shadow: 0 14px 28px rgb(245 77 10 / 28%), inset 0 1px 0 rgb(255 255 255 / 30%);
+}
 
 .theme-self-order .so-icon-button {
   display: inline-flex;
@@ -174,140 +247,195 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
   align-items: center;
   justify-content: center;
   border: 1px solid var(--so-border);
-  border-radius: .9rem;
+  border-radius: .95rem;
   background: #fff;
   color: var(--so-text-soft);
-  box-shadow: 0 1px 3px rgb(16 24 40 / 5%);
-  transition: transform 140ms ease, border-color 140ms ease, background 140ms ease;
+  box-shadow: 0 2px 6px rgb(15 23 42 / 5%);
+  transition: transform 150ms var(--so-spring-out), border-color 150ms ease, background 150ms ease;
 }
-.theme-self-order .so-icon-button:active { transform: scale(.96); }
+.theme-self-order .so-icon-button:active { transform: scale3d(.92, .92, 1); }
 
 .theme-self-order .so-field-label {
   margin-bottom: .45rem;
   display: block;
   color: var(--so-brand-strong);
-  font-size: .55rem;
+  font-size: .58rem;
   font-weight: 800;
   letter-spacing: .12em;
   text-transform: uppercase;
 }
 .theme-self-order .so-field-shell {
   display: flex;
-  min-height: 3.25rem;
+  min-height: 3.35rem;
   align-items: center;
   gap: .7rem;
   overflow: hidden;
-  border: 1px solid var(--so-border);
-  border-radius: 1rem;
+  border: 1.5px solid var(--so-border);
+  border-radius: 1.1rem;
   background: #fff;
-  padding-inline: .9rem;
-  transition: border-color 150ms ease, box-shadow 150ms ease;
+  padding-inline: .95rem;
+  transition: border-color 170ms ease, box-shadow 170ms ease, transform 170ms var(--so-spring-out);
 }
 .theme-self-order .so-field-shell:focus-within {
-  border-color: var(--so-brand-weak);
-  box-shadow: 0 0 0 4px rgb(240 90 31 / 7%);
+  border-color: var(--so-brand);
+  box-shadow: 0 0 0 4px rgb(255 92 26 / 11%);
+  transform: translate3d(0, -1px, 0);
 }
 
 .theme-self-order .so-meta-label {
   color: var(--so-brand);
-  font-size: .48rem;
+  font-size: .52rem;
   font-weight: 800;
-  letter-spacing: .11em;
+  letter-spacing: .12em;
   text-transform: uppercase;
 }
 
+/* Content-visibility keeps 50+ menu grids feather-light on budget mobile GPUs */
 .theme-self-order .so-product-card {
   position: relative;
   overflow: hidden;
+  content-visibility: auto;
+  contain-intrinsic-size: 0 250px;
   border: 1px solid var(--so-border);
-  border-radius: 1.25rem;
+  border-radius: 1.35rem;
   background: #fff;
-  box-shadow: 0 2px 10px rgb(0 0 0 / 4%);
-  transition: transform 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
+  box-shadow: 0 2px 10px rgb(15 23 42 / 4%);
+  animation: selfOrderCardStagger 320ms var(--so-spring-out) both;
+  animation-delay: var(--so-stagger, 0ms);
+  transition: transform 180ms var(--so-spring-out), box-shadow 180ms ease, border-color 180ms ease;
 }
-.theme-self-order .so-product-card:active { transform: scale(.992); }
+.theme-self-order .so-product-card[data-selected="true"] {
+  border-color: var(--so-brand-weak);
+  box-shadow: 0 8px 22px rgb(255 92 26 / 12%), 0 0 0 1px rgb(255 92 26 / 18%);
+}
+.theme-self-order .so-product-card:active {
+  transform: scale3d(.968, .968, 1);
+}
 .theme-self-order .so-product-image-wrap {
   position: relative;
-  aspect-ratio: 1 / .9;
+  aspect-ratio: 1 / .92;
   overflow: hidden;
-  background: #fff;
+  background: radial-gradient(circle at 50% 58%, #fff8f3 0%, #ffffff 74%);
   padding: .15rem .15rem 0;
 }
 .theme-self-order .so-menu-photo {
-  transform: scale(1.42);
+  transform: scale3d(1.4, 1.4, 1);
   transform-origin: center;
   object-position: center;
-  transition: transform 260ms cubic-bezier(.16,1,.3,1);
+  will-change: transform;
+  transition: transform 320ms var(--so-spring-out);
 }
-.theme-self-order button:active .so-menu-photo { transform: scale(1.47); }
+.theme-self-order .so-product-card:hover .so-menu-photo,
+.theme-self-order button:active .so-menu-photo {
+  transform: scale3d(1.48, 1.48, 1);
+}
 
 /* Product images in the source catalog often contain a white rectangular
-   background. Multiply makes that white disappear into the white photo stage
+   background. Multiply makes that white disappear into the photo stage
    without adding a runtime image-processing dependency. */
 .theme-self-order .so-food-photo {
   mix-blend-mode: multiply;
-  filter: saturate(1.02) contrast(1.015);
+  filter: saturate(1.03) contrast(1.02);
 }
+
+/* Floating Dynamic-Island Cart Bar */
+.theme-self-order .so-floating-island {
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 1.45rem;
+  background: linear-gradient(135deg, #1b1c20 0%, #111215 100%);
+  color: #fff;
+  box-shadow: 0 20px 44px rgb(15 23 42 / 28%), 0 4px 12px rgb(255 92 26 / 16%);
+  transition: transform 170ms var(--so-spring-out), box-shadow 170ms ease;
+}
+.theme-self-order .so-floating-island:active {
+  transform: scale3d(.978, .978, 1);
+}
+
+/* Receipt Perforated Ticket Notches */
+.theme-self-order .so-receipt-ticket {
+  position: relative;
+  overflow: hidden;
+}
+.theme-self-order .so-receipt-divider {
+  position: relative;
+  border-top: 1.5px dashed var(--so-border);
+  margin-block: .85rem;
+}
+.theme-self-order .so-receipt-divider::before,
+.theme-self-order .so-receipt-divider::after {
+  content: "";
+  position: absolute;
+  top: -9px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--so-canvas);
+  border: 1px solid var(--so-border);
+}
+.theme-self-order .so-receipt-divider::before { left: -24px; }
+.theme-self-order .so-receipt-divider::after { right: -24px; }
 
 .theme-self-order .so-action-card {
   display: flex;
-  min-height: 4.4rem;
+  min-height: 4.5rem;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: .5rem;
   border: 1px solid var(--so-border);
-  border-radius: 1.15rem;
+  border-radius: 1.2rem;
   background: #fff;
-  padding: .7rem;
+  padding: .75rem;
   color: var(--so-text-soft);
-  font-size: .55rem;
+  font-size: .58rem;
   font-weight: 800;
   text-align: center;
-  box-shadow: 0 1px 3px rgb(16 24 40 / 4%);
-  transition: transform 140ms ease, background 140ms ease;
+  box-shadow: 0 2px 8px rgb(15 23 42 / 4%);
+  transition: transform 150ms var(--so-spring-out), border-color 150ms ease, background 150ms ease;
 }
-.theme-self-order .so-action-card:active { transform: scale(.98); }
-
+.theme-self-order .so-action-card:hover { border-color: var(--so-brand-weak); background: #fffdfb; }
+.theme-self-order .so-action-card:active { transform: scale3d(.96, .96, 1); }
 
 .theme-self-order .so-step-progress {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: .35rem;
+  gap: .4rem;
   margin-top: .8rem;
 }
 .theme-self-order .so-step-progress > span {
-  height: 3px;
+  height: 4px;
   border-radius: 999px;
-  background: #d9d9de;
-  transition: background 180ms ease, transform 180ms ease;
+  background: #deddd7;
+  transform-origin: left center;
+  transition: background 240ms ease, transform 240ms var(--so-spring-out);
 }
 .theme-self-order .so-step-progress > span[data-active="true"] {
-  background: var(--so-brand);
-  transform: scaleY(1.15);
+  background: var(--so-brand-gradient);
+  transform: scaleY(1.12);
 }
 .theme-self-order .so-tint-card {
-  border-color: color-mix(in srgb, var(--so-brand) 18%, var(--so-border));
-  background: linear-gradient(180deg, #fff 0%, #fff 82%, color-mix(in srgb, var(--so-brand-soft) 35%, #fff) 100%);
+  border-color: color-mix(in srgb, var(--so-brand) 20%, var(--so-border));
+  background: linear-gradient(180deg, #fff 0%, #fff 78%, color-mix(in srgb, var(--so-brand-soft) 42%, #fff) 100%);
 }
 .theme-self-order .so-section-accent {
   position: relative;
-  padding-left: .65rem;
+  padding-left: .7rem;
 }
 .theme-self-order .so-section-accent::before {
   content: "";
   position: absolute;
   inset-block: .08rem;
   left: 0;
-  width: 3px;
+  width: 3.5px;
   border-radius: 999px;
-  background: var(--so-brand);
+  background: var(--so-brand-gradient);
 }
 
 @media (min-width: 420px) {
-  .theme-self-order .so-product-image-wrap { aspect-ratio: 1.04 / .9; }
-  .theme-self-order .so-menu-photo { transform: scale(1.46); }
-  .theme-self-order button:active .so-menu-photo { transform: scale(1.51); }
+  .theme-self-order .so-product-image-wrap { aspect-ratio: 1.04 / .92; }
+  .theme-self-order .so-menu-photo { transform: scale3d(1.44, 1.44, 1); }
+  .theme-self-order .so-product-card:hover .so-menu-photo,
+  .theme-self-order button:active .so-menu-photo { transform: scale3d(1.52, 1.52, 1); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -318,5 +446,6 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
     transition-duration: 0.01ms !important;
   }
   .so-reveal-1, .so-reveal-2, .so-reveal-3, .so-reveal-4, .so-reveal-5,
-  .so-success-pop, .so-cart-pop { animation: none !important; }
+  .so-step-forward, .so-step-backward, .so-sheet-enter, .so-island-enter,
+  .so-success-pop, .so-cart-pop, .so-pulse-ring::after { animation: none !important; }
 }
