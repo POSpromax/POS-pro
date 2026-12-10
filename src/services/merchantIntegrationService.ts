@@ -14,6 +14,9 @@ export interface MerchantIntegrationConfigItem {
   platformFeePercent: number;
   markupPercent: number;
   webhookSecretConfigured: boolean;
+  webhookSecretSource?: 'BRANCH' | 'ENV' | 'NONE';
+  webhookSecretHint?: string;
+  clientSecretConfigured?: boolean;
   oauthCredentialsConfigured: boolean;
   lastWebhookAt: string | null;
   lastError: string | null;
@@ -139,3 +142,41 @@ export const simulateBranchMerchantOrder = (
       customerName,
     }),
   });
+
+export interface MerchantSecretResult {
+  ok: true;
+  /** Hanya terisi sekali saat GENERATE: tampilkan untuk disalin ke portal partner. */
+  webhookSecret: string | null;
+  webhookSecretHint: string;
+  clientSecretConfigured: boolean;
+}
+
+const integrationAction = <T>(branchId: string, platform: OnlineMerchantChannel, action: string, extra: Record<string, unknown> = {}) =>
+  request<T>('/api/merchant-integrations', {
+    method: 'POST',
+    body: JSON.stringify({ branchId, platform, action, ...extra }),
+  });
+
+export const generateMerchantWebhookSecret = (branchId: string, platform: OnlineMerchantChannel) =>
+  integrationAction<MerchantSecretResult>(branchId, platform, 'GENERATE_WEBHOOK_SECRET');
+
+export const saveMerchantSecrets = (
+  branchId: string,
+  platform: OnlineMerchantChannel,
+  secrets: { webhookSecret?: string; clientSecret?: string },
+) => integrationAction<MerchantSecretResult>(branchId, platform, 'SAVE_SECRETS', secrets);
+
+export const clearMerchantWebhookSecret = (branchId: string, platform: OnlineMerchantChannel) =>
+  integrationAction<MerchantSecretResult>(branchId, platform, 'CLEAR_WEBHOOK_SECRET');
+
+export interface MerchantWebhookTestResult {
+  ok: boolean;
+  httpStatus: number;
+  latencyMs: number;
+  url: string;
+  error?: string;
+  response?: Record<string, unknown>;
+}
+
+export const testMerchantWebhook = (branchId: string, platform: OnlineMerchantChannel) =>
+  integrationAction<MerchantWebhookTestResult>(branchId, platform, 'TEST_WEBHOOK');

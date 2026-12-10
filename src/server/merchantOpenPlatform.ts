@@ -47,6 +47,11 @@ export interface MerchantIntegrationSummary {
   platformFeePercent: number;
   markupPercent: number;
   webhookSecretConfigured: boolean;
+  /** Asal secret yang dipakai: diisi per cabang dari Settings, env server, atau belum ada. */
+  webhookSecretSource?: 'BRANCH' | 'ENV' | 'NONE';
+  /** Hanya 4 karakter terakhir; nilai rahasia tidak pernah dikirim ke klien. */
+  webhookSecretHint?: string;
+  clientSecretConfigured?: boolean;
   oauthCredentialsConfigured: boolean;
   lastWebhookAt: string | null;
   lastError: string | null;
@@ -77,6 +82,40 @@ function getPlatformEnvStatus(platform: MerchantPlatform) {
     webhookSecret: process.env.GOFOOD_WEBHOOK_SECRET || '',
     oauthReady: Boolean(process.env.GOBIZ_CLIENT_ID && process.env.GOBIZ_CLIENT_SECRET),
   };
+}
+
+const PLATFORM_SLUG: Record<MerchantPlatform, string> = {
+  GRABFOOD: 'grabfood',
+  SHOPEEFOOD: 'shopeefood',
+  GOFOOD: 'gofood',
+};
+
+/** Kredensial per cabang (migrasi 065). Gagal baca = tabel belum ada -> pakai env. */
+async function readBranchSecrets(admin: SupabaseClient, branchId: string) {
+  const map = new Map<MerchantPlatform, { webhookSecret: string; clientSecret: string }>();
+  if (!UUID_PATTERN.test(branchId)) return map;
+  const { data, error } = await admin
+    .from('merchant_integration_secrets')
+    .select('platform,webhook_secret,client_secret')
+    .eq('branch_id', branchId);
+  if (error) return map;
+  for (const row of data || []) {
+    map.set(row.platform as MerchantPlatform, {
+      webhookSecret: String(row.webhook_secret || ''),
+      clientSecret: String(row.client_secret || ''),
+    });
+  }
+  return map;
+}
+
+const secretHint = (secret: string) => (secret ? `••••${secret.slice(-4)}` : '');
+
+/** HMAC-SHA256 hex atas body mentah, format yang diterima verifyMerchantWebhookSignature. */
+export async function signMerchantWebhookBody(rawBody: string, secret: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await globalThis.crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await globalThis.crypto.subtle.sign('HMAC', key, enc.encode(rawBody));
+  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 function constantTimeEquals(a: string, b: string): boolean {
@@ -323,6 +362,8 @@ export async function ingestNormalizedMerchantOrder(
     signatureVerified: boolean;
     rawPayload: unknown;
     isSimulation?: boolean;
+    /** Cabang pemilik secret yang memverifikasi tanda tangan (secret per cabang). */
+    verifiedBranchId?: string;
   },
 ): Promise<{ status: number; data: Record<string, unknown> }> {
   if (normalized.eventType === 'PING') {
@@ -361,6 +402,11 @@ export async function ingestNormalizedMerchantOrder(
     if (integration && Number.isFinite(Number(integration.platform_fee_percent))) {
       feePercent = Number(integration.platform_fee_percent);
     }
+  }
+
+  // Secret cabang A tidak boleh dipakai menembak order ke cabang B lewat Store ID.
+  if (options.verifiedBranchId && branchId !== options.verifiedBranchId) {
+    return { status: 403, data: { error: 'Store ID pada payload terdaftar untuk cabang lain' } };
   }
 
   if (!UUID_PATTERN.test(branchId)) {
@@ -654,7 +700,12 @@ export async function handleIncomingMerchantWebhook(
   }
 
   const envStatus = getPlatformEnvStatus(platform);
-  if (!envStatus.webhookSecret) {
+  const scopedBranchId = queryBranchId && UUID_PATTERN.test(queryBranchId) ? queryBranchId : '';
+  const branchSecret = scopedBranchId
+    ? (await readBranchSecrets(admin, scopedBranchId)).get(platform)?.webhookSecret || ''
+    : '';
+  const webhookSecret = branchSecret || envStatus.webhookSecret;
+  if (!webhookSecret) {
     return {
       status: 503,
       data: {
@@ -672,7 +723,7 @@ export async function handleIncomingMerchantWebhook(
     || headers['authorization']
     || '';
 
-  const verified = await verifyMerchantWebhookSignature(rawBody, signature, envStatus.webhookSecret);
+  const verified = await verifyMerchantWebhookSignature(rawBody, signature, webhookSecret);
   if (!verified) {
     return { status: 401, data: { error: 'Tanda tangan HMAC webhook tidak valid' } };
   }
@@ -694,6 +745,7 @@ export async function handleIncomingMerchantWebhook(
     signatureVerified: true,
     rawPayload: parsed,
     isSimulation: false,
+    verifiedBranchId: branchSecret ? scopedBranchId : undefined,
   });
 }
 
@@ -768,7 +820,7 @@ export async function handleMerchantIntegrationRequest(
     const schemaReady = (intRes.error as any)?.code !== '42P01';
     const byPlatform = new Map<string, any>((intRes.data || []).map((row: any) => [row.platform, row]));
 
-    const integrations: MerchantIntegrationSummary[] = PLATFORMS.map((platform) => {
+    let integrations: MerchantIntegrationSummary[] = PLATFORMS.map((platform) => {
       const base = defaultIntegrationSummary(platform);
       const row = byPlatform.get(platform);
       if (!row) return base;
@@ -792,7 +844,29 @@ export async function handleMerchantIntegrationRequest(
       };
     });
 
-    const cleanOrigin = String(publicOrigin || 'https://pos.ggsupply.id').replace(/\/+$/, '');
+    const branchSecrets = await readBranchSecrets(admin, branchId);
+    integrations = integrations.map((item) => {
+      const stored = branchSecrets.get(item.platform);
+      const env = getPlatformEnvStatus(item.platform);
+      const ws = stored?.webhookSecret || '';
+      const source: 'BRANCH' | 'ENV' | 'NONE' = ws ? 'BRANCH' : env.webhookSecret ? 'ENV' : 'NONE';
+      const oauth = Boolean(item.clientId && stored?.clientSecret) || env.oauthReady;
+      const connectionStatus = item.isEnabled && item.connectionStatus !== 'ERROR'
+        ? (source !== 'NONE' && oauth ? 'CONNECTED' : 'SANDBOX_READY')
+        : item.connectionStatus;
+      return {
+        ...item,
+        connectionStatus,
+        webhookSecretConfigured: source !== 'NONE',
+        webhookSecretSource: source,
+        webhookSecretHint: secretHint(ws),
+        clientSecretConfigured: Boolean(stored?.clientSecret),
+        oauthCredentialsConfigured: oauth,
+      };
+    });
+
+    // Partner wajib HTTPS; di balik Traefik req.protocol terbaca http.
+    const cleanOrigin = String(publicOrigin || 'https://pos.ggsupply.id').replace(/\/+$/, '').replace(/^http:\/\/(?!localhost|127\.0\.0\.1)/, 'https://');
     const webhookUrls: Record<MerchantPlatform, string> = {
       GRABFOOD: `${cleanOrigin}/api/webhooks/merchants/grabfood?branchId=${branchId}`,
       SHOPEEFOOD: `${cleanOrigin}/api/webhooks/merchants/shopeefood?branchId=${branchId}`,
@@ -838,6 +912,91 @@ export async function handleMerchantIntegrationRequest(
   const platform = resolveMerchantPlatform(payload.platform);
   if (!platform) {
     return { status: 400, data: { error: 'Pilih platform yang valid (GRABFOOD, SHOPEEFOOD, atau GOFOOD)' } };
+  }
+
+  if (action === 'GENERATE_WEBHOOK_SECRET' || action === 'SAVE_SECRETS' || action === 'CLEAR_WEBHOOK_SECRET') {
+    const current = (await readBranchSecrets(admin, branchId)).get(platform) || { webhookSecret: '', clientSecret: '' };
+    let webhookSecret = current.webhookSecret;
+    let clientSecret = current.clientSecret;
+    let revealedSecret: string | null = null;
+
+    if (action === 'GENERATE_WEBHOOK_SECRET') {
+      const bytes = new Uint8Array(32);
+      globalThis.crypto.getRandomValues(bytes);
+      webhookSecret = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      revealedSecret = webhookSecret; // ditampilkan SEKALI untuk ditempel ke portal partner
+    } else if (action === 'CLEAR_WEBHOOK_SECRET') {
+      webhookSecret = '';
+    } else {
+      const ws = String(payload.webhookSecret ?? '').trim();
+      const cs = String(payload.clientSecret ?? '').trim();
+      if (!ws && !cs) return { status: 400, data: { error: 'Isi webhook secret atau client secret terlebih dahulu' } };
+      if (ws && (ws.length < 16 || ws.length > 512)) return { status: 400, data: { error: 'Webhook secret harus 16–512 karakter' } };
+      if (cs.length > 512) return { status: 400, data: { error: 'Client secret terlalu panjang' } };
+      if (ws) webhookSecret = ws;
+      if (cs) clientSecret = cs;
+    }
+
+    const { error } = await admin.from('merchant_integration_secrets').upsert(
+      {
+        branch_id: branchId,
+        platform,
+        webhook_secret: webhookSecret || null,
+        client_secret: clientSecret || null,
+        updated_by: actor.userId,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'branch_id,platform' },
+    );
+    if (error) {
+      if ((error as any).code === '42P01') {
+        return { status: 503, data: { error: 'Tabel kredensial belum dibuat. Jalankan migrasi 202612100065_merchant_integration_secrets.sql.' } };
+      }
+      return { status: 500, data: { error: `Gagal menyimpan kredensial ${platform}` } };
+    }
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        webhookSecret: revealedSecret,
+        webhookSecretHint: secretHint(webhookSecret),
+        clientSecretConfigured: Boolean(clientSecret),
+      },
+    };
+  }
+
+  if (action === 'TEST_WEBHOOK') {
+    // Uji ujung-ke-ujung: kirim PING bertanda tangan ke URL publik webhook,
+    // melewati Traefik/HTTPS persis seperti server partner. PING tidak membuat order.
+    const secret = (await readBranchSecrets(admin, branchId)).get(platform)?.webhookSecret
+      || getPlatformEnvStatus(platform).webhookSecret;
+    if (!secret) return { status: 400, data: { error: 'Buat atau isi webhook secret terlebih dahulu' } };
+
+    const origin = String(publicOrigin || 'https://pos.ggsupply.id')
+      .replace(/\/+$/, '')
+      .replace(/^http:\/\/(?!localhost|127\.0\.0\.1)/, 'https://');
+    const url = `${origin}/api/webhooks/merchants/${PLATFORM_SLUG[platform]}?branchId=${branchId}`;
+    const body = JSON.stringify({ event: 'PING', test: true, sentAt: new Date().toISOString() });
+    const signature = await signMerchantWebhookBody(body, secret);
+    const startedAt = Date.now();
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-webhook-signature': `sha256=${signature}` },
+        body,
+        signal: AbortSignal.timeout(8000),
+      });
+      const response = await res.json().catch(() => ({}));
+      return {
+        status: 200,
+        data: { ok: res.ok && (response as any)?.event === 'PONG', httpStatus: res.status, latencyMs: Date.now() - startedAt, url, response },
+      };
+    } catch (error) {
+      return {
+        status: 200,
+        data: { ok: false, httpStatus: 0, latencyMs: Date.now() - startedAt, url, error: error instanceof Error ? error.message : 'Webhook tidak dapat dijangkau' },
+      };
+    }
   }
 
   if (action === 'SAVE_INTEGRATION') {

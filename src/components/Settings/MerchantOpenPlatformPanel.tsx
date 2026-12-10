@@ -10,6 +10,11 @@ import {
   ShieldCheck,
   Sparkles,
   Wand2,
+  KeyRound,
+  Radio,
+  Trash2,
+  CircleCheck,
+  Circle,
 } from 'lucide-react';
 import type { Branch, MenuItem, OnlineMerchantChannel } from '../../types/pos';
 import { ONLINE_MERCHANT_CHANNELS, ONLINE_MERCHANT_META } from '../../utils/merchantChannel';
@@ -19,6 +24,11 @@ import {
   saveBranchMerchantIntegration,
   saveBranchMerchantMenuMapping,
   simulateBranchMerchantOrder,
+  generateMerchantWebhookSecret,
+  saveMerchantSecrets,
+  clearMerchantWebhookSecret,
+  testMerchantWebhook,
+  type MerchantWebhookTestResult,
   type MerchantIntegrationConfigItem,
   type MerchantIntegrationOverview,
 } from '../../services/merchantIntegrationService';
@@ -111,6 +121,9 @@ export const MerchantOpenPlatformPanel: React.FC<MerchantOpenPlatformPanelProps>
   const [loading, setLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const [revealedSecret, setRevealedSecret] = useState<{ platform: OnlineMerchantChannel; value: string } | null>(null);
+  const [secretInputs, setSecretInputs] = useState<{ webhookSecret: string; clientSecret: string }>({ webhookSecret: '', clientSecret: '' });
+  const [testResults, setTestResults] = useState<Partial<Record<OnlineMerchantChannel, MerchantWebhookTestResult>>>({});
   const [skuEdits, setSkuEdits] = useState<Record<string, { sku: string; price: string }>>({});
 
   const loadOverview = useCallback(async () => {
@@ -162,6 +175,71 @@ export const MerchantOpenPlatformPanel: React.FC<MerchantOpenPlatformPanelProps>
       onShowToast('Salin Manual', url);
     }
   };
+
+  const runSecretAction = async (key: string, fn: () => Promise<void>) => {
+    setBusyAction(key);
+    try {
+      await fn();
+      await loadOverview();
+    } catch (error) {
+      onShowToast('Kredensial Gagal Diproses', error instanceof Error ? error.message : 'Coba lagi beberapa saat.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleGenerateSecret = () => runSecretAction('secret-generate', async () => {
+    if (activeConfig.webhookSecretSource === 'BRANCH'
+      && !window.confirm(`Buat secret baru untuk ${activeMeta.shortLabel}? Secret lama langsung tidak berlaku, dan portal partner harus diperbarui.`)) return;
+    const res = await generateMerchantWebhookSecret(currentBranch.id, selectedPlatform);
+    if (res.webhookSecret) setRevealedSecret({ platform: selectedPlatform, value: res.webhookSecret });
+    onShowToast('Secret Dibuat', 'Salin sekarang dan tempel di portal partner. Secret hanya ditampilkan sekali.');
+  });
+
+  const handleSaveSecrets = () => runSecretAction('secret-save', async () => {
+    await saveMerchantSecrets(currentBranch.id, selectedPlatform, {
+      webhookSecret: secretInputs.webhookSecret.trim() || undefined,
+      clientSecret: secretInputs.clientSecret.trim() || undefined,
+    });
+    setSecretInputs({ webhookSecret: '', clientSecret: '' });
+    onShowToast('Kredensial Tersimpan', `Kredensial ${activeMeta.shortLabel} tersimpan aman di server (tidak terbaca dari perangkat).`);
+  });
+
+  const handleClearSecret = () => runSecretAction('secret-clear', async () => {
+    if (!window.confirm(`Hapus webhook secret ${activeMeta.shortLabel} cabang ini? Order dari platform akan ditolak sampai secret diisi lagi.`)) return;
+    await clearMerchantWebhookSecret(currentBranch.id, selectedPlatform);
+    setRevealedSecret(null);
+    onShowToast('Secret Dihapus', `Webhook ${activeMeta.shortLabel} cabang ini kini menolak order.`);
+  });
+
+  const handleTestWebhook = async () => {
+    setBusyAction('webhook-test');
+    try {
+      const res = await testMerchantWebhook(currentBranch.id, selectedPlatform);
+      setTestResults((prev) => ({ ...prev, [selectedPlatform]: res }));
+      onShowToast(
+        res.ok ? 'Webhook Terhubung' : 'Webhook Gagal',
+        res.ok
+          ? `PING bertanda tangan diterima server dalam ${res.latencyMs} ms.`
+          : `HTTP ${res.httpStatus || '-'}: ${res.error || String((res.response as any)?.error || 'tidak ada balasan PONG')}`,
+      );
+    } catch (error) {
+      onShowToast('Tes Webhook Gagal', error instanceof Error ? error.message : 'Server tidak merespons.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const activeTest = testResults[selectedPlatform];
+  const mappedCount = (overview?.mappings || []).filter((m) => m.platform === selectedPlatform && m.isActive).length;
+  const setupSteps: Array<{ label: string; done: boolean }> = [
+    { label: 'Webhook secret dibuat / diisi', done: Boolean(activeConfig.webhookSecretConfigured) },
+    { label: 'URL & secret didaftarkan di portal partner', done: Boolean(activeConfig.lastWebhookAt) },
+    { label: 'Store / Merchant ID diisi', done: Boolean(activeConfig.externalStoreId) },
+    { label: 'Menu dipetakan ke SKU platform', done: mappedCount > 0 },
+    { label: 'Tes webhook berhasil (PING → PONG)', done: Boolean(activeTest?.ok) },
+    { label: 'Integrasi diaktifkan', done: activeConfig.isEnabled },
+  ];
 
   const handleSaveConfig = async () => {
     if (!cloudMode) {
@@ -373,7 +451,7 @@ export const MerchantOpenPlatformPanel: React.FC<MerchantOpenPlatformPanelProps>
                 <Link2 className="h-3.5 w-3.5 text-emerald-700" /> Webhook Callback URL (Daftarkan di Portal {activeMeta.shortLabel})
               </span>
               <span className={`text-[10px] font-bold ${activeConfig.webhookSecretConfigured ? 'text-emerald-700' : 'text-amber-700'}`}>
-                {activeConfig.webhookSecretConfigured ? '✓ Secret Server Aktif' : '• Secret Env Belum Diisi'}
+                {activeConfig.webhookSecretConfigured ? '✓ Secret Aktif' : '• Secret Belum Diisi'}
               </span>
             </div>
             <div className="mt-1.5 flex items-center gap-2">
@@ -389,6 +467,96 @@ export const MerchantOpenPlatformPanel: React.FC<MerchantOpenPlatformPanelProps>
                 {copiedUrl === activeWebhookUrl ? 'Tersalin' : 'Salin'}
               </button>
             </div>
+          </div>
+
+          {/* Checklist setup */}
+          <ol className="grid grid-cols-1 gap-1.5 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-2">
+            {setupSteps.map((step, idx) => (
+              <li key={step.label} className={`flex items-center gap-2 text-[11px] font-bold ${step.done ? 'text-emerald-700' : 'text-slate-500'}`}>
+                {step.done ? <CircleCheck className="h-4 w-4 shrink-0" /> : <Circle className="h-4 w-4 shrink-0" />}
+                <span>{idx + 1}. {step.label}</span>
+              </li>
+            ))}
+          </ol>
+
+          {/* Kredensial & uji webhook */}
+          <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-slate-500">
+                <KeyRound className="h-3.5 w-3.5 text-emerald-700" /> Kredensial Webhook {activeMeta.shortLabel}
+              </span>
+              <span className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
+                activeConfig.webhookSecretSource === 'BRANCH' ? 'bg-emerald-100 text-emerald-800'
+                  : activeConfig.webhookSecretSource === 'ENV' ? 'bg-sky-100 text-sky-800' : 'bg-amber-100 text-amber-800'}`}>
+                {activeConfig.webhookSecretSource === 'BRANCH' ? `Secret cabang ${activeConfig.webhookSecretHint || ''}`
+                  : activeConfig.webhookSecretSource === 'ENV' ? 'Secret dari env server' : 'Secret belum ada — order ditolak'}
+              </span>
+            </div>
+
+            {revealedSecret?.platform === selectedPlatform && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5">
+                <p className="text-[10px] font-black uppercase text-amber-800">Salin sekarang — hanya ditampilkan sekali</p>
+                <div className="mt-1 flex items-center gap-2">
+                  <code className="flex-1 break-all rounded-md bg-white px-2 py-1 font-mono text-[11px] font-bold text-slate-900">{revealedSecret.value}</code>
+                  <button type="button" onClick={() => void handleCopyWebhook(revealedSecret.value)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800 cursor-pointer">
+                    {copiedUrl === revealedSecret.value ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedUrl === revealedSecret.value ? 'Tersalin' : 'Salin'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-slate-700">Webhook Secret dari portal (jika partner yang memberi)</span>
+                <input type="password" autoComplete="off" value={secretInputs.webhookSecret}
+                  onChange={(e) => setSecretInputs((p) => ({ ...p, webhookSecret: e.target.value }))}
+                  placeholder={activeConfig.webhookSecretHint ? `Tersimpan ${activeConfig.webhookSecretHint} — isi untuk mengganti` : 'Min. 16 karakter'}
+                  className="ui-input w-full text-xs font-bold" />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-slate-700">Client / Partner Secret</span>
+                <input type="password" autoComplete="off" value={secretInputs.clientSecret}
+                  onChange={(e) => setSecretInputs((p) => ({ ...p, clientSecret: e.target.value }))}
+                  placeholder={activeConfig.clientSecretConfigured ? 'Tersimpan — isi untuk mengganti' : 'Dari akun developer partner'}
+                  className="ui-input w-full text-xs font-bold" />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => void handleGenerateSecret()} disabled={busyAction !== null}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer">
+                <Sparkles className="h-3.5 w-3.5" /> {busyAction === 'secret-generate' ? 'Membuat…' : 'Buat Secret Otomatis'}
+              </button>
+              <button type="button" onClick={() => void handleSaveSecrets()}
+                disabled={busyAction !== null || (!secretInputs.webhookSecret.trim() && !secretInputs.clientSecret.trim())}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer">
+                <Save className="h-3.5 w-3.5" /> {busyAction === 'secret-save' ? 'Menyimpan…' : 'Simpan Kredensial'}
+              </button>
+              <button type="button" onClick={() => void handleTestWebhook()} disabled={busyAction !== null || !activeConfig.webhookSecretConfigured}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-50 cursor-pointer">
+                <Radio className="h-3.5 w-3.5" /> {busyAction === 'webhook-test' ? 'Menguji…' : 'Tes Koneksi Webhook'}
+              </button>
+              {activeConfig.webhookSecretSource === 'BRANCH' && (
+                <button type="button" onClick={() => void handleClearSecret()} disabled={busyAction !== null}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-[11px] font-bold text-red-700 hover:bg-red-50 disabled:opacity-50 cursor-pointer">
+                  <Trash2 className="h-3.5 w-3.5" /> Hapus Secret
+                </button>
+              )}
+            </div>
+
+            {activeTest && (
+              <p className={`text-[11px] font-bold ${activeTest.ok ? 'text-emerald-700' : 'text-red-700'}`}>
+                {activeTest.ok
+                  ? `✓ Terhubung: HTTPS → server POS menjawab PONG (${activeTest.latencyMs} ms).`
+                  : `✕ Gagal (HTTP ${activeTest.httpStatus || '-'}): ${activeTest.error || String((activeTest.response as any)?.error || 'tidak ada PONG')}`}
+              </p>
+            )}
+            <p className="text-[10px] font-semibold leading-relaxed text-slate-500">
+              Secret disimpan per cabang di server dan tidak pernah dikirim balik ke perangkat. Server partner harus menandatangani body dengan HMAC-SHA256 secret ini
+              (header <code>X-Webhook-Signature: sha256=&lt;hex&gt;</code>, atau header bawaan platform).
+            </p>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
