@@ -522,7 +522,9 @@ export class BluetoothPrinterService {
     text += justify('PENGELUARAN', `-${money(shift.totalExpense)}`);
     text += justify('EXPECTED CASH', money(report.expectedCash));
     text += justify('ACTUAL CASH', money(report.actualCash));
-    text += justify('SELISIH', money(report.varianceAmount));
+    const variance = Number(report.varianceAmount || 0);
+    text += justify(variance < 0 ? 'SELISIH (KURANG)' : variance > 0 ? 'SELISIH (LEBIH)' : 'SELISIH', `${variance < 0 ? '-' : variance > 0 ? '+' : ''}${money(Math.abs(variance))}`);
+    if (report.expectedCash < 0) text += justify('CATATAN', 'PENGELUARAN > KAS');
     if (report.voidCount > 0) {
       text += separator;
       text += justify('ORDER VOID', `${report.voidCount}x`);

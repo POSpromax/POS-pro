@@ -19,6 +19,7 @@ import {
   FileText
 } from 'lucide-react';
 import { Shift, ExpenseIncomeRecord, Order, UserAccount } from '../../types/pos';
+import { getShiftIssues, type ShiftIssue } from '../../utils/shiftIssues';
 import {
   formatPaymentMethodLabel,
   isCashOrder,
@@ -41,6 +42,24 @@ interface ShiftMonitorViewProps {
   onRefreshShift?: () => Promise<void>;
   onShowToast?: (title: string, message: string) => void;
 }
+
+const ShiftIssueNotice: React.FC<{ issues: ShiftIssue[]; compact?: boolean }> = ({ issues, compact }) => {
+  if (issues.length === 0) return null;
+  const danger = issues.some((i) => i.level === 'danger');
+  return (
+    <div role="alert" className={`rounded-xl border ${compact ? 'mx-3.5 mb-3 px-3 py-2' : 'mb-4 px-4 py-3'}`}
+      style={{
+        borderColor: danger ? 'rgba(220,38,38,.35)' : 'rgba(217,119,6,.35)',
+        background: danger ? 'rgba(254,226,226,.7)' : 'rgba(254,243,199,.7)',
+        color: danger ? '#991b1b' : '#92400e',
+      }}>
+      <p className={`${compact ? 'text-[10px]' : 'text-[12px]'} font-extrabold uppercase tracking-wide`}>⚠ Shift bermasalah</p>
+      <ul className={`${compact ? 'text-[11px]' : 'text-[12px]'} mt-0.5 font-semibold space-y-0.5`}>
+        {issues.map((i) => <li key={i.message}>• {i.message}</li>)}
+      </ul>
+    </div>
+  );
+};
 
 export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
   currentShift,
@@ -272,6 +291,7 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
 
   return (
     <div className="ui-surface flex-1 p-4 md:p-6 overflow-y-auto font-sans select-none text-[var(--text-primary)] min-h-0">
+      <ShiftIssueNotice issues={getShiftIssues(currentShift)} />
       {/* Top Bar matching Reference Image */}
       <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
         <div className="flex items-center gap-3">
@@ -1150,6 +1170,7 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
                       </div>
 
                       {/* Expanded detail */}
+                      <ShiftIssueNotice compact issues={getShiftIssues(shf)} />
                       {isExpanded && (
                         <div className="border-t px-4 pb-4 pt-3 space-y-3"
                           style={{ borderColor: 'var(--primary-border)' }}

@@ -14,7 +14,7 @@ test('server menghitung sendiri kas yang diharapkan saat penutupan', () => {
   const src = server();
   assert.match(src, /const metrics = await aggregateShiftMetrics\(target\.data\.id, branchId, admin\)/,
     'CLOSE harus memanggil aggregateShiftMetrics, bukan memercayai klien');
-  assert.match(src, /const expectedCash = openingCash \+ metrics\.cashSales \+ metrics\.totalIncome - metrics\.totalExpense/,
+  assert.match(src, /expectedCash = openingCash \+ metrics\.cashSales \+ metrics\.totalIncome - metrics\.totalExpense/,
     'rumus kas diharapkan harus diturunkan dari data server');
 });
 

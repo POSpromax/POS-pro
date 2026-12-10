@@ -45,6 +45,41 @@ const getAudioContext = (): AudioContext | null => {
   return sharedAudioCtx;
 };
 
+// Rantai keluaran bersama: penguat + kompresor/limiter. Suara notifikasi jadi
+// jauh lebih nyaring di speaker tablet tanpa pecah (clipping), karena puncaknya
+// ditahan kompresor. Semua preset melewati rantai ini.
+let masterOutput: AudioNode | null = null;
+let masterCtx: AudioContext | null = null;
+const getOutput = (ctx: AudioContext): AudioNode => {
+  if (masterOutput && masterCtx === ctx) return masterOutput;
+  const boost = ctx.createGain();
+  boost.gain.value = 2.6;
+  const limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.value = -8;
+  limiter.knee.value = 0;
+  limiter.ratio.value = 20;
+  limiter.attack.value = 0.002;
+  limiter.release.value = 0.12;
+  boost.connect(limiter);
+  limiter.connect(ctx.destination);
+  masterOutput = boost;
+  masterCtx = ctx;
+  return boost;
+};
+
+/**
+ * Tablet kasir yang lama diam sering men-suspend AudioContext; dulu bunyi
+ * langsung dilewati sehingga pesanan masuk tanpa suara. Sekarang dicoba
+ * resume dulu (sudah pernah ada sentuhan), lalu baru dimainkan.
+ */
+const withRunningContext = (play: (ctx: AudioContext) => void) => {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (ctx.state === 'running') { play(ctx); return; }
+  if (!hasUserGesture()) return;
+  ctx.resume().then(() => { if (ctx.state === 'running') play(ctx); }).catch(() => {});
+};
+
 // Global click / keydown / touchstart listener to unlock Web Audio API seamlessly on first user interaction
 if (typeof window !== 'undefined') {
   const unlockAudio = () => {
@@ -71,8 +106,7 @@ if (typeof window !== 'undefined') {
  */
 export const playNewOrderSound = (preset = 'Kitchen Order') => {
   try {
-    const ctx = getAudioContext();
-    if (!ctx || ctx.state === 'suspended') return;
+    withRunningContext((ctx) => {
 
     const normalized = String(preset || '').trim().toLocaleLowerCase('id-ID');
     const isSiren = normalized.includes('alarm') || normalized.includes('siren');
@@ -139,9 +173,10 @@ export const playNewOrderSound = (preset = 'Kitchen Order') => {
       gain.gain.exponentialRampToValueAtTime(0.001, startAt + note.duration);
 
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(getOutput(ctx));
       osc.start(startAt);
       osc.stop(startAt + note.duration + 0.02);
+    });
     });
   } catch {
     // Browser autoplay / unavailable audio should never break POS workflow.
@@ -153,8 +188,7 @@ export const playNewOrderSound = (preset = 'Kitchen Order') => {
  */
 export const playWarningAlarmSound = () => {
   try {
-    const ctx = getAudioContext();
-    if (!ctx || ctx.state === 'suspended') return;
+    withRunningContext((ctx) => {
 
     const notes = [
       { freq: 880, time: 0, duration: 0.12 },     // A5
@@ -173,10 +207,11 @@ export const playWarningAlarmSound = () => {
       gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + note.time + note.duration);
 
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(getOutput(ctx));
 
       osc.start(ctx.currentTime + note.time);
       osc.stop(ctx.currentTime + note.time + note.duration);
+    });
     });
   } catch (err) {
     // Suppress console warning for autoplay restriction
@@ -188,8 +223,7 @@ export const playWarningAlarmSound = () => {
  */
 export const playSelfOrderAlertSound = (preset = 'Customer Order') => {
   try {
-    const ctx = getAudioContext();
-    if (!ctx || ctx.state === 'suspended') return;
+    withRunningContext((ctx) => {
 
     const warningOnly = preset.toLocaleLowerCase('id-ID').includes('warning');
     const bursts = warningOnly ? [
@@ -206,6 +240,8 @@ export const playSelfOrderAlertSound = (preset = 'Customer Order') => {
       { freq: 1000, time: 1.26, duration: 0.14 },
       { freq: 1600, time: 1.42, duration: 0.35 },
     ];
+    // Ulang pola sekali lagi: satu kali bunyi mudah tertelan ramainya resto.
+    if (!warningOnly) bursts.push(...bursts.map((n) => ({ ...n, time: n.time + 2.0 })));
 
     bursts.forEach((note) => {
       const osc = ctx.createOscillator();
@@ -219,10 +255,11 @@ export const playSelfOrderAlertSound = (preset = 'Customer Order') => {
       gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + note.time + note.duration);
 
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(getOutput(ctx));
 
       osc.start(ctx.currentTime + note.time);
       osc.stop(ctx.currentTime + note.time + note.duration);
+    });
     });
   } catch (err) {
     // Suppress console warning for autoplay restriction

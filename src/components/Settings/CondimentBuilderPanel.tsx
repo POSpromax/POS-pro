@@ -325,6 +325,14 @@ export const CondimentBuilderPanel: React.FC<Props> = ({ condimentGroups, menuIt
   const current = selectedId ? drafts[selectedId] || orderedGroups.find((group) => group.id === selectedId) : undefined;
   const currentScopeMode: ScopeMode = current ? (scopeModes[current.id] || getScopeMode(current)) : 'CATEGORY';
   const currentIssues = current ? groupIssues(current) : { errors: [], warnings: [], ready: false };
+  // Draft topping yang belum disimpan jangan hilang diam-diam saat tab
+  // di-refresh/ditutup: browser menampilkan konfirmasi "tinggalkan halaman?".
+  useEffect(() => {
+    if (dirtyIds.length === 0) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirtyIds.length]);
   const dirtySet = new Set(dirtyIds);
   const isCurrentDirty = Boolean(current && dirtySet.has(current.id));
   const isCurrentSaving = Boolean(current && savingIds.includes(current.id));

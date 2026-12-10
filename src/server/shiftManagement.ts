@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { SHIFT_SYSTEM_NOTE_MARKER } from '../utils/shiftIssues';
 import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor } from './requestAuthorization';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -464,9 +465,25 @@ export async function handleShiftRequest(
       // aggregateShiftMetrics sudah menghitung semua masukan rumus ini dari
       // payments / expense_income_records / orders, dan sudah dipakai saat
       // membaca riwayat shift. Penutupan shift hanya belum memanggilnya.
-      const metrics = await aggregateShiftMetrics(target.data.id, branchId, admin);
+      // Shift TIDAK BOLEH menggantung: penutupan tidak pernah diblokir oleh
+      // hitungan. Angka ganjil (negatif, gagal agregasi) tetap disimpan dan
+      // ditandai, lalu muncul sebagai selisih +/- di Z-Report & notice shift.
       const openingCash = Math.floor(Number(target.data.opening_cash || 0));
-      const expectedCash = openingCash + metrics.cashSales + metrics.totalIncome - metrics.totalExpense;
+      const systemNotes: string[] = [];
+      let expectedCash: number;
+      try {
+        const metrics = await aggregateShiftMetrics(target.data.id, branchId, admin);
+        expectedCash = openingCash + metrics.cashSales + metrics.totalIncome - metrics.totalExpense;
+      } catch (metricsError) {
+        console.error('Shift close: agregasi gagal, memakai hitungan kasir:', metricsError);
+        const clientExpected = Number(payload.expectedCash);
+        expectedCash = Number.isFinite(clientExpected) ? Math.floor(clientExpected) : openingCash;
+        systemNotes.push(`${SHIFT_SYSTEM_NOTE_MARKER} Hitung server gagal; kas diharapkan memakai angka kasir.`);
+      }
+      const clientExpected = Number(payload.expectedCash);
+      if (Number.isFinite(clientExpected) && Math.abs(Math.floor(clientExpected) - expectedCash) >= 1000) {
+        systemNotes.push(`${SHIFT_SYSTEM_NOTE_MARKER} Hitungan kasir Rp ${Math.floor(clientExpected).toLocaleString('id-ID')} berbeda dari server Rp ${expectedCash.toLocaleString('id-ID')}.`);
+      }
       updateData.expected_cash = expectedCash;
 
       // actualCash tetap SAH datang dari klien: itu uang fisik yang dihitung
@@ -480,14 +497,35 @@ export async function handleShiftRequest(
         updateData.variance_amount = actualCash - expectedCash;
       }
 
-      const { data: closed, error: updateError } = await admin
+      if (systemNotes.length) {
+        updateData.variance_reason = [updateData.variance_reason, ...systemNotes].filter(Boolean).join(' ').slice(0, 1000);
+      }
+      const runClose = (data: Record<string, unknown>) => admin
         .from('cashier_shifts')
-        .update(updateData)
+        .update(data)
         .eq('id', target.data.id)
         .eq('branch_id', branchId)
         .in('status', ACTIVE_STATUSES)
         .select('id,closed_at')
         .maybeSingle();
+
+      let { data: closed, error: updateError } = await runClose(updateData);
+      if (updateError && String(updateError.code) === '23514') {
+        // Batasan CHECK lama (mis. expected_cash >= 0 sebelum migrasi 063):
+        // tetap tutup shift, simpan angka di catatan agar tidak hilang.
+        console.error('Shift close: CHECK gagal, menutup dengan mode darurat:', updateError);
+        const fallback: Record<string, unknown> = {
+          status: 'CLOSED',
+          closed_at: closedAt,
+          closed_by: actor.userId,
+          actual_cash: updateData.actual_cash ?? null,
+          variance_reason: [
+            updateData.variance_reason,
+            `${SHIFT_SYSTEM_NOTE_MARKER} Ditutup darurat: kas diharapkan Rp ${expectedCash.toLocaleString('id-ID')}, selisih Rp ${Number(updateData.variance_amount ?? 0).toLocaleString('id-ID')}.`,
+          ].filter(Boolean).join(' ').slice(0, 1000),
+        };
+        ({ data: closed, error: updateError } = await runClose(fallback));
+      }
 
       if (updateError) throw updateError;
       if (!closed) return fail(409, 'Status shift telah berubah di perangkat lain. Silakan sinkronkan ulang.');
