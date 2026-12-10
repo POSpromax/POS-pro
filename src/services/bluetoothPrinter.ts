@@ -546,8 +546,8 @@ export class BluetoothPrinterService {
     const encoder = new TextEncoder();
     const lineWidth = config.paperSize === '80mm' ? 48 : 32;
     const separator = '-'.repeat(lineWidth) + '\n';
-    const wrap = (value: string, prefix = '') => {
-      const width = Math.max(8, lineWidth - prefix.length);
+    const wrap = (value: string, prefix = '', totalWidth = lineWidth) => {
+      const width = Math.max(8, totalWidth - prefix.length);
       const words = value.trim().split(/\s+/);
       const lines: string[] = [];
       let current = '';
@@ -577,10 +577,30 @@ export class BluetoothPrinterService {
         : (order.type === 'DINE_IN' ? `MEJA ${order.tableNumber || '-'}` : 'TAKE AWAY'),
       dateTime,
     ].join('   ');
-    let text = '\x1B\x40\x1B\x61\x00';
-    text += wrap(orderContext);
-    text += wrap(`${order.source === 'SELF_ORDER' ? 'SELF ORDER' : kitchenMerchant ? ONLINE_MERCHANT_META[kitchenMerchant].fullLabel.toUpperCase() : 'POS KASIR'} · ${order.customerName || 'Guest'}`);
-    text += separator;
+    void orderContext;
+    // ESC/POS: tebal, inverse (putih di atas hitam), dan ukuran ganda.
+    const BOLD_ON = '\x1B\x45\x01';
+    const BOLD_OFF = '\x1B\x45\x00';
+    const INV_ON = '\x1D\x42\x01';
+    const INV_OFF = '\x1D\x42\x00';
+    const SIZE_2X = '\x1D\x21\x11';
+    const SIZE_TALL = '\x1D\x21\x01';
+    const SIZE_NORMAL = '\x1D\x21\x00';
+    const halfWidth = Math.floor(lineWidth / 2);
+    const heavySeparator = '='.repeat(lineWidth) + '\n';
+    const destination = kitchenMerchant
+      ? `${ONLINE_MERCHANT_META[kitchenMerchant].shortLabel.toUpperCase()}${order.merchantOrderCode ? ` #${order.merchantOrderCode}` : ''}`
+      : (order.type === 'DINE_IN' ? `MEJA ${order.tableNumber || '-'}` : 'TAKE AWAY');
+    const sourceLabel = order.source === 'SELF_ORDER' ? 'SELF ORDER' : kitchenMerchant ? 'ONLINE' : 'KASIR';
+
+    let text = '\x1B\x40\x1B\x61\x01';
+    // Tujuan (MEJA / platform) paling besar: yang pertama dicari koki.
+    text += SIZE_2X + BOLD_ON + wrap(destination, '', halfWidth) + BOLD_OFF + SIZE_NORMAL;
+    text += INV_ON + BOLD_ON + ` ${sourceLabel} ` + BOLD_OFF + INV_OFF + '\n';
+    text += '\x1B\x61\x00';
+    text += wrap(`${orderLabel}  ${dateTime}`);
+    if (order.customerName) text += wrap(`Pelanggan: ${order.customerName}`);
+    text += heavySeparator;
 
     // Urutkan item mengikuti kategori seperti tampilan Kitchen Monitor
     // (BAKSO → MIE AYAM → MAKANAN → TAMBAHAN → KRIUK → BUNDLING → MINUMAN;
@@ -603,7 +623,7 @@ export class BluetoothPrinterService {
     const itemsForTicket = pendingItems.length > 0 ? pendingItems : order.items;
     const isAddonTicket = pendingItems.length > 0 && pendingItems.length < order.items.length;
     if (isAddonTicket) {
-      text += '\x1D\x21\x01' + wrap('*** TAMBAHAN PESANAN ***') + '\x1D\x21\x00';
+      text += '\x1B\x61\x01' + INV_ON + SIZE_TALL + BOLD_ON + ' *** TAMBAHAN PESANAN *** \n' + BOLD_OFF + SIZE_NORMAL + INV_OFF + '\x1B\x61\x00';
       text += separator;
     }
     const sortedItems = itemsForTicket
@@ -616,24 +636,52 @@ export class BluetoothPrinterService {
       .sort((a, b) => (categoryRank(a.category) - categoryRank(b.category)) || (a.menuRank - b.menuRank) || (a.index - b.index))
       .map((entry) => entry.item);
 
+    // Gabungkan item dengan menu sama: qty total tampil besar, lalu setiap
+    // varian isian/topping/catatan yang BERBEDA dipisah dengan pembeda [A], [B], …
+    // supaya koki tidak salah racik dan catatan tidak tenggelam.
+    const condimentText = (item: typeof sortedItems[number]) => (item.selectedCondiments || [])
+      .map((group) => `${group.groupName.toUpperCase()}: ${condimentGroups.length ? summarizeCondimentOptions(group, condimentGroups) : group.options.join(', ')}`);
+    type Variant = { qty: number; condiments: string[]; notes: string };
+    const groups: Array<{ name: string; qty: number; variants: Variant[] }> = [];
+    const groupIndex = new Map<string, number>();
     sortedItems.forEach((item) => {
-      text += '\x1D\x21\x10';
-      text += wrap(`${item.quantity}x ${item.menuName}`);
-      text += '\x1D\x21\x00';
-      item.selectedCondiments?.forEach((group) => {
-        const summary = condimentGroups.length
-          ? summarizeCondimentOptions(group, condimentGroups)
-          : group.options.join(', ');
-        text += wrap(`${group.groupName.toUpperCase()}: ${summary}`, '    ');
-      });
-      if (item.notes) text += wrap(item.notes, '    ! ');
-      // Sedikit renggang antar item agar tidak terlalu rapat.
-      text += '\n';
+      const key = item.menuId || item.menuName;
+      let gi = groupIndex.get(key);
+      if (gi === undefined) {
+        gi = groups.push({ name: item.menuName, qty: 0, variants: [] }) - 1;
+        groupIndex.set(key, gi);
+      }
+      const group = groups[gi];
+      const condiments = condimentText(item);
+      const notes = String(item.notes || '').trim();
+      const sig = `${condiments.join('|')}#${notes}`;
+      const existing = group.variants.find((v) => `${v.condiments.join('|')}#${v.notes}` === sig);
+      if (existing) existing.qty += item.quantity; else group.variants.push({ qty: item.quantity, condiments, notes });
+      group.qty += item.quantity;
     });
 
+    let totalQty = 0;
+    groups.forEach((group, gIdx) => {
+      totalQty += group.qty;
+      if (gIdx > 0) text += separator;
+      // Qty + nama: tinggi ganda & tebal, lebar normal agar nama panjang tidak terpotong.
+      text += SIZE_TALL + BOLD_ON + wrap(`${group.qty}x ${group.name.toUpperCase()}`) + BOLD_OFF + SIZE_NORMAL;
+      const multi = group.variants.length > 1;
+      group.variants.forEach((variant, vIdx) => {
+        const indent = multi ? '      ' : '    ';
+        if (multi) text += BOLD_ON + wrap(`[${String.fromCharCode(65 + (vIdx % 26))}] ${variant.qty}x`, '  ') + BOLD_OFF;
+        variant.condiments.forEach((line) => { text += wrap(line, indent); });
+        if (variant.notes) {
+          // Catatan disorot inverse supaya tidak terlewat dan jelas saat audit.
+          text += INV_ON + BOLD_ON + wrap(` CATATAN: ${variant.notes} `, indent) + BOLD_OFF + INV_OFF;
+        }
+      });
+    });
+    text += heavySeparator;
+    text += BOLD_ON + wrap(`TOTAL ITEM: ${totalQty}  (${groups.length} menu)`) + BOLD_OFF;
+
     if (order.notes) {
-      text += separator;
-      text += wrap(order.notes, '! ');
+      text += INV_ON + BOLD_ON + wrap(` CATATAN PESANAN: ${order.notes} `) + BOLD_OFF + INV_OFF;
     }
     text += `${separator}\n\n`;
     if (config.paperSize === '80mm') text += '\x1D\x56\x41\x03';

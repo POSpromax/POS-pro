@@ -72,12 +72,96 @@ const getOutput = (ctx: AudioContext): AudioNode => {
  * langsung dilewati sehingga pesanan masuk tanpa suara. Sekarang dicoba
  * resume dulu (sudah pernah ada sentuhan), lalu baru dimainkan.
  */
-const withRunningContext = (play: (ctx: AudioContext) => void) => {
+// Bunyi yang tertahan karena browser belum mengizinkan audio (tablet baru
+// dimuat ulang/deploy dan belum disentuh). Dulu bunyi ini HILANG diam-diam;
+// sekarang disimpan dan diputar begitu layar disentuh pertama kali.
+let pendingSounds: Array<{ at: number; run: () => void }> = [];
+const PENDING_TTL_MS = 10 * 60 * 1000;
+const audioReadyListeners = new Set<(ready: boolean) => void>();
+const emitAudioReady = () => audioReadyListeners.forEach((cb) => cb(isAudioReady()));
+
+export const isAudioReady = (): boolean => Boolean(sharedAudioCtx && sharedAudioCtx.state === 'running');
+export const subscribeAudioReady = (cb: (ready: boolean) => void) => {
+  audioReadyListeners.add(cb);
+  return () => { audioReadyListeners.delete(cb); };
+};
+const flushPendingSounds = () => {
+  const now = Date.now();
+  const due = pendingSounds.filter((p) => now - p.at < PENDING_TTL_MS);
+  pendingSounds = [];
+  due.slice(-3).forEach((p, i) => window.setTimeout(p.run, i * 2500));
+};
+
+const withRunningContext = (play: (ctx: AudioContext) => void, retry?: () => void) => {
   const ctx = getAudioContext();
-  if (!ctx) return;
+  const queue = () => {
+    if (retry) {
+      pendingSounds.push({ at: Date.now(), run: retry });
+      emitAudioReady();
+    }
+  };
+  if (!ctx) { queue(); return; }
   if (ctx.state === 'running') { play(ctx); return; }
-  if (!hasUserGesture()) return;
-  ctx.resume().then(() => { if (ctx.state === 'running') play(ctx); }).catch(() => {});
+  if (!hasUserGesture()) { queue(); return; }
+  ctx.resume().then(() => {
+    if (ctx.state === 'running') play(ctx); else queue();
+    emitAudioReady();
+  }).catch(queue);
+};
+
+/** Dipanggil dari tombol "Aktifkan suara": membuka audio & suara robot sekaligus. */
+export const unlockAudioNow = () => {
+  audioUnlockedByGesture = true;
+  const ctx = getAudioContext();
+  const done = () => { emitAudioReady(); flushPendingSounds(); };
+  if (ctx && ctx.state !== 'running') ctx.resume().then(done).catch(done); else done();
+  try {
+    // Chrome hanya mengizinkan speechSynthesis setelah aktivasi pengguna;
+    // ucapan kosong di dalam gesture "membuka" mesin suara.
+    if ('speechSynthesis' in window) window.speechSynthesis.speak(new SpeechSynthesisUtterance(' '));
+  } catch { /* abaikan */ }
+};
+
+const pickIndonesianVoice = (): SpeechSynthesisVoice | null => {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  return voices.find((v) => v.lang?.toLowerCase() === 'id-id')
+    || voices.find((v) => v.lang?.toLowerCase().startsWith('id'))
+    || null;
+};
+
+/** Suara robot: membacakan teks dalam bahasa Indonesia (mis. "Pesanan masuk, meja lima"). */
+export const speakAnnouncement = (text: string, repeat = 2) => {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text.trim()) return;
+  try {
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    const voice = pickIndonesianVoice();
+    for (let i = 0; i < repeat; i += 1) {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'id-ID';
+      if (voice) u.voice = voice;
+      u.volume = 1;
+      u.rate = 0.92;
+      u.pitch = 1;
+      synth.speak(u);
+    }
+  } catch { /* perangkat tanpa TTS: cukup bunyi */ }
+};
+
+/**
+ * Pengumuman pesanan pelanggan: bunyi alarm nyaring lalu suara robot
+ * menyebut nomor meja / platform. Bila audio belum diizinkan browser,
+ * seluruh pengumuman diantrekan dan diputar saat layar disentuh.
+ */
+export const announceCustomerOrder = (text: string, preset = 'Customer Order', voiceEnabled = true) => {
+  const run = () => {
+    playSelfOrderAlertSound(preset, !voiceEnabled);
+    if (voiceEnabled) window.setTimeout(() => speakAnnouncement(text), 1900);
+  };
+  const ctx = getAudioContext();
+  if (ctx && ctx.state === 'running') { run(); return; }
+  withRunningContext(() => run(), run);
 };
 
 // Global click / keydown / touchstart listener to unlock Web Audio API seamlessly on first user interaction
@@ -85,8 +169,11 @@ if (typeof window !== 'undefined') {
   const unlockAudio = () => {
     audioUnlockedByGesture = true;
     const ctx = getAudioContext();
+    const done = () => { emitAudioReady(); flushPendingSounds(); };
     if (ctx && ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
+      ctx.resume().then(done).catch(() => {});
+    } else {
+      done();
     }
     window.removeEventListener('pointerdown', unlockAudio, true);
     window.removeEventListener('keydown', unlockAudio);
@@ -221,7 +308,7 @@ export const playWarningAlarmSound = () => {
 /**
  * LOUD, attention-grabbing alert sound for incoming Self-Order from customer phone.
  */
-export const playSelfOrderAlertSound = (preset = 'Customer Order') => {
+export const playSelfOrderAlertSound = (preset = 'Customer Order', repeat = true) => {
   try {
     withRunningContext((ctx) => {
 
@@ -241,7 +328,7 @@ export const playSelfOrderAlertSound = (preset = 'Customer Order') => {
       { freq: 1600, time: 1.42, duration: 0.35 },
     ];
     // Ulang pola sekali lagi: satu kali bunyi mudah tertelan ramainya resto.
-    if (!warningOnly) bursts.push(...bursts.map((n) => ({ ...n, time: n.time + 2.0 })));
+    if (!warningOnly && repeat) bursts.push(...bursts.map((n) => ({ ...n, time: n.time + 2.0 })));
 
     bursts.forEach((note) => {
       const osc = ctx.createOscillator();

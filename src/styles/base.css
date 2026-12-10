@@ -449,3 +449,33 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
   .so-step-forward, .so-step-backward, .so-sheet-enter, .so-island-enter,
   .so-success-pop, .so-cart-pop, .so-pulse-ring::after { animation: none !important; }
 }
+
+/* ---------------------------------------------------------------------------
+ * Kitchen Monitor — Mode Nyaman (dilihat berjam-jam)
+ * Latar gelap rendah silau (bukan hitam pekat), teks putih lembut kontras
+ * tinggi, aksen kuning untuk qty, dan skala ±18% agar terbaca dari jarak 1–2 m.
+ * Hanya warna & ukuran: tanpa animasi tambahan, tanpa biaya render.
+ * ------------------------------------------------------------------------- */
+.kds-comfort { background: #0f1115; }
+.kds-comfort > :not(header) { zoom: 1.18; }
+.kds-comfort article {
+  background: #181b21 !important;
+  border-color: #353b47 !important;
+  box-shadow: 0 1px 0 rgb(255 255 255 / 4%) inset !important;
+  color: #e9ecf2;
+}
+.kds-comfort article .bg-white { background: #1f232b !important; }
+.kds-comfort article .text-slate-950,
+.kds-comfort article .text-slate-900,
+.kds-comfort article .text-slate-800 { color: #f2f4f8 !important; }
+.kds-comfort article .text-slate-700,
+.kds-comfort article .text-slate-600,
+.kds-comfort article .text-slate-500 { color: #aab2c0 !important; }
+.kds-comfort article .border-slate-200,
+.kds-comfort article .border-slate-300,
+.kds-comfort article .border-slate-400 { border-color: #353b47 !important; }
+.kds-comfort article .divide-slate-200 > :not([hidden]) ~ :not([hidden]) { border-color: #2a2f39 !important; }
+.kds-comfort article .bg-slate-950 { background: #fbbf24 !important; color: #14161a !important; }
+.kds-comfort article .bg-slate-50,
+.kds-comfort article .bg-slate-100 { background: #232833 !important; }
+.kds-comfort .text-\[var\(--text-secondary\)\] { color: #aab2c0 !important; }

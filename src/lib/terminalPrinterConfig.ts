@@ -9,7 +9,9 @@ const DEFAULT_PRINTER_CONFIG: PrinterConfig = {
   isConnected: false,
   transport: 'AUTO',
   chunkSize: 128,
-  autoPrintKitchenOnNewOrder: false,
+  // Bawaan AKTIF: tiket dapur self-order/ojol tercetak otomatis. Konfigurasi
+  // ini per sesi tab, jadi bawaan OFF membuat auto-cetak mati tiap aplikasi dibuka.
+  autoPrintKitchenOnNewOrder: true,
 };
 
 const normalize = (value: Partial<PrinterConfig>): PrinterConfig => ({
@@ -20,7 +22,7 @@ const normalize = (value: Partial<PrinterConfig>): PrinterConfig => ({
   isConnected: false,
   transport: value.transport || 'AUTO',
   chunkSize: value.chunkSize || 128,
-  autoPrintKitchenOnNewOrder: value.autoPrintKitchenOnNewOrder ?? false,
+  autoPrintKitchenOnNewOrder: value.autoPrintKitchenOnNewOrder ?? true,
 });
 
 /**

@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { createPublicServiceRequest, handleStaffServiceRequests } from './src/server/serviceRequests';
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
@@ -255,6 +256,37 @@ async function startServer() {
       res.status(result.status).json(result.data);
     } catch {
       res.status(503).json({ error: 'Status self-order belum tersedia' });
+    }
+  });
+
+  // Panggil pelayan dari HP pelanggan. Batas per IP mencegah spam massal;
+  // dedupe per meja ada di createPublicServiceRequest.
+  const serviceCallHits = new Map<string, number[]>();
+  app.post('/api/public-service-request', async (req, res) => {
+    try {
+      const ip = req.ip || req.socket.remoteAddress || 'unknown';
+      const now = Date.now();
+      const hits = (serviceCallHits.get(ip) || []).filter((t) => now - t < 60_000);
+      if (hits.length >= 6) return res.status(429).json({ error: 'Terlalu sering memanggil. Tunggu sebentar.' });
+      hits.push(now);
+      serviceCallHits.set(ip, hits);
+      if (serviceCallHits.size > 5000) serviceCallHits.clear();
+      const result = await createPublicServiceRequest(req.body || {}, getSupabaseAdmin());
+      res.status(result.status).json(result.data);
+    } catch {
+      res.status(503).json({ error: 'Layanan panggil pelayan belum tersedia' });
+    }
+  });
+
+  app.all('/api/service-requests', async (req, res) => {
+    try {
+      const authorization = req.header('Authorization') || '';
+      const accessToken = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+      const payload = req.method === 'GET' ? req.query : (req.body || {});
+      const result = await handleStaffServiceRequests(req.method, payload as Record<string, unknown>, accessToken, getSupabaseAdmin());
+      res.status(result.status).json(result.data);
+    } catch {
+      res.status(503).json({ error: 'Layanan panggil pelayan belum tersedia' });
     }
   });
 

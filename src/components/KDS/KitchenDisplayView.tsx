@@ -220,6 +220,16 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
   overdueMinutes = 5,
 }) => {
   const [viewMode, setViewMode] = useState<ViewMode>('ACTIVE');
+  // Mode Nyaman: latar gelap rendah silau + teks lebih besar untuk layar dapur
+  // yang dilihat berjam-jam. Disimpan per perangkat; bawaan AKTIF.
+  const [comfortMode, setComfortMode] = useState<boolean>(() => {
+    try { return window.localStorage.getItem('kds-comfort-mode') !== 'off'; } catch { return true; }
+  });
+  const toggleComfortMode = () => setComfortMode((prev) => {
+    const next = !prev;
+    try { window.localStorage.setItem('kds-comfort-mode', next ? 'on' : 'off'); } catch { /* abaikan */ }
+    return next;
+  });
   const [filterType, setFilterType] = useState<FilterType>('ALL');
   const [soundEnabled, setSoundEnabled] = useState(soundEnabledByDefault);
   const [nowMs, setNowMs] = useState(Date.now());
@@ -546,12 +556,21 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
         >
           <Bell className="h-3.5 w-3.5" />
         </button>
+        <button
+          type="button"
+          onClick={toggleComfortMode}
+          aria-pressed={comfortMode}
+          title="Mode Nyaman: latar gelap & teks besar untuk dilihat lama"
+          className={`flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 text-[10px] font-black ${comfortMode ? 'border-slate-900 bg-slate-900 text-amber-300' : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'}`}
+        >
+          {comfortMode ? '🌙 Nyaman' : '☀ Terang'}
+        </button>
       </div>
     </div>
   );
 
   return (
-    <div className="ui-surface flex-1 overflow-y-auto p-2 font-sans text-[var(--text-primary)] md:p-2.5">
+    <div className={`ui-surface flex-1 overflow-y-auto p-2 font-sans text-[var(--text-primary)] md:p-2.5 ${comfortMode ? 'kds-comfort' : ''}`}>
       {headerHost ? createPortal(headerToolbar, headerHost) : null}
 
       {runningText.trim() && (

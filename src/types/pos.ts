@@ -375,6 +375,8 @@ export interface RestaurantProfile {
   soundWarning?: string;
   soundHighAlarm?: string;
   soundCustomerOrder?: string;
+  /** Suara robot menyebut nomor meja/platform saat pesanan pelanggan masuk (bawaan aktif). */
+  voiceAnnouncementEnabled?: boolean;
   runningText?: string;
 
   // Karyawan & Shift Config

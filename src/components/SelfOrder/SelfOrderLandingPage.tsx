@@ -1,4 +1,5 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
+import { SelfOrderCallWaiter } from './SelfOrderCallWaiter';
 import {
   ArrowLeft,
   ArrowRight,
@@ -1267,6 +1268,9 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         onShowToast={toast}
         visualMode="SELF_ORDER"
       />
+      {selectedTable && (activeStep === 'MENU' || activeStep === 'CART' || activeStep === 'ORDER_SUCCESS') && (
+        <SelfOrderCallWaiter branchId={currentBranch.id} tableNumber={String(selectedTable)} onToast={toast} />
+      )}
     </div>
   );
 };

@@ -14,7 +14,8 @@ import { ThermalReceiptModal } from './components/Printer/ThermalReceiptModal';
 import { CustomerTableManagementModal } from './components/SelfOrder/CustomerTableManagementModal';
 import { QuickTableModal } from './components/Tables/QuickTableModal';
 import { QrLabelPrintModal } from './components/Tables/QrLabelPrintModal';
-import { playNewOrderSound, playSelfOrderAlertSound } from './utils/audioNotification';
+import { playNewOrderSound, playSelfOrderAlertSound, announceCustomerOrder, isAudioReady, subscribeAudioReady, unlockAudioNow } from './utils/audioNotification';
+import { ServiceRequestAlerts } from './components/POS/ServiceRequestAlerts';
 import { BluetoothPrinterService, type ZReportData } from './services/bluetoothPrinter';
 
 import {
@@ -338,6 +339,41 @@ const getDefaultAccessDestination = (rule: AccessControlRule, role?: string): { 
   if (rule.canAccessShift) return { portal: 'KASIR', tab: 'shift' };
   if (rule.canAccessInventory) return { portal: 'KASIR', tab: 'inventory' };
   return { portal: 'KASIR', tab: '' };
+};
+
+/** Teks suara robot: "Pesanan masuk. Meja 5." / "Pesanan GrabFood masuk." */
+const buildCustomerOrderAnnouncement = (orders: Order[]): string => {
+  const parts: string[] = [];
+  const tables = [...new Set(orders
+    .filter((order) => !resolveOrderMerchantChannel(order) && order.tableNumber)
+    .map((order) => String(order.tableNumber)))];
+  if (tables.length) parts.push(`Pesanan masuk. ${tables.map((t) => `Meja ${t}`).join('. ')}.`);
+  const merchants = [...new Set(orders
+    .map((order) => resolveOrderMerchantChannel(order))
+    .filter(Boolean))] as Array<keyof typeof ONLINE_MERCHANT_META>;
+  merchants.forEach((m) => parts.push(`Pesanan ${ONLINE_MERCHANT_META[m].shortLabel} masuk.`));
+  if (!parts.length) parts.push('Pesanan pelanggan masuk.');
+  return parts.join(' ');
+};
+
+/**
+ * Browser memblokir suara sampai layar disentuh. Selama terblokir, tampilkan
+ * tombol mencolok supaya kasir tahu notifikasi pesanan BELUM akan berbunyi.
+ * Pesanan yang masuk selama terblokir diumumkan begitu tombol ditekan.
+ */
+const AudioUnlockPill: React.FC<{ enabled: boolean }> = ({ enabled }) => {
+  const [ready, setReady] = React.useState(isAudioReady());
+  React.useEffect(() => subscribeAudioReady(setReady), []);
+  if (!enabled || ready) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => { unlockAudioNow(); playSelfOrderAlertSound('Customer Order', false); }}
+      className="fixed bottom-24 left-1/2 z-[80] -translate-x-1/2 animate-pulse rounded-full bg-amber-500 px-5 py-3 text-sm font-black text-white shadow-[0_12px_32px_rgba(245,158,11,.45)] ring-4 ring-amber-200"
+    >
+      🔔 Ketuk untuk mengaktifkan suara notifikasi pesanan
+    </button>
+  );
 };
 
 export default function App() {
@@ -1106,7 +1142,7 @@ export default function App() {
 
             if (selfOrders.length > 0) {
               if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') {
-                playSelfOrderAlertSound(profileRef.current.soundCustomerOrder);
+                announceCustomerOrder(buildCustomerOrderAnnouncement(selfOrders), profileRef.current.soundCustomerOrder, profileRef.current.voiceAnnouncementEnabled !== false);
               }
               selfOrders.forEach((order) => {
                 const merchant = resolveOrderMerchantChannel(order);
@@ -1215,7 +1251,7 @@ export default function App() {
           if (!isFirstLoad && changedForNotify.length > 0) {
             const selfOrders = changedForNotify.filter((order) => order.source === 'SELF_ORDER' || order.source === 'MERCHANT_API');
             if (selfOrders.length > 0) {
-              if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') playSelfOrderAlertSound(profileRef.current.soundCustomerOrder);
+              if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') announceCustomerOrder(buildCustomerOrderAnnouncement(selfOrders), profileRef.current.soundCustomerOrder, profileRef.current.voiceAnnouncementEnabled !== false);
               selfOrders.forEach((order) => {
                 const merchant = resolveOrderMerchantChannel(order);
                 showPushToast(
@@ -1269,7 +1305,7 @@ export default function App() {
         if (changedForNotify.length > 0) {
           const selfOrders = changedForNotify.filter((order) => order.source === 'SELF_ORDER' || order.source === 'MERCHANT_API');
           if (selfOrders.length > 0) {
-            if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') playSelfOrderAlertSound(profileRef.current.soundCustomerOrder);
+            if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') announceCustomerOrder(buildCustomerOrderAnnouncement(selfOrders), profileRef.current.soundCustomerOrder, profileRef.current.voiceAnnouncementEnabled !== false);
             selfOrders.forEach((order) => {
               const merchant = resolveOrderMerchantChannel(order);
               showPushToast(
@@ -2788,6 +2824,14 @@ export default function App() {
   return (
     <div className="app-shell flex h-screen w-screen overflow-hidden font-sans antialiased">
       <PWAUpdatePrompt />
+      <AudioUnlockPill enabled={profile.soundNotificationsEnabled !== false} />
+      <ServiceRequestAlerts
+        branchId={currentBranch.id}
+        enabled={isCloudUuid(currentBranch.id) && isCloudUuid(activeUser.id) && activeTab !== 'kds'}
+        soundEnabled={profile.soundNotificationsEnabled !== false}
+        soundPreset={profile.soundCustomerOrder}
+        voiceEnabled={profile.voiceAnnouncementEnabled !== false}
+      />
       {toastNotification && (
         // Ditaruh di tengah bawah: tombol aksi kasir ada di sisi bawah layar,
         // notifikasi di pojok atas terlalu jauh dari pandangan dan terlewat.

@@ -55,7 +55,7 @@ import {
 } from '../../types/pos';
 import { INITIAL_CONDIMENT_GROUPS } from '../../data/initialData';
 import { CustomerTableManagementModal } from '../SelfOrder/CustomerTableManagementModal';
-import { playNewOrderSound, playSelfOrderAlertSound } from '../../utils/audioNotification';
+import { playNewOrderSound, playSelfOrderAlertSound, announceCustomerOrder } from '../../utils/audioNotification';
 import { uploadImage } from '../../services/cloudinaryMedia';
 import { CondimentPreviewPanel } from './CondimentPreviewPanel';
 import { CondimentBuilderPanel } from './CondimentBuilderPanel';
@@ -309,7 +309,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const changedDomains = [
     changedByKeys(['name', 'logoUrl', 'instagram', 'tiktok', 'tagline', 'address', 'phone']) ? 'Profil & Brand' : '',
     changedByKeys(['promoBannerTitle', 'promoBannerDescription', 'wallpaperBackgroundUrl', 'googleReviewUrl', 'googleReviewText', 'allowedSelfOrderTables']) ? 'Self-Order & Meja' : '',
-    changedByKeys(['orderTimeLimitMinutes', 'soundNotificationsEnabled', 'soundOrderBaru', 'soundPesananMasuk', 'soundPembayaranSukses', 'soundCustomerOrder', 'kdsCategoryOrder', 'runningText']) ? 'Dapur & KDS' : '',
+    changedByKeys(['orderTimeLimitMinutes', 'soundNotificationsEnabled', 'soundOrderBaru', 'soundPesananMasuk', 'soundPembayaranSukses', 'soundCustomerOrder', 'voiceAnnouncementEnabled', 'kdsCategoryOrder', 'runningText']) ? 'Dapur & KDS' : '',
     changedByKeys(['isAttendanceEnabled', 'shiftScheduleKitchen', 'shiftScheduleCashier', 'shiftScheduleStaff', 'shiftScheduleAdmin', 'latenessToleranceMinutes', 'gpsLatitude', 'gpsLongitude', 'gpsRadiusMeters', 'maxGpsAccuracyMeters', 'requireSelfiePhoto', 'requireGpsActive', 'weeklyOffDays']) ? 'Karyawan & Shift' : '',
     changedByKeys(['taxRatePercent', 'isTaxEnabled', 'serviceChargePercent', 'isServiceChargeEnabled', 'isManualDiscountEnabled', 'roundingMode', 'isRoundingEnabled', 'confirmBeforeSaveOrder', 'confirmBeforePayment']) ? 'Keuangan & Kasir' : '',
   ].filter(Boolean);
@@ -1377,6 +1377,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <option value="Customer Order">Customer Order Bell (Nyaring)</option>
                           <option value="Warning Beep">Warning Beep</option>
                         </select>
+                      </div>
+
+                      <div className="sm:col-span-2 flex items-center justify-between gap-3 rounded-xl border border-[var(--panel-border)] bg-white px-3 py-2">
+                        <label className="flex items-center gap-2 text-xs font-bold text-[var(--text-primary)] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={formProfile.voiceAnnouncementEnabled !== false}
+                            onChange={(e) => setFormProfile({ ...formProfile, voiceAnnouncementEnabled: e.target.checked })}
+                            className="h-4 w-4 accent-emerald-600"
+                          />
+                          Suara robot sebut nomor meja (“Pesanan masuk. Meja 5.”)
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => announceCustomerOrder('Pesanan masuk. Meja 5.', formProfile.soundCustomerOrder || 'Customer Order', formProfile.voiceAnnouncementEnabled !== false)}
+                          className="text-[11px] text-[var(--primary-hover)] font-bold flex items-center gap-1 hover:underline cursor-pointer"
+                        >
+                          <Play className="w-3 h-3" /> Test
+                        </button>
                       </div>
                     </div>
                   </div>
