@@ -1,4 +1,4 @@
-import type { LandingLink, LandingLinkType, LandingPromo, RestaurantProfile } from '../types/pos';
+import type { LandingLink, LandingLinkType, LandingPromo, MenuItem, RestaurantProfile } from '../types/pos';
 
 export const LANDING_LINK_META: Record<LandingLinkType, { label: string; color: string }> = {
   INSTAGRAM: { label: 'Instagram', color: '#e1306c' },
@@ -79,4 +79,46 @@ export function timeGreeting(date = new Date()): string {
   if (h < 15) return 'Selamat siang';
   if (h < 18) return 'Selamat sore';
   return 'Selamat malam';
+}
+
+export interface LandingCopy {
+  greeting: string;
+  ctaLabel: string;
+  promoTitle: string;
+  featuredTitle: string;
+  reviewTitle: string;
+  reviewNote: string;
+  footerNote: string | null;
+}
+
+/**
+ * Satu sumber teks landing: nilai custom dari Pengaturan, atau bawaan yang sama
+ * seperti sebelumnya. Dipakai halaman pelanggan sekaligus pratinjau di Pengaturan
+ * agar tidak ada dua definisi teks yang bisa berbeda.
+ */
+export function resolveLandingCopy(profile: Partial<RestaurantProfile>, date = new Date()): LandingCopy {
+  const text = (value?: string) => String(value ?? '').trim();
+  return {
+    greeting: text(profile.landingGreeting) || timeGreeting(date),
+    ctaLabel: text(profile.landingCtaLabel) || 'Mulai Pesan',
+    promoTitle: text(profile.landingPromoTitle) || 'Promo & info',
+    featuredTitle: text(profile.landingFeaturedTitle) || 'Menu andalan',
+    reviewTitle: text(profile.landingReviewTitle) || 'Beri ulasan di Google',
+    reviewNote: text(profile.googleReviewText) || 'Bagikan pengalaman makanmu.',
+    footerNote: text(profile.landingFooterNote) || null,
+  };
+}
+
+/**
+ * Menu andalan sesuai pilihan Pengaturan (urutan dipertahankan). Bila belum ada
+ * pilihan, kembali ke perilaku lama: menu bergambar pertama yang tersedia.
+ */
+export function resolveFeaturedMenus(menuItems: MenuItem[], ids?: string[], limit = 8): MenuItem[] {
+  const byId = new Map(menuItems.map((item) => [item.id, item]));
+  const picked = (ids || [])
+    .map((id) => byId.get(id))
+    .filter((item): item is MenuItem => Boolean(item) && item!.isAvailable !== false)
+    .slice(0, limit);
+  if (picked.length) return picked;
+  return menuItems.filter((item) => item.isAvailable !== false && Boolean(item.image)).slice(0, limit);
 }

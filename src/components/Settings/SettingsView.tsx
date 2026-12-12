@@ -55,7 +55,7 @@ import {
 } from '../../types/pos';
 import { INITIAL_CONDIMENT_GROUPS } from '../../data/initialData';
 import { CustomerTableManagementModal } from '../SelfOrder/CustomerTableManagementModal';
-import { playNewOrderSound, playSelfOrderAlertSound, announceCustomerOrder } from '../../utils/audioNotification';
+import { playNewOrderSound, playSelfOrderAlertSound, announceCustomerOrder, getNotificationVolumePercent, setNotificationVolume } from '../../utils/audioNotification';
 import { uploadImage } from '../../services/cloudinaryMedia';
 import { LandingCustomizationPanel } from './LandingCustomizationPanel';
 import { CondimentPreviewPanel } from './CondimentPreviewPanel';
@@ -309,8 +309,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const centralBrandDirty = changedByKeys(['name', 'logoUrl', 'instagram', 'tiktok']);
   const changedDomains = [
     changedByKeys(['name', 'logoUrl', 'instagram', 'tiktok', 'tagline', 'address', 'phone']) ? 'Profil & Brand' : '',
-    changedByKeys(['landingTheme', 'landingAccentColor', 'landingHeadline', 'landingSubheadline', 'landingShowFeaturedMenu', 'landingPromos', 'landingLinks', 'promoBannerTitle', 'promoBannerDescription', 'wallpaperBackgroundUrl', 'googleReviewUrl', 'googleReviewText', 'allowedSelfOrderTables']) ? 'Self-Order & Meja' : '',
-    changedByKeys(['orderTimeLimitMinutes', 'soundNotificationsEnabled', 'soundOrderBaru', 'soundPesananMasuk', 'soundPembayaranSukses', 'soundCustomerOrder', 'voiceAnnouncementEnabled', 'kdsCategoryOrder', 'runningText']) ? 'Dapur & KDS' : '',
+    changedByKeys(['landingTheme', 'landingAccentColor', 'landingHeadline', 'landingSubheadline', 'landingShowFeaturedMenu', 'landingFeaturedMenuIds', 'landingGreeting', 'landingCtaLabel', 'landingPromoTitle', 'landingFeaturedTitle', 'landingReviewTitle', 'landingFooterNote', 'landingPromos', 'landingLinks', 'promoBannerTitle', 'promoBannerDescription', 'wallpaperBackgroundUrl', 'googleReviewUrl', 'googleReviewText', 'allowedSelfOrderTables']) ? 'Self-Order & Meja' : '',
+    changedByKeys(['orderTimeLimitMinutes', 'soundNotificationsEnabled', 'soundOrderBaru', 'soundPesananMasuk', 'soundPembayaranSukses', 'soundCustomerOrder', 'soundVolume', 'voiceAnnouncementEnabled', 'kdsCategoryOrder', 'runningText']) ? 'Dapur & KDS' : '',
     changedByKeys(['isAttendanceEnabled', 'shiftScheduleKitchen', 'shiftScheduleCashier', 'shiftScheduleStaff', 'shiftScheduleAdmin', 'latenessToleranceMinutes', 'gpsLatitude', 'gpsLongitude', 'gpsRadiusMeters', 'maxGpsAccuracyMeters', 'requireSelfiePhoto', 'requireGpsActive', 'weeklyOffDays']) ? 'Karyawan & Shift' : '',
     changedByKeys(['taxRatePercent', 'isTaxEnabled', 'serviceChargePercent', 'isServiceChargeEnabled', 'isManualDiscountEnabled', 'roundingMode', 'isRoundingEnabled', 'confirmBeforeSaveOrder', 'confirmBeforePayment']) ? 'Keuangan & Kasir' : '',
   ].filter(Boolean);
@@ -757,9 +757,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleTestSound = (soundName: string) => {
-    if (soundName.toLocaleLowerCase('id-ID').includes('customer')) playSelfOrderAlertSound(soundName);
+    if (soundName.toLocaleLowerCase('id-ID').includes('customer') || soundName.toLocaleLowerCase('id-ID').includes('warning')) playSelfOrderAlertSound(soundName);
     else playNewOrderSound(soundName);
     toast('Test Suara', `Memainkan chime: ${soundName}`);
+  };
+
+  /** Menguji jalur produksi persis: chime self-order + suara robot (bila aktif). */
+  const handleTestSelfOrderAnnouncement = () => {
+    announceCustomerOrder(
+      'Pesanan masuk. Meja 5.',
+      formProfile.soundCustomerOrder || 'Customer Order',
+      formProfile.voiceAnnouncementEnabled !== false,
+    );
+    toast('Test Notifikasi Self-Order', 'Chime + suara robot diputar seperti pesanan pelanggan sungguhan.');
+  };
+
+  const handleVolumeChange = (next: number) => {
+    setFormProfile((current) => ({ ...current, soundVolume: next }));
+    setNotificationVolume(next);
   };
 
   const settingsTabs = [
@@ -1121,7 +1136,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   )}
                 </div>
 
-                <LandingCustomizationPanel value={formProfile} onChange={setFormProfile} branchId={currentBranch.id} onToast={toast} />
+                <LandingCustomizationPanel value={formProfile} onChange={setFormProfile} branchId={currentBranch.id} branchCode={currentBranch.code} menuItems={menuItems} onToast={toast} />
 
                 {/* Banner Promo Utama Card */}
                 <div className="rounded-2xl border border-orange-200 bg-orange-50/60 p-5 text-slate-900 shadow-sm space-y-4">
@@ -1211,11 +1226,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
 
                     <div>
-                      <label className="block text-[13px] font-bold">TEKS AJAKAN</label>
+                      <label className="block text-[13px] font-bold">JUDUL KARTU ULASAN</label>
+                      <input
+                        type="text"
+                        value={formProfile.landingReviewTitle || ''}
+                        onChange={(e) => setFormProfile({ ...formProfile, landingReviewTitle: e.target.value })}
+                        placeholder="Beri ulasan di Google"
+                        className="w-full bg-white border border-[var(--panel-border)] rounded-2xl px-3.5 py-2.5 text-xs font-bold text-[var(--text-primary)] outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[13px] font-bold">KALIMAT PENDUKUNG</label>
                       <input
                         type="text"
                         value={formProfile.googleReviewText || ''}
                         onChange={(e) => setFormProfile({ ...formProfile, googleReviewText: e.target.value })}
+                        placeholder="Bagikan pengalaman makanmu."
                         className="w-full bg-white border border-[var(--panel-border)] rounded-2xl px-3.5 py-2.5 text-xs font-bold text-[var(--text-primary)] outline-none"
                       />
                     </div>
@@ -1297,6 +1324,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                     {/* Sound Dropdowns */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs font-bold text-[var(--text-secondary)]">
+                      <div className="md:col-span-2 rounded-xl border border-[var(--panel-border)] bg-white px-3 py-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] uppercase font-semibold text-[var(--text-tertiary)]">KENYARINGAN NOTIFIKASI</span>
+                          <span className="text-xs font-black text-[var(--text-primary)]">{formProfile.soundVolume ?? getNotificationVolumePercent()}%</span>
+                        </div>
+                        <div className="mt-2 flex items-center gap-3">
+                          <Volume2 className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={formProfile.soundVolume ?? getNotificationVolumePercent()}
+                            onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                            className="h-2 w-full cursor-pointer accent-[var(--primary)]"
+                            aria-label="Kenyaringan notifikasi"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleTestSound(formProfile.soundCustomerOrder || 'Customer Order')}
+                            className="shrink-0 text-[11px] text-[var(--primary-hover)] font-bold flex items-center gap-1 hover:underline cursor-pointer"
+                          >
+                            <Play className="w-3 h-3" /> Test
+                          </button>
+                        </div>
+                        <p className="mt-1 text-[10px] font-semibold leading-relaxed text-[var(--text-tertiary)]">
+                          Berlaku untuk semua chime POS, KDS, dan suara robot. Bawaan 60% — naikkan bila ruangan ramai, turunkan bila terlalu nyaring.
+                        </p>
+                      </div>
                       <div>
                         <div className="flex items-center justify-between mb-1">
                           <span className="text-[11px] uppercase font-semibold text-[var(--text-tertiary)]">ORDER BARU (DAPUR)</span>
@@ -1394,10 +1450,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </label>
                         <button
                           type="button"
-                          onClick={() => announceCustomerOrder('Pesanan masuk. Meja 5.', formProfile.soundCustomerOrder || 'Customer Order', formProfile.voiceAnnouncementEnabled !== false)}
+                          onClick={handleTestSelfOrderAnnouncement}
                           className="text-[11px] text-[var(--primary-hover)] font-bold flex items-center gap-1 hover:underline cursor-pointer"
                         >
-                          <Play className="w-3 h-3" /> Test
+                          <Play className="w-3 h-3" /> Test lengkap
                         </button>
                       </div>
                     </div>

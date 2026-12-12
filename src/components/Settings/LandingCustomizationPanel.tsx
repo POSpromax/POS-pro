@@ -1,13 +1,17 @@
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, ImagePlus, LayoutTemplate, Link2, Plus, Trash2 } from 'lucide-react';
-import type { LandingLink, LandingLinkType, LandingPromo, RestaurantProfile } from '../../types/pos';
+import { ArrowDown, ArrowUp, ExternalLink, ImagePlus, LayoutTemplate, Link2, Plus, Star, Trash2 } from 'lucide-react';
+import type { LandingLink, LandingLinkType, LandingPromo, MenuItem, RestaurantProfile } from '../../types/pos';
 import { LANDING_LINK_META, safeExternalUrl } from '../../utils/landingCustomization';
+import { buildBranchSelfOrderUrl } from '../../utils/selfOrderUrl';
+import { optimizeCloudinaryImage } from '../../utils/imageUrl';
 import { uploadImage } from '../../services/cloudinaryMedia';
 
 interface Props {
   value: RestaurantProfile;
   onChange: (next: RestaurantProfile) => void;
   branchId: string;
+  branchCode?: string;
+  menuItems?: MenuItem[];
   onToast: (title: string, message: string) => void;
 }
 
@@ -17,13 +21,21 @@ const input = 'w-full rounded-xl border border-[var(--panel-border)] bg-white px
 const label = 'mb-1 block text-[11px] font-black uppercase tracking-wide text-[var(--text-secondary)]';
 
 /** Editor tampilan halaman pelanggan: mode, warna, teks hero, promo bergambar, dan tautan brand. */
-export const LandingCustomizationPanel: React.FC<Props> = ({ value, onChange, branchId, onToast }) => {
+export const LandingCustomizationPanel: React.FC<Props> = ({ value, onChange, branchId, branchCode, menuItems = [], onToast }) => {
   const [uploadingId, setUploadingId] = useState<string | null>(null);
   const promos = value.landingPromos || [];
   const links = value.landingLinks || [];
+  const featuredIds = value.landingFeaturedMenuIds || [];
+  const previewableMenus = menuItems.filter((item) => item.isAvailable !== false);
   const set = (patch: Partial<RestaurantProfile>) => onChange({ ...value, ...patch });
   const setPromos = (next: LandingPromo[]) => set({ landingPromos: next });
   const setLinks = (next: LandingLink[]) => set({ landingLinks: next });
+  const toggleFeatured = (id: string) => {
+    const next = featuredIds.includes(id)
+      ? featuredIds.filter((item) => item !== id)
+      : [...featuredIds, id].slice(0, 8);
+    set({ landingFeaturedMenuIds: next });
+  };
   const patchPromo = (id: string, patch: Partial<LandingPromo>) => setPromos(promos.map((p) => (p.id === id ? { ...p, ...patch } : p)));
   const move = <T,>(list: T[], i: number, d: number) => {
     const j = i + d;
@@ -35,9 +47,19 @@ export const LandingCustomizationPanel: React.FC<Props> = ({ value, onChange, br
 
   return (
     <div className="space-y-5 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-card)] p-5">
-      <h3 className="flex items-center gap-1.5 text-xs font-black uppercase text-[var(--text-primary)]">
-        <LayoutTemplate className="h-4 w-4 text-[var(--primary)]" /> Tampilan halaman pelanggan
-      </h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-1.5 text-xs font-black uppercase text-[var(--text-primary)]">
+          <LayoutTemplate className="h-4 w-4 text-[var(--primary)]" /> Tampilan halaman pelanggan
+        </h3>
+        <button
+          type="button"
+          onClick={() => window.open(buildBranchSelfOrderUrl('', branchId, undefined, branchCode), '_blank', 'noopener,noreferrer')}
+          className="ui-button ui-button-secondary py-1.5 text-[11px]"
+          title="Buka halaman pelanggan cabang ini di tab baru"
+        >
+          <ExternalLink className="h-3.5 w-3.5" /> Pratinjau halaman
+        </button>
+      </div>
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div>
@@ -74,11 +96,85 @@ export const LandingCustomizationPanel: React.FC<Props> = ({ value, onChange, br
           <span className={label}>Kalimat sambutan</span>
           <input className={input} maxLength={140} placeholder="Pesan langsung dari meja kamu…" value={value.landingSubheadline || ''} onChange={(e) => set({ landingSubheadline: e.target.value })} />
         </div>
+        <div>
+          <span className={label}>Sapaan kecil di atas judul</span>
+          <input className={input} maxLength={40} placeholder="Kosongkan = otomatis pagi/siang/sore/malam" value={value.landingGreeting || ''} onChange={(e) => set({ landingGreeting: e.target.value })} />
+        </div>
+        <div>
+          <span className={label}>Tulisan tombol utama</span>
+          <input className={input} maxLength={24} placeholder="Mulai Pesan" value={value.landingCtaLabel || ''} onChange={(e) => set({ landingCtaLabel: e.target.value })} />
+        </div>
+        <div>
+          <span className={label}>Judul seksi promo</span>
+          <input className={input} maxLength={30} placeholder="Promo & info" value={value.landingPromoTitle || ''} onChange={(e) => set({ landingPromoTitle: e.target.value })} />
+        </div>
+        <div>
+          <span className={label}>Judul seksi menu andalan</span>
+          <input className={input} maxLength={30} placeholder="Menu andalan" value={value.landingFeaturedTitle || ''} onChange={(e) => set({ landingFeaturedTitle: e.target.value })} />
+        </div>
       </div>
       <label className="flex items-center gap-2 text-xs font-bold text-[var(--text-primary)]">
         <input type="checkbox" checked={value.landingShowFeaturedMenu !== false} onChange={(e) => set({ landingShowFeaturedMenu: e.target.checked })} />
         Tampilkan deretan "Menu andalan" bergambar di halaman depan
       </label>
+
+      {/* Menu andalan: pilih dan urutkan sendiri */}
+      {value.landingShowFeaturedMenu !== false && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className={label}>
+              <Star className="mr-1 inline h-3.5 w-3.5" /> Pilih menu andalan ({featuredIds.length}/8)
+            </span>
+            {featuredIds.length > 0 && (
+              <button type="button" onClick={() => set({ landingFeaturedMenuIds: [] })} className="text-[10px] font-bold text-[var(--text-secondary)] underline">
+                Kembali otomatis
+              </button>
+            )}
+          </div>
+          {previewableMenus.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-[var(--panel-border)] p-3 text-[11px] font-semibold text-[var(--text-secondary)]">Belum ada menu tersedia untuk dipilih.</p>
+          ) : (
+            <div className="grid max-h-64 grid-cols-1 gap-1.5 overflow-y-auto rounded-xl border border-[var(--panel-border)] bg-white p-2 sm:grid-cols-2">
+              {previewableMenus.map((item) => {
+                const index = featuredIds.indexOf(item.id);
+                const active = index >= 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => toggleFeatured(item.id)}
+                    className={`flex min-w-0 items-center gap-2 rounded-lg border px-2 py-1.5 text-left transition ${active ? 'border-[var(--primary)] bg-[var(--primary-soft)]' : 'border-[var(--panel-border)] bg-white hover:bg-slate-50'}`}
+                  >
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md bg-slate-100 text-[10px] font-black text-slate-400">
+                      {item.image ? <img src={optimizeCloudinaryImage(item.image, 96)} alt="" className="h-full w-full object-cover" /> : item.name.slice(0, 2).toUpperCase()}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[11px] font-bold text-[var(--text-primary)]">{item.name}</span>
+                      <span className="block text-[10px] font-semibold text-[var(--text-tertiary)]">Rp {Number(item.price || 0).toLocaleString('id-ID')}</span>
+                    </span>
+                    <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-black ${active ? 'bg-[var(--primary)] text-white' : 'border border-[var(--panel-border)] text-transparent'}`}>
+                      {active ? index + 1 : '0'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <p className="text-[10px] font-semibold text-[var(--text-secondary)]">Urutan klik = urutan tampil. Kosongkan pilihan untuk memakai menu bergambar pertama secara otomatis.</p>
+        </div>
+      )}
+
+      <div>
+        <span className={label}>Catatan kaki di layar identitas pesanan</span>
+        <textarea
+          className={`${input} resize-none`}
+          rows={2}
+          maxLength={180}
+          placeholder="Khusus dine-in. Untuk item yang ingin dibungkus, tulis pada catatan item."
+          value={value.landingFooterNote || ''}
+          onChange={(e) => set({ landingFooterNote: e.target.value })}
+        />
+      </div>
 
       {/* Promo */}
       <div className="space-y-2.5">

@@ -32,7 +32,7 @@ import {
 } from 'lucide-react';
 import {isGroupApplicable} from '../../utils/condimentUtils';
 import {optimizeCloudinaryImage} from '../../utils/imageUrl';
-import {activeLandingPromos, landingLinks, landingThemeVars, LANDING_LINK_META, safeExternalUrl, timeGreeting} from '../../utils/landingCustomization';
+import {activeLandingPromos, landingLinks, landingThemeVars, LANDING_LINK_META, resolveFeaturedMenus, resolveLandingCopy, safeExternalUrl} from '../../utils/landingCustomization';
 import {
   Branch,
   CategoryType,
@@ -399,10 +399,11 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
   const serviceOpen = isShiftActive;
   const landingPromoList = useMemo(() => activeLandingPromos(profile), [profile]);
+  const landingCopy = useMemo(() => resolveLandingCopy(profile), [profile]);
   const brandLinks = useMemo(() => landingLinks(profile), [profile]);
   const featuredMenus = useMemo(
-    () => (profile.landingShowFeaturedMenu === false ? [] : menuItems.filter((item) => item.isAvailable !== false && item.image).slice(0, 8)),
-    [menuItems, profile.landingShowFeaturedMenu],
+    () => (profile.landingShowFeaturedMenu === false ? [] : resolveFeaturedMenus(menuItems, profile.landingFeaturedMenuIds)),
+    [menuItems, profile.landingShowFeaturedMenu, profile.landingFeaturedMenuIds],
   );
   const [prefersDark, setPrefersDark] = useState(() => typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
   useEffect(() => {
@@ -942,7 +943,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                     ? <img src={optimizeCloudinaryImage(profile.logoUrl, 220)} alt={profile.name} decoding="async" className="h-full w-full object-contain p-2" />
                     : <Store className="h-8 w-8 text-[var(--so-brand-weak)]" />}
                 </div>
-                <p className="mt-5 text-[12px] font-extrabold text-[var(--so-brand-weak)] so-reveal-3">{timeGreeting()} 👋</p>
+                <p className="mt-5 text-[12px] font-extrabold text-[var(--so-brand-weak)] so-reveal-3">{landingCopy.greeting} 👋</p>
                 <h1 className="mt-2 text-[32px] font-extrabold leading-[1.02] tracking-[-.04em] so-reveal-3">{profile.landingHeadline || profile.name || 'Selamat datang'}</h1>
                 <p className="mx-auto mt-3 max-w-[320px] text-[13px] font-semibold leading-relaxed text-white/70 so-reveal-4">
                   {profile.landingSubheadline || 'Pesan langsung dari meja kamu. Cepat, praktis, langsung masuk ke kasir & dapur.'}
@@ -954,7 +955,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
               <button type="button" onClick={handleStartOrder} disabled={!serviceOpen} className="so-primary-cta group so-reveal-3">
                 <span className="text-left">
                   <span className="block text-[11px] font-extrabold text-white/72">{availableTables.length ? `${availableTables.length} meja siap` : 'Menu tersedia'}</span>
-                  <span className="mt-1 block text-[22px] font-extrabold leading-none text-white">Mulai Pesan</span>
+                  <span className="mt-1 block text-[22px] font-extrabold leading-none text-white">{landingCopy.ctaLabel}</span>
                 </span>
                 <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white text-[var(--so-brand)] shadow-sm transition group-active:translate-x-0.5"><ArrowRight className="h-5 w-5" /></span>
               </button>
@@ -1002,7 +1003,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
               {landingPromoList.length > 0 && (
                 <div className="so-reveal-4">
                   <div className="mb-2 flex items-center justify-between px-1">
-                    <p className="flex items-center gap-1.5 text-[12px] font-extrabold text-[var(--so-text-muted)]"><Sparkles className="h-3.5 w-3.5 text-[var(--so-brand)]" /> Promo & info</p>
+                    <p className="flex items-center gap-1.5 text-[12px] font-extrabold text-[var(--so-text-muted)]"><Sparkles className="h-3.5 w-3.5 text-[var(--so-brand)]" /> {landingCopy.promoTitle}</p>
                     {landingPromoList.length > 1 && <p className="text-[12px] font-bold text-[var(--so-text-faint)]">Geser →</p>}
                   </div>
                   <div className="so-snap-row -mx-[18px] flex gap-3 overflow-x-auto px-[18px] pb-1 sm:-mx-5 sm:px-5">
@@ -1032,7 +1033,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
               {featuredMenus.length > 0 && (
                 <div className="so-reveal-5">
-                  <p className="mb-2 flex items-center gap-1.5 px-1 text-[12px] font-extrabold text-[var(--so-text-muted)]"><Star className="h-3.5 w-3.5 text-[var(--so-brand)]" /> Menu andalan</p>
+                  <p className="mb-2 flex items-center gap-1.5 px-1 text-[12px] font-extrabold text-[var(--so-text-muted)]"><Star className="h-3.5 w-3.5 text-[var(--so-brand)]" /> {landingCopy.featuredTitle}</p>
                   <div className="so-snap-row -mx-[18px] flex gap-2.5 overflow-x-auto px-[18px] pb-1 sm:-mx-5 sm:px-5">
                     {featuredMenus.map((item) => (
                       <button key={item.id} type="button" onClick={handleStartOrder} disabled={!serviceOpen}
@@ -1078,7 +1079,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
               {googleReviewUrl && (
                 <a href={googleReviewUrl} target="_blank" rel="noreferrer noopener" className="so-card flex items-center gap-3 p-4">
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-amber-50 text-amber-500"><Star className="h-4 w-4 fill-current" /></span>
-                  <span className="min-w-0 flex-1"><span className="block text-[13px] font-extrabold">Beri ulasan di Google</span><span className="mt-0.5 block text-[12px] font-semibold text-[var(--so-text-muted)]">Bagikan pengalaman makanmu.</span></span>
+                  <span className="min-w-0 flex-1"><span className="block text-[13px] font-extrabold">{landingCopy.reviewTitle}</span><span className="mt-0.5 block text-[12px] font-semibold text-[var(--so-text-muted)]">{landingCopy.reviewNote}</span></span>
                   <ChevronRight className="h-4 w-4 text-[var(--so-text-faint)]" />
                 </a>
               )}
@@ -1127,7 +1128,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
               <button type="button" onClick={handleProceedToMenu} disabled={!canProceedToMenu} className="so-primary-button group disabled:cursor-not-allowed disabled:opacity-45">Mulai pilih menu <ArrowRight className="h-4 w-4 transition group-active:translate-x-0.5" /></button>
             </section>
-            <p className="mt-5 text-center text-[11px] font-semibold leading-relaxed text-[var(--so-text-muted)]">Khusus dine-in. Untuk item yang ingin dibungkus, tulis pada <span className="font-extrabold text-[var(--so-brand)]">catatan item</span>.</p>
+            <p className="mt-5 text-center text-[11px] font-semibold leading-relaxed text-[var(--so-text-muted)]">{landingCopy.footerNote || <>Khusus dine-in. Untuk item yang ingin dibungkus, tulis pada <span className="font-extrabold text-[var(--so-brand)]">catatan item</span>.</>}</p>
           </main>
         )}
 
@@ -1313,7 +1314,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
             <section className="mt-4 grid grid-cols-2 gap-3">
               <button type="button" onClick={handleSaveReceiptPng} className="so-action-card"><Download className="h-5 w-5 text-[var(--so-brand)]" /><span>Simpan Struk PNG</span></button>
               <a href={whatsappOrderUrl || undefined} onClick={(event) => {if (!whatsappOrderUrl) event.preventDefault();}} target="_blank" rel="noreferrer" className={`so-action-card ${whatsappOrderUrl ? '' : 'pointer-events-none opacity-50'}`}><MessageCircle className="h-5 w-5 text-emerald-600" /><span>WhatsApp Kami</span></a>
-              <a href={googleReviewUrl || undefined} onClick={(event) => {if (!googleReviewUrl) event.preventDefault();}} target="_blank" rel="noreferrer" className={`so-action-card ${googleReviewUrl ? '' : 'pointer-events-none opacity-50'}`}><ExternalLink className="h-5 w-5 text-[var(--so-text-soft)]" /><span>Ulas Bakso Ujo di Google</span></a>
+              <a href={googleReviewUrl || undefined} onClick={(event) => {if (!googleReviewUrl) event.preventDefault();}} target="_blank" rel="noreferrer" className={`so-action-card ${googleReviewUrl ? '' : 'pointer-events-none opacity-50'}`}><ExternalLink className="h-5 w-5 text-[var(--so-text-soft)]" /><span>{landingCopy.reviewTitle}</span></a>
               <button type="button" onClick={() => void handleShare()} className="so-action-card"><Share2 className="h-5 w-5 text-[var(--so-text-soft)]" /><span>Bagikan Pesanan</span></button>
             </section>
 

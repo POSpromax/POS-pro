@@ -45,24 +45,64 @@ const getAudioContext = (): AudioContext | null => {
   return sharedAudioCtx;
 };
 
-// Rantai keluaran bersama: penguat + kompresor/limiter. Suara notifikasi jadi
-// jauh lebih nyaring di speaker tablet tanpa pecah (clipping), karena puncaknya
-// ditahan kompresor. Semua preset melewati rantai ini.
+// Rantai keluaran bersama: penguat sesuai setelan volume + limiter. Dulu boost
+// tetap 2.6 membuat chime memekakkan telinga di speaker tablet; sekarang kasir
+// mengatur sendiri (bawaan 60%) dan limiter menjaga puncak tetap tanpa pecah.
 let masterOutput: AudioNode | null = null;
+let masterGain: GainNode | null = null;
 let masterCtx: AudioContext | null = null;
+/** Penguatan puncak pada volume 100%; 1.9 masih di bawah ambang limiter. */
+const MAX_BOOST = 1.9;
+const DEFAULT_VOLUME_PERCENT = 60;
+let notificationVolume = DEFAULT_VOLUME_PERCENT / 100;
+
+/** Batasi persen volume ke 0–100; nilai rusak/kosong kembali ke bawaan 60. */
+export const clampVolumePercent = (value: unknown): number => {
+  if (value === null || value === undefined || value === '') return DEFAULT_VOLUME_PERCENT;
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return DEFAULT_VOLUME_PERCENT;
+  return Math.min(100, Math.max(0, Math.round(numeric)));
+};
+
+/** Nama preset rusak (null/angka) tidak boleh membuat chime hilang diam-diam. */
+export const normalizeSoundPreset = (value: unknown, fallback = 'Customer Order'): string => {
+  const text = typeof value === 'string' ? value.trim() : '';
+  return text || fallback;
+};
+
+export const getNotificationVolumePercent = (): number => Math.round(notificationVolume * 100);
+
+/**
+ * Setel kenyaringan seluruh chime (0–100). Aman dipanggil kapan saja: node
+ * penguat yang sudah ada langsung diikuti tanpa perlu membuat AudioContext baru.
+ */
+export const setNotificationVolume = (percent: unknown): number => {
+  const clamped = clampVolumePercent(percent);
+  notificationVolume = clamped / 100;
+  if (masterGain && masterCtx) {
+    try {
+      masterGain.gain.setTargetAtTime(Math.max(0.0001, notificationVolume * MAX_BOOST), masterCtx.currentTime, 0.02);
+    } catch {
+      masterGain.gain.value = Math.max(0.0001, notificationVolume * MAX_BOOST);
+    }
+  }
+  return clamped;
+};
+
 const getOutput = (ctx: AudioContext): AudioNode => {
   if (masterOutput && masterCtx === ctx) return masterOutput;
   const boost = ctx.createGain();
-  boost.gain.value = 2.6;
+  boost.gain.value = Math.max(0.0001, notificationVolume * MAX_BOOST);
   const limiter = ctx.createDynamicsCompressor();
-  limiter.threshold.value = -8;
-  limiter.knee.value = 0;
-  limiter.ratio.value = 20;
-  limiter.attack.value = 0.002;
-  limiter.release.value = 0.12;
+  limiter.threshold.value = -10;
+  limiter.knee.value = 6;
+  limiter.ratio.value = 12;
+  limiter.attack.value = 0.003;
+  limiter.release.value = 0.15;
   boost.connect(limiter);
   limiter.connect(ctx.destination);
   masterOutput = boost;
+  masterGain = boost;
   masterCtx = ctx;
   return boost;
 };
@@ -141,7 +181,8 @@ export const speakAnnouncement = (text: string, repeat = 2) => {
       const u = new SpeechSynthesisUtterance(text);
       u.lang = 'id-ID';
       if (voice) u.voice = voice;
-      u.volume = 1;
+      // Ikuti setelan volume yang sama supaya robot tidak lebih nyaring dari chime.
+      u.volume = Math.max(0, Math.min(1, notificationVolume));
       u.rate = 0.92;
       u.pitch = 1;
       synth.speak(u);
@@ -155,8 +196,15 @@ export const speakAnnouncement = (text: string, repeat = 2) => {
  * seluruh pengumuman diantrekan dan diputar saat layar disentuh.
  */
 export const announceCustomerOrder = (text: string, preset = 'Customer Order', voiceEnabled = true) => {
+  // Nama preset dari database bisa null/rusak. Tanpa normalisasi ini,
+  // playSelfOrderAlertSound melempar galat dan pesanan masuk tanpa suara sama
+  // sekali — sementara tombol "Test" di Pengaturan tetap berbunyi karena sudah
+  // dinormalisasi lebih dulu.
+  const chimePreset = normalizeSoundPreset(preset, 'Customer Order');
   const run = () => {
-    playSelfOrderAlertSound(preset, !voiceEnabled);
+    // Tanpa suara robot, chime diulang agar tidak tertelan ramainya resto.
+    // Dengan suara robot, chime sekali saja supaya kalimatnya tidak tertimpa.
+    playSelfOrderAlertSound(chimePreset, !voiceEnabled);
     if (voiceEnabled) window.setTimeout(() => speakAnnouncement(text), 1900);
   };
   const ctx = getAudioContext();
@@ -307,12 +355,13 @@ export const playWarningAlarmSound = () => {
 
 /**
  * LOUD, attention-grabbing alert sound for incoming Self-Order from customer phone.
+ * `repeat` default true: satu kali bunyi mudah tertelan ramainya resto.
  */
 export const playSelfOrderAlertSound = (preset = 'Customer Order', repeat = true) => {
   try {
     withRunningContext((ctx) => {
 
-    const warningOnly = preset.toLocaleLowerCase('id-ID').includes('warning');
+    const warningOnly = normalizeSoundPreset(preset, 'Customer Order').toLocaleLowerCase('id-ID').includes('warning');
     const bursts = warningOnly ? [
       { freq: 1000, time: 0, duration: 0.18 },
       { freq: 1000, time: 0.24, duration: 0.24 },
@@ -338,7 +387,7 @@ export const playSelfOrderAlertSound = (preset = 'Customer Order', repeat = true
       osc.frequency.setValueAtTime(note.freq, ctx.currentTime + note.time);
 
       gain.gain.setValueAtTime(0, ctx.currentTime + note.time);
-      gain.gain.linearRampToValueAtTime(warningOnly ? 0.28 : 0.45, ctx.currentTime + note.time + 0.01);
+      gain.gain.linearRampToValueAtTime(warningOnly ? 0.26 : 0.4, ctx.currentTime + note.time + 0.01);
       gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + note.time + note.duration);
 
       osc.connect(gain);

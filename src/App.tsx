@@ -14,7 +14,7 @@ import { ThermalReceiptModal } from './components/Printer/ThermalReceiptModal';
 import { CustomerTableManagementModal } from './components/SelfOrder/CustomerTableManagementModal';
 import { QuickTableModal } from './components/Tables/QuickTableModal';
 import { QrLabelPrintModal } from './components/Tables/QrLabelPrintModal';
-import { playNewOrderSound, playSelfOrderAlertSound, announceCustomerOrder, isAudioReady, subscribeAudioReady, unlockAudioNow } from './utils/audioNotification';
+import { playNewOrderSound, playSelfOrderAlertSound, announceCustomerOrder, isAudioReady, subscribeAudioReady, unlockAudioNow, setNotificationVolume } from './utils/audioNotification';
 import { BluetoothPrinterService, type ZReportData } from './services/bluetoothPrinter';
 
 import {
@@ -706,6 +706,9 @@ export default function App() {
   // socket order lalu menyambungkannya lagi.
   const profileRef = useRef(profile);
   useEffect(() => { profileRef.current = profile; }, [profile]);
+  // Kenyaringan chime mengikuti setelan cabang (bawaan 60%). Dulu penguat audio
+  // dipaku 2.6 sehingga notifikasi memekakkan dan tidak bisa diatur kasir.
+  useEffect(() => { setNotificationVolume(profile.soundVolume); }, [profile.soundVolume]);
   const [isAttendanceConfigReady, setIsAttendanceConfigReady] = useState<boolean>(() => !cloudReadiness.supabase);
   const [printerConfig, setPrinterConfig] = useState<PrinterConfig>(getDevicePrinterConfig);
   const printerConfigRef = useRef(printerConfig);

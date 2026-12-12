@@ -368,8 +368,22 @@ export interface RestaurantProfile {
   landingAccentColor?: string;
   landingHeadline?: string;
   landingSubheadline?: string;
+  /** Sapaan kecil di atas judul hero. Kosong = otomatis (pagi/siang/sore/malam). */
+  landingGreeting?: string;
+  /** Label tombol utama di landing. Bawaan "Mulai Pesan". */
+  landingCtaLabel?: string;
+  /** Judul seksi promo. Bawaan "Promo & info". */
+  landingPromoTitle?: string;
+  /** Judul seksi menu andalan. Bawaan "Menu andalan". */
+  landingFeaturedTitle?: string;
   /** Tampilkan deretan menu andalan bergambar di landing. */
   landingShowFeaturedMenu?: boolean;
+  /** Urutan id menu untuk deretan menu andalan. Kosong = otomatis dari menu bergambar. */
+  landingFeaturedMenuIds?: string[];
+  /** Judul kartu ulasan Google. Kosong = "Beri ulasan di Google". */
+  landingReviewTitle?: string;
+  /** Catatan kaki di layar identitas pesanan. */
+  landingFooterNote?: string;
   landingPromos?: LandingPromo[];
   landingLinks?: LandingLink[];
   googleReviewText?: string;
@@ -386,6 +400,8 @@ export interface RestaurantProfile {
   soundWarning?: string;
   soundHighAlarm?: string;
   soundCustomerOrder?: string;
+  /** Kenyaringan seluruh chime notifikasi, 0–100. Bawaan 60 agar tidak memekakkan. */
+  soundVolume?: number;
   /** Suara robot menyebut nomor meja/platform saat pesanan pelanggan masuk (bawaan aktif). */
   voiceAnnouncementEnabled?: boolean;
   runningText?: string;

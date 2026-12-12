@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { activeLandingPromos, landingLinks, landingThemeVars, safeExternalUrl } from '../src/utils/landingCustomization';
+import { activeLandingPromos, landingLinks, landingThemeVars, resolveFeaturedMenus, resolveLandingCopy, safeExternalUrl } from '../src/utils/landingCustomization';
 
 test('safeExternalUrl menolak skema berbahaya dan melengkapi https', () => {
   assert.equal(safeExternalUrl('javascript:alert(1)'), null);
@@ -24,4 +24,51 @@ test('tautan brand: instagram profil ikut, url tidak aman dibuang', () => {
 test('warna aksen tidak valid diabaikan', () => {
   assert.deepEqual(landingThemeVars({ landingAccentColor: 'red;}' }, false), {});
   assert.equal(landingThemeVars({ landingAccentColor: '#16a34a' }, false)['--so-brand'], '#16a34a');
+});
+
+test('teks landing memakai isian custom, sisanya kembali ke bawaan', () => {
+  const night = new Date('2026-12-12T20:00:00');
+  const custom = resolveLandingCopy({
+    landingGreeting: '  Halo, selamat datang  ',
+    landingCtaLabel: 'Pesan Sekarang',
+    landingPromoTitle: 'Promo hari ini',
+    landingFeaturedTitle: 'Favorit pelanggan',
+    landingReviewTitle: 'Ulas kami',
+    googleReviewText: 'Ceritakan pengalamanmu',
+    landingFooterNote: 'Hanya untuk makan di tempat.',
+  }, night);
+  assert.deepEqual(custom, {
+    greeting: 'Halo, selamat datang',
+    ctaLabel: 'Pesan Sekarang',
+    promoTitle: 'Promo hari ini',
+    featuredTitle: 'Favorit pelanggan',
+    reviewTitle: 'Ulas kami',
+    reviewNote: 'Ceritakan pengalamanmu',
+    footerNote: 'Hanya untuk makan di tempat.',
+  });
+
+  const fallback = resolveLandingCopy({}, night);
+  assert.equal(fallback.greeting, 'Selamat malam');
+  assert.equal(fallback.ctaLabel, 'Mulai Pesan');
+  assert.equal(fallback.promoTitle, 'Promo & info');
+  assert.equal(fallback.featuredTitle, 'Menu andalan');
+  assert.equal(fallback.reviewTitle, 'Beri ulasan di Google');
+  assert.equal(fallback.reviewNote, 'Bagikan pengalaman makanmu.');
+  assert.equal(fallback.footerNote, null);
+});
+
+test('menu andalan mengikuti pilihan & urutan, menyaring menu habis, lalu otomatis', () => {
+  const items: any[] = [
+    { id: 'a', name: 'A', price: 1000, image: 'https://img/a.jpg', isAvailable: true },
+    { id: 'b', name: 'B', price: 2000, isAvailable: true },
+    { id: 'c', name: 'C', price: 3000, image: 'https://img/c.jpg' },
+    { id: 'd', name: 'D', price: 4000, image: 'https://img/d.jpg', isAvailable: false },
+  ];
+  assert.deepEqual(resolveFeaturedMenus(items, ['b', 'a']).map((item) => item.id), ['b', 'a']);
+  assert.deepEqual(resolveFeaturedMenus(items, ['b', 'tidak-ada']).map((item) => item.id), ['b']);
+  assert.deepEqual(resolveFeaturedMenus(items, ['c', 'b'], 1).map((item) => item.id), ['c']);
+  assert.deepEqual(resolveFeaturedMenus(items, ['d', 'a']).map((item) => item.id), ['a']);
+  // Tanpa pilihan: hanya menu tersedia yang punya foto, sesuai perilaku lama.
+  assert.deepEqual(resolveFeaturedMenus(items, []).map((item) => item.id), ['a', 'c']);
+  assert.deepEqual(resolveFeaturedMenus(items, undefined, 8).map((item) => item.id), ['a', 'c']);
 });

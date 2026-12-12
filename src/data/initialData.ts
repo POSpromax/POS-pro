@@ -883,6 +883,7 @@ export const INITIAL_RESTAURANT_PROFILE: RestaurantProfile = {
   soundWarning: 'Warning Beep',
   soundHighAlarm: 'Kitchen Buzzer',
   soundCustomerOrder: 'Customer Order',
+  soundVolume: 60,
   runningText: 'JANGAN LUPA SHOLAT',
 
   // Karyawan & Shift Config
