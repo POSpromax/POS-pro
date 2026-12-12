@@ -153,11 +153,24 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
   --so-brand-gradient: linear-gradient(135deg, #ff7033 0%, #f54d0a 100%);
   --so-brand-soft: #fff1ea;
   --so-brand-weak: #ffb391;
+  --so-ink: #15161a;
+  --so-photo-stage: #f6f2ec;
+  --so-radius-card: 1.25rem;
+  --so-radius-control: 1rem;
   --so-spring-out: cubic-bezier(0.22, 1, 0.36, 1);
   --so-spring-pop: cubic-bezier(0.34, 1.56, 0.64, 1);
   background: var(--so-canvas);
   color: var(--so-text);
+  font-feature-settings: "ss01", "cv11";
+  -webkit-tap-highlight-color: transparent;
 }
+/* Satu sistem: angka harga sejajar, bayangan mengikuti warna brand. */
+.theme-self-order .tabular-nums,
+.theme-self-order [data-price] { font-variant-numeric: tabular-nums; }
+.theme-self-order .so-brand-shadow { box-shadow: 0 10px 24px color-mix(in srgb, var(--so-brand) 24%, transparent); }
+/* Foto muncul halus saat termuat (tanpa lompatan layout). */
+.theme-self-order img[data-fade] { opacity: 0; transition: opacity 380ms ease, transform 320ms var(--so-spring-out); }
+.theme-self-order img[data-fade][data-loaded] { opacity: 1; }
 
 .theme-self-order .so-native-input,
 .theme-self-order .so-native-textarea {
@@ -293,46 +306,82 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
 /* Content-visibility keeps 50+ menu grids feather-light on budget mobile GPUs */
 .theme-self-order .so-product-card {
   position: relative;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   content-visibility: auto;
-  contain-intrinsic-size: 0 250px;
+  contain-intrinsic-size: 0 260px;
   border: 1px solid var(--so-border);
-  border-radius: 1.35rem;
-  background: #fff;
-  box-shadow: 0 2px 10px rgb(15 23 42 / 4%);
-  animation: selfOrderCardStagger 320ms var(--so-spring-out) both;
+  border-radius: var(--so-radius-card);
+  background: var(--so-surface);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 4%), 0 6px 18px rgb(15 23 42 / 4%);
+  animation: selfOrderCardStagger 360ms var(--so-spring-out) both;
   animation-delay: var(--so-stagger, 0ms);
   transition: transform 180ms var(--so-spring-out), box-shadow 180ms ease, border-color 180ms ease;
 }
 .theme-self-order .so-product-card[data-selected="true"] {
-  border-color: var(--so-brand-weak);
-  box-shadow: 0 8px 22px rgb(255 92 26 / 12%), 0 0 0 1px rgb(255 92 26 / 18%);
+  border-color: color-mix(in srgb, var(--so-brand) 45%, var(--so-border));
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--so-brand) 14%, transparent);
 }
-.theme-self-order .so-product-card:active {
-  transform: scale3d(.968, .968, 1);
-}
-.theme-self-order .so-product-image-wrap {
+.theme-self-order .so-product-card:active { transform: scale3d(.97, .97, 1); }
+/* Panggung foto: warna krem hangat + multiply → latar putih foto katalog
+   menyatu, piring tampak "melayang" seperti foto produk profesional. */
+.theme-self-order .so-photo-stage {
   position: relative;
-  aspect-ratio: 1 / .92;
   overflow: hidden;
-  background: radial-gradient(circle at 50% 58%, #fff8f3 0%, #ffffff 74%);
-  padding: .15rem .15rem 0;
+  aspect-ratio: 1 / 1;
+  background:
+    radial-gradient(70% 60% at 50% 55%, #fffdf9 0%, var(--so-photo-stage) 100%);
 }
-.theme-self-order .so-menu-photo {
-  transform: scale3d(1.4, 1.4, 1);
-  transform-origin: center;
-  object-position: center;
-  will-change: transform;
-  transition: transform 320ms var(--so-spring-out);
+.theme-self-order .so-photo-stage img {
+  mix-blend-mode: multiply;
+  object-fit: contain;
+  width: 100%;
+  height: 100%;
+  transform: scale3d(1.42, 1.42, 1);
+  filter: saturate(1.06) contrast(1.03);
 }
-.theme-self-order .so-product-card:hover .so-menu-photo,
-.theme-self-order button:active .so-menu-photo {
-  transform: scale3d(1.48, 1.48, 1);
+.theme-self-order .so-product-card:hover .so-photo-stage img { transform: scale3d(1.5, 1.5, 1); }
+.theme-self-order .so-product-card[data-soldout="true"] .so-photo-stage img { filter: grayscale(1) opacity(.55); }
+.theme-self-order .so-add-fab {
+  position: absolute;
+  right: .6rem;
+  bottom: .6rem;
+  display: inline-flex;
+  height: 2.25rem;
+  min-width: 2.25rem;
+  align-items: center;
+  justify-content: center;
+  gap: .25rem;
+  border-radius: 999px;
+  background: var(--so-surface);
+  color: var(--so-brand);
+  padding-inline: .55rem;
+  font-size: 13px;
+  font-weight: 800;
+  box-shadow: 0 6px 16px rgb(15 23 42 / 14%), 0 0 0 1px rgb(15 23 42 / 4%);
+  transition: transform 180ms var(--so-spring-pop), background 160ms ease, color 160ms ease;
 }
+.theme-self-order .so-add-fab[data-active="true"] { background: var(--so-brand); color: #fff; }
+.theme-self-order .so-product-card:active .so-add-fab { transform: scale3d(.9, .9, 1); }
+.theme-self-order .so-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 2.25rem;
+  border-radius: 999px;
+  border: 1px solid var(--so-border);
+  background: var(--so-surface);
+  padding-inline: 1rem;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--so-text-soft);
+  transition: background 180ms ease, color 180ms ease, border-color 180ms ease, transform 150ms var(--so-spring-out);
+}
+.theme-self-order .so-chip[data-active="true"] { background: var(--so-ink); border-color: var(--so-ink); color: #fff; }
+.theme-self-order .so-chip:active { transform: scale3d(.95, .95, 1); }
+.theme-self-order.so-dark .so-chip[data-active="true"] { background: var(--so-brand); border-color: var(--so-brand); }
 
-/* Product images in the source catalog often contain a white rectangular
-   background. Multiply makes that white disappear into the photo stage
-   without adding a runtime image-processing dependency. */
+/* Legacy (masih dipakai di keranjang/struk) */
 .theme-self-order .so-food-photo {
   mix-blend-mode: multiply;
   filter: saturate(1.03) contrast(1.02);
@@ -342,7 +391,7 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
 .theme-self-order .so-floating-island {
   border: 1px solid rgb(255 255 255 / 14%);
   border-radius: 1.45rem;
-  background: linear-gradient(135deg, #1b1c20 0%, #111215 100%);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--so-ink) 88%, white) 0%, var(--so-ink) 100%);
   color: #fff;
   box-shadow: 0 20px 44px rgb(15 23 42 / 28%), 0 4px 12px rgb(255 92 26 / 16%);
   transition: transform 170ms var(--so-spring-out), box-shadow 170ms ease;
@@ -431,12 +480,6 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
   background: var(--so-brand-gradient);
 }
 
-@media (min-width: 420px) {
-  .theme-self-order .so-product-image-wrap { aspect-ratio: 1.04 / .92; }
-  .theme-self-order .so-menu-photo { transform: scale3d(1.44, 1.44, 1); }
-  .theme-self-order .so-product-card:hover .so-menu-photo,
-  .theme-self-order button:active .so-menu-photo { transform: scale3d(1.52, 1.52, 1); }
-}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
@@ -561,4 +604,114 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
 @media (prefers-reduced-motion: reduce) {
   .theme-self-order .so-hero-glow,
   .theme-self-order .so-live-dot { animation: none !important; }
+}
+
+/* ---------------------------------------------------------------------------
+ * Lembar atur pesanan (isian/topping) — gaya super app
+ * Seluruh lembar ikut menggulir (foto tidak memakan ruang), header ringkas
+ * muncul lengket setelah foto lewat, grup wajib yang belum diisi disorot.
+ * ------------------------------------------------------------------------- */
+.theme-self-order .so-sheet {
+  animation: soSheetUp 420ms var(--so-spring-out) both;
+}
+@keyframes soSheetUp {
+  from { transform: translate3d(0, 100%, 0); }
+  to { transform: translate3d(0, 0, 0); }
+}
+.theme-self-order .so-sheet-scrim { animation: soFade 240ms ease both; }
+@keyframes soFade { from { opacity: 0; } to { opacity: 1; } }
+.theme-self-order .so-sheet-mini {
+  transform: translate3d(0, -100%, 0);
+  opacity: 0;
+  transition: transform 240ms var(--so-spring-out), opacity 200ms ease;
+}
+.theme-self-order .so-sheet-mini[data-show="true"] { transform: translate3d(0, 0, 0); opacity: 1; }
+.theme-self-order .so-group[data-missing="true"] {
+  border-color: color-mix(in srgb, #e11d48 55%, var(--so-border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, #e11d48 14%, transparent);
+  animation: soNudge 420ms var(--so-spring-out);
+}
+@keyframes soNudge {
+  20% { transform: translate3d(-5px, 0, 0); }
+  45% { transform: translate3d(5px, 0, 0); }
+  70% { transform: translate3d(-2px, 0, 0); }
+}
+.theme-self-order .so-option {
+  display: flex;
+  min-height: 3rem;
+  align-items: center;
+  gap: .6rem;
+  border-radius: var(--so-radius-control);
+  border: 1.5px solid var(--so-border);
+  background: var(--so-surface);
+  padding: .55rem .7rem;
+  text-align: left;
+  color: var(--so-text-soft);
+  transition: border-color 160ms ease, background 160ms ease, transform 150ms var(--so-spring-out);
+}
+.theme-self-order .so-option[data-active="true"] {
+  border-color: var(--so-brand);
+  background: var(--so-brand-soft);
+  color: var(--so-text);
+}
+.theme-self-order .so-option:active { transform: scale3d(.97, .97, 1); }
+.theme-self-order .so-option-mark {
+  display: flex;
+  height: 1.25rem;
+  width: 1.25rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--so-border-strong);
+  background: var(--so-surface);
+  color: #fff;
+  transition: background 160ms ease, border-color 160ms ease, transform 200ms var(--so-spring-pop);
+}
+.theme-self-order .so-option[data-active="true"] .so-option-mark {
+  border-color: var(--so-brand);
+  background: var(--so-brand);
+  transform: scale(1.06);
+}
+.theme-self-order .so-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  border-radius: 999px;
+  background: var(--so-surface-soft);
+  border: 1px solid var(--so-border);
+  padding: .25rem;
+}
+.theme-self-order .so-stepper button {
+  display: flex;
+  height: 2.25rem;
+  width: 2.25rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--so-surface);
+  color: var(--so-text);
+  box-shadow: 0 1px 3px rgb(15 23 42 / 10%);
+  transition: transform 150ms var(--so-spring-out);
+}
+.theme-self-order .so-stepper button:active { transform: scale3d(.88, .88, 1); }
+.theme-self-order .so-stepper button:disabled { opacity: .4; box-shadow: none; }
+@media (prefers-reduced-motion: reduce) {
+  .theme-self-order .so-sheet, .theme-self-order .so-sheet-scrim,
+  .theme-self-order .so-group[data-missing="true"] { animation: none !important; }
+}
+.theme-self-order .so-stepper-sm button { height: 1.85rem; width: 1.85rem; }
+/* Label formulir & meta: gaya kalimat, bukan huruf kapital oranye. */
+.theme-self-order .so-field-label {
+  color: var(--so-text-soft);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.theme-self-order .so-meta-label {
+  color: var(--so-text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
 }

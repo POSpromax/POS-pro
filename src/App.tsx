@@ -15,7 +15,6 @@ import { CustomerTableManagementModal } from './components/SelfOrder/CustomerTab
 import { QuickTableModal } from './components/Tables/QuickTableModal';
 import { QrLabelPrintModal } from './components/Tables/QrLabelPrintModal';
 import { playNewOrderSound, playSelfOrderAlertSound, announceCustomerOrder, isAudioReady, subscribeAudioReady, unlockAudioNow } from './utils/audioNotification';
-import { ServiceRequestAlerts } from './components/POS/ServiceRequestAlerts';
 import { BluetoothPrinterService, type ZReportData } from './services/bluetoothPrinter';
 
 import {
@@ -2825,13 +2824,6 @@ export default function App() {
     <div className="app-shell flex h-screen w-screen overflow-hidden font-sans antialiased">
       <PWAUpdatePrompt />
       <AudioUnlockPill enabled={profile.soundNotificationsEnabled !== false} />
-      <ServiceRequestAlerts
-        branchId={currentBranch.id}
-        enabled={isCloudUuid(currentBranch.id) && isCloudUuid(activeUser.id) && activeTab !== 'kds'}
-        soundEnabled={profile.soundNotificationsEnabled !== false}
-        soundPreset={profile.soundCustomerOrder}
-        voiceEnabled={profile.voiceAnnouncementEnabled !== false}
-      />
       {toastNotification && (
         // Ditaruh di tengah bawah: tombol aksi kasir ada di sisi bawah layar,
         // notifikasi di pojok atas terlalu jauh dari pandangan dan terlewat.

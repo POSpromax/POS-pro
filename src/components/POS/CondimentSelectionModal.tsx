@@ -1,5 +1,5 @@
-import React, {useEffect, useMemo, useState} from 'react';
-import {Check, Sparkles, Utensils, X} from 'lucide-react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
+import {Check, Minus, Plus, Sparkles, Utensils, X} from 'lucide-react';
 import {CondimentGroup, MenuItem, SelectedCondimentGroup} from '../../types/pos';
 import {isGroupApplicable} from '../../utils/condimentUtils';
 import {optimizeCloudinaryImage} from '../../utils/imageUrl';
@@ -136,7 +136,10 @@ interface CondimentSelectionModalProps {
     selectedCondiments: SelectedCondimentGroup[],
     notes: string,
     extraPrice: number,
+    quantity?: number,
   ) => void;
+  /** Self-order: tampilkan pengatur jumlah porsi di lembar (bukan saat mengedit). */
+  allowQuantity?: boolean;
   onShowToast?: (title: string, message: string) => void;
   initialSelectedCondiments?: SelectedCondimentGroup[];
   initialNotes?: string;
@@ -153,6 +156,7 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
   initialSelectedCondiments = EMPTY_SELECTED_CONDIMENTS,
   initialNotes = '',
   visualMode = 'DEFAULT',
+  allowQuantity = false,
 }) => {
   const isSelfOrder = visualMode === 'SELF_ORDER';
 
@@ -190,6 +194,10 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
 
   const [selections, setSelections] = useState<Record<string, string[]>>({});
   const [notes, setNotes] = useState('');
+  const [quantity, setQuantity] = useState(1);
+  const [missingGroupId, setMissingGroupId] = useState<string | null>(null);
+  const [showMini, setShowMini] = useState(false);
+  const sheetScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -239,6 +247,9 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
 
     setSelections(initial);
     setNotes(initialNotes);
+    setQuantity(1);
+    setMissingGroupId(null);
+    setShowMini(false);
   }, [applicableGroups, initialNotes, initialSelectedCondiments, isSelfOrder]);
 
   if (!isOpen || !menuItem) return null;
@@ -257,6 +268,7 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
     : [];
 
   const toggleOption = (group: CondimentGroup, optionName: string) => {
+    if (missingGroupId === group.id) setMissingGroupId(null);
     setSelections((current) => {
       const selected = current[group.id] || [];
 
@@ -328,6 +340,11 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
 
       if (selected.length < min) {
         const role = resolveSelfOrderRole(group);
+        if (isSelfOrder) {
+          // Arahkan pelanggan langsung ke grup yang belum diisi.
+          setMissingGroupId(group.id);
+          document.getElementById(`so-group-${group.id}`)?.scrollIntoView({behavior: 'smooth', block: 'center'});
+        }
         onShowToast?.(
           'Pilihan Belum Lengkap',
           role === 'FILLING'
@@ -353,9 +370,13 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
       }))
       .filter((group) => group.options.length > 0);
 
-    onConfirm(menuItem, formatted, notes.trim(), extraPriceTotal);
+    onConfirm(menuItem, formatted, notes.trim(), extraPriceTotal, allowQuantity ? quantity : undefined);
     onClose();
   };
+
+  const displayOption = (name: string) => (isSelfOrder && name === name.toUpperCase()
+    ? name.toLowerCase().replace(/(^|[\s/(+-])([a-z])/g, (_m, p: string, c: string) => p + c.toUpperCase())
+    : name);
 
   const renderGroup = (group: CondimentGroup) => {
     const selected = selections[group.id] || [];
@@ -363,45 +384,37 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
     const single = isSingleGroup(group);
     const options = visibleOptions(group);
     const role = resolveSelfOrderRole(group);
+    const satisfied = !required || selected.length >= Math.max(1, Number(group.minSelect || 1));
+    const rule = single ? 'Pilih 1' : group.maxSelect ? `Pilih hingga ${group.maxSelect}` : 'Boleh pilih lebih dari satu';
 
     return (
-      <section key={group.id} className="so-card p-3">
-        <div className="mb-2 flex items-start justify-between gap-2">
+      <section key={group.id} id={`so-group-${group.id}`} data-missing={missingGroupId === group.id} className="so-card so-group scroll-mt-20 p-4">
+        <div className="mb-3 flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <h3 className="text-[11px] font-black uppercase tracking-[.12em] text-[var(--so-text)]">{group.name}</h3>
-            <p className="mt-1 text-[8px] font-semibold leading-relaxed text-[var(--so-text-muted)]">
-              {single ? 'Pilih satu opsi.' : `Bisa pilih lebih dari satu${group.maxSelect ? ` · maksimal ${group.maxSelect}` : ''}.`}
-            </p>
+            <h3 className="text-[15px] font-extrabold tracking-[-.01em] text-[var(--so-text)]">{displayOption(group.name)}</h3>
+            <p className="mt-0.5 text-[12px] font-medium text-[var(--so-text-muted)]">{rule}{!single && selected.length > 0 ? ` · ${selected.length} dipilih` : ''}</p>
           </div>
-          <div className="flex shrink-0 gap-1.5">
-            <span className="rounded-full bg-[var(--so-surface-soft)] px-2 py-1 text-[7px] font-black uppercase tracking-wider text-[var(--so-text-soft)]">{single ? 'Single' : 'Multiple'}</span>
-            <span className={`rounded-full px-2 py-1 text-[7px] font-black uppercase tracking-wider ${required ? 'bg-[var(--so-brand-soft)] text-[var(--so-brand)]' : 'bg-[var(--so-surface-soft)] text-[var(--so-text-muted)]'}`}>{required ? 'Wajib' : 'Opsional'}</span>
-          </div>
+          {required
+            ? <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold ${satisfied ? 'bg-emerald-50 text-emerald-700' : 'bg-[var(--so-brand-soft)] text-[var(--so-brand-strong)]'}`}>{satisfied ? <><Check className="h-3 w-3 stroke-[3]" /> Beres</> : 'Wajib'}</span>
+            : <span className="shrink-0 rounded-full bg-[var(--so-surface-soft)] px-2.5 py-1 text-[11px] font-bold text-[var(--so-text-muted)]">Opsional</span>}
         </div>
 
         {isSelfOrder && role === 'BROTH' && selected.length > 0 && (
-          <div className="mb-3 flex items-center justify-between rounded-xl bg-[var(--so-surface-soft)] px-3 py-2 text-[8px] font-bold text-[var(--so-text-soft)]">
-            <span>Default customer</span>
-            <span className="rounded-full bg-white px-2 py-1 font-black text-[var(--so-brand)]">{selected.join(', ')}</span>
-          </div>
+          <p className="mb-3 rounded-xl bg-[var(--so-surface-soft)] px-3 py-2 text-[12px] font-medium text-[var(--so-text-soft)]">Bawaan: <strong className="font-bold text-[var(--so-text)]">{selected.map(displayOption).join(', ')}</strong></p>
         )}
 
         <div className="grid grid-cols-2 gap-2">
           {options.map((option) => {
             const active = selected.includes(option.name);
+            const price = Number(option.price || 0);
             return (
-              <button
-                key={option.id}
-                type="button"
-                onClick={() => toggleOption(group, option.name)}
-                className={`flex min-h-[44px] items-center gap-2 rounded-xl border px-2.5 py-2 text-left transition duration-150 active:scale-[.985] ${active ? 'border-[var(--so-brand-weak)] bg-[var(--so-brand-soft)] text-[var(--so-text)]' : 'border-[var(--so-border)] bg-white text-[var(--so-text-soft)] hover:border-[var(--so-brand-weak)]'}`}
-              >
-                <span className={`flex h-5 w-5 shrink-0 items-center justify-center border-2 transition ${single ? 'rounded-full' : 'rounded-md'} ${active ? 'border-[var(--so-brand)] bg-[var(--so-brand)] text-white' : 'border-[#d7d1cb] bg-white'}`}>
-                  {active && (single ? <span className="h-2 w-2 rounded-full bg-white" /> : <Check className="h-3 w-3 stroke-[3]" />)}
+              <button key={option.id} type="button" data-active={active} aria-pressed={active} onClick={() => toggleOption(group, option.name)} className="so-option">
+                <span className={`so-option-mark ${single ? 'rounded-full' : 'rounded-md'}`}>
+                  {active && (single ? <span className="h-2 w-2 rounded-full bg-white" /> : <Check className="h-3 w-3 stroke-[3.2]" />)}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[10px] font-black uppercase leading-tight">{option.name}</span>
-                  {Number(option.price || 0) > 0 && <span className="mt-1 block text-[8px] font-black text-[var(--so-brand)]">+Rp {Number(option.price).toLocaleString('id-ID')}</span>}
+                  <span className="line-clamp-2 text-[13px] font-semibold leading-snug">{displayOption(option.name)}</span>
+                  {price > 0 && <span data-price className="mt-0.5 block text-[12px] font-bold text-[var(--so-brand-strong)]">+{price.toLocaleString('id-ID')}</span>}
                 </span>
               </button>
             );
@@ -412,25 +425,25 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
   };
 
   const renderQuickPreset = () => fillingGroup ? (
-    <section className="so-card p-3">
+    <section className="so-card p-4">
       <div className="flex items-start gap-2.5">
         <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--so-brand-soft)] text-[var(--so-brand)]"><Sparkles className="h-4 w-4" /></span>
         <div className="min-w-0 flex-1">
-          <p className="text-[10px] font-black uppercase tracking-[.13em] text-[var(--so-text)]">Racikan Cepat</p>
-          <p className="mt-1 text-[8px] font-semibold leading-relaxed text-[var(--so-text-muted)]">Pilih racikan standar lalu ubah detail isian bila perlu.</p>
+          <p className="text-[15px] font-extrabold tracking-[-.01em] text-[var(--so-text)]">Racikan cepat</p>
+          <p className="mt-0.5 text-[12px] font-medium leading-relaxed text-[var(--so-text-muted)]">Pilih racikan standar, lalu ubah isian bila perlu.</p>
         </div>
       </div>
       <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-3">
         {([
-          {key: 'BAKSO_ONLY' as const, title: 'Bakso Saja', detail: baksoOnlyPreset.join(' + ') || 'Atur preset di Pengaturan', active: sameSelection(selections[fillingGroup.id] || [], baksoOnlyPreset)},
+          {key: 'BAKSO_ONLY' as const, title: 'Bakso Saja', detail: baksoOnlyPreset.map(displayOption).join(' + ') || 'Atur preset di Pengaturan', active: sameSelection(selections[fillingGroup.id] || [], baksoOnlyPreset)},
           {key: 'CAMPUR' as const, title: 'Campur', detail: campurPreset.length ? `${campurPreset.length} isian` : 'Atur preset di Pengaturan', active: sameSelection(selections[fillingGroup.id] || [], campurPreset)},
         ]).map((preset) => (
           <button key={preset.key} type="button" onClick={() => applyInstantPreset(preset.key)} className={`min-h-[68px] rounded-[1.05rem] border p-3 text-left transition active:scale-[.985] ${preset.active ? 'border-[var(--so-brand)] bg-[var(--so-brand-soft)] text-[var(--so-text)] shadow-[0_8px_20px_rgba(15,23,42,.04)]' : 'border-[var(--so-border)] bg-[var(--so-surface-soft)] text-[var(--so-text)]'}`}>
             <span className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-black">{preset.title}</span>
+              <span className="text-[13px] font-extrabold">{preset.title}</span>
               <span className={`flex h-5 w-5 items-center justify-center rounded-full ${preset.active ? 'bg-[var(--so-brand)] text-white' : 'border border-[var(--so-border)] bg-white text-[var(--so-text-faint)]'}`}>{preset.active ? <Check className="h-3 w-3 stroke-[3]" /> : <span className="h-1.5 w-1.5 rounded-full bg-current" />}</span>
             </span>
-            <span className={`mt-2 block line-clamp-2 text-[8px] font-bold leading-relaxed ${preset.active ? 'text-[var(--so-brand-strong)]' : 'text-[var(--so-text-muted)]'}`}>{preset.detail}</span>
+            <span className={`mt-2 block line-clamp-2 text-[11px] font-bold leading-relaxed ${preset.active ? 'text-[var(--so-brand-strong)]' : 'text-[var(--so-text-muted)]'}`}>{preset.detail}</span>
           </button>
         ))}
         {customPresets.map((preset) => {
@@ -438,10 +451,10 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
           return (
             <button key={preset.id} type="button" onClick={() => applyCustomPreset(preset.options)} className={`min-h-[68px] rounded-[1.05rem] border p-3 text-left transition active:scale-[.985] ${active ? 'border-[var(--so-brand)] bg-[var(--so-brand-soft)] text-[var(--so-text)] shadow-[0_8px_20px_rgba(15,23,42,.04)]' : 'border-[var(--so-border)] bg-[var(--so-surface-soft)] text-[var(--so-text)]'}`}>
               <span className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-black">{preset.name}</span>
+                <span className="text-[13px] font-extrabold">{preset.name}</span>
                 <span className={`flex h-5 w-5 items-center justify-center rounded-full ${active ? 'bg-[var(--so-brand)] text-white' : 'border border-[var(--so-border)] bg-white text-[var(--so-text-faint)]'}`}>{active ? <Check className="h-3 w-3 stroke-[3]" /> : <span className="h-1.5 w-1.5 rounded-full bg-current" />}</span>
               </span>
-              <span className={`mt-2 block line-clamp-2 text-[8px] font-bold leading-relaxed ${active ? 'text-[var(--so-brand-strong)]' : 'text-[var(--so-text-muted)]'}`}>{preset.options.join(' + ')}</span>
+              <span className={`mt-2 block line-clamp-2 text-[11px] font-bold leading-relaxed ${active ? 'text-[var(--so-brand-strong)]' : 'text-[var(--so-text-muted)]'}`}>{preset.options.map(displayOption).join(' + ')}</span>
             </button>
           );
         })}
@@ -455,8 +468,8 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
       {renderQuickPreset()}
       {fillingGroup && renderGroup(fillingGroup)}
       {standardGroups.map(renderGroup)}
-      {applicableGroups.length === 0 && <div className="so-card px-4 py-8 text-center"><Utensils className="mx-auto h-6 w-6 text-[var(--so-text-faint)]" /><p className="mt-2 text-[10px] font-black text-[var(--so-text-soft)]">Menu ini tidak memiliki pilihan tambahan.</p></div>}
-      <label className="so-card block p-3"><span className="text-[8px] font-black uppercase tracking-[.13em] text-[var(--so-text-muted)]">Catatan item · opsional</span><textarea value={notes} onChange={(event) => setNotes(event.target.value.slice(0, 240))} rows={2} placeholder="Contoh: dibungkus, kuah dipisah, tanpa sawi..." className="so-native-textarea mt-2 w-full resize-none rounded-xl border border-[var(--so-border)] bg-[var(--so-surface-soft)] px-3 py-2.5 text-[10px] font-semibold text-[var(--so-text-soft)] outline-none transition placeholder:text-[var(--so-text-faint)] focus:border-[var(--so-brand-weak)] focus:bg-white" /></label>
+      {applicableGroups.length === 0 && <div className="so-card px-4 py-8 text-center"><Utensils className="mx-auto h-6 w-6 text-[var(--so-text-faint)]" /><p className="mt-2 text-[12px] font-extrabold text-[var(--so-text-soft)]">Menu ini tidak memiliki pilihan tambahan.</p></div>}
+      <label className="so-card block p-4"><span className="text-[15px] font-extrabold tracking-[-.01em] text-[var(--so-text)]">Catatan untuk dapur</span><span className="ml-1.5 text-[12px] font-medium text-[var(--so-text-muted)]">opsional</span><textarea value={notes} onChange={(event) => setNotes(event.target.value.slice(0, 240))} rows={2} placeholder="Contoh: dibungkus, kuah dipisah, tanpa sawi..." className="so-native-textarea mt-2 w-full resize-none rounded-xl border border-[var(--so-border)] bg-[var(--so-surface-soft)] px-3 py-2.5 text-[13px] font-semibold text-[var(--so-text-soft)] outline-none transition placeholder:text-[var(--so-text-faint)] focus:border-[var(--so-brand-weak)] focus:bg-white" /></label>
     </>
   );
 
@@ -473,11 +486,11 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
               )}
             </div>
             <div className="border-t border-slate-200 p-5">
-              <p className="text-[9px] font-black uppercase tracking-[.16em] text-[var(--so-brand)]">Menu dipilih</p>
-              <h2 className="mt-2 text-[20px] font-black leading-tight tracking-[-.025em] text-slate-950">{menuItem.name}</h2>
-              <p className="mt-2 text-[15px] font-black text-[var(--so-brand)]">Rp {finalUnitPrice.toLocaleString('id-ID')}</p>
-              <div className="mt-5 rounded-2xl border border-slate-200 bg-white p-3 text-[10px] font-semibold leading-relaxed text-slate-500">
-                Racikan berlaku untuk <strong className="font-black text-slate-800">1 porsi</strong>. Untuk porsi dengan racikan berbeda, tambahkan sebagai item terpisah.
+              <p className="text-[12px] font-extrabold uppercase tracking-[.16em] text-[var(--so-brand)]">Menu dipilih</p>
+              <h2 className="mt-2 text-[20px] font-extrabold leading-tight tracking-[-.025em] text-slate-950">{menuItem.name}</h2>
+              <p className="mt-2 text-[15px] font-extrabold text-[var(--so-brand)]">Rp {finalUnitPrice.toLocaleString('id-ID')}</p>
+              <div className="mt-5 rounded-2xl border border-slate-200 bg-white p-3 text-[12px] font-semibold leading-relaxed text-slate-500">
+                Racikan berlaku untuk <strong className="font-extrabold text-slate-800">1 porsi</strong>. Untuk porsi dengan racikan berbeda, tambahkan sebagai item terpisah.
               </div>
             </div>
           </aside>
@@ -485,12 +498,12 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
           <div className="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] bg-[#f7f8fa]">
             <header className="flex shrink-0 items-center gap-3 border-b border-slate-200 bg-white px-4 py-3.5 md:px-5">
               <div className="min-w-0 flex-1">
-                <p className="text-[9px] font-black uppercase tracking-[.17em] text-[var(--so-brand)]">Atur Pesanan</p>
+                <p className="text-[12px] font-extrabold uppercase tracking-[.17em] text-[var(--so-brand)]">Atur Pesanan</p>
                 <div className="mt-1 flex items-center gap-2 md:hidden">
-                  <h2 className="truncate text-[16px] font-black text-slate-950">{menuItem.name}</h2>
-                  <span className="shrink-0 rounded-full bg-[var(--so-brand-soft)] px-2.5 py-1 text-[9px] font-black text-[var(--so-brand)]">Rp {finalUnitPrice.toLocaleString('id-ID')}</span>
+                  <h2 className="truncate text-[16px] font-extrabold text-slate-950">{menuItem.name}</h2>
+                  <span className="shrink-0 rounded-full bg-[var(--so-brand-soft)] px-2.5 py-1 text-[12px] font-extrabold text-[var(--so-brand)]">Rp {finalUnitPrice.toLocaleString('id-ID')}</span>
                 </div>
-                <p className="mt-1 hidden text-[11px] font-semibold text-slate-500 md:block">Pilih kuah, racikan cepat, isian, tambahan, lalu simpan ke keranjang.</p>
+                <p className="mt-1 hidden text-[13px] font-semibold text-slate-500 md:block">Pilih kuah, racikan cepat, isian, tambahan, lalu simpan ke keranjang.</p>
               </div>
               <button type="button" onClick={onClose} aria-label="Tutup pengaturan pesanan" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 shadow-sm transition hover:bg-slate-50 active:scale-95"><X className="h-5 w-5" /></button>
             </header>
@@ -502,8 +515,8 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
             <footer className="shrink-0 border-t border-slate-200 bg-white px-4 py-3 md:px-5">
               <div className="mx-auto flex max-w-[660px] items-center gap-3">
                 <div className="hidden min-w-0 flex-1 sm:block">
-                  <p className="text-[8px] font-black uppercase tracking-[.14em] text-slate-400">Total per porsi</p>
-                  <p className="mt-0.5 text-[15px] font-black text-slate-950">Rp {finalUnitPrice.toLocaleString('id-ID')}</p>
+                  <p className="text-[11px] font-extrabold uppercase tracking-[.14em] text-slate-400">Total per porsi</p>
+                  <p className="mt-0.5 text-[15px] font-extrabold text-slate-950">Rp {finalUnitPrice.toLocaleString('id-ID')}</p>
                 </div>
                 <button type="button" onClick={handleSave} className="so-primary-button min-h-[48px] flex-1 sm:max-w-[320px]">Tambahkan ke Keranjang</button>
               </div>
@@ -514,26 +527,76 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
     );
   }
 
+  const requiredGroups = applicableGroups.filter((group) => isGroupRequired(group, isSelfOrder));
+  const doneRequired = requiredGroups.filter((group) => (selections[group.id] || []).length >= Math.max(1, Number(group.minSelect || 1))).length;
+  const lineTotal = finalUnitPrice * (allowQuantity ? quantity : 1);
+
   return (
-    <div className="theme-self-order fixed inset-0 z-50 flex items-end justify-center bg-[#0f172a]/45 backdrop-blur-[3px] sm:items-center sm:p-4 animate-fadeIn">
-      <section className="flex max-h-[96dvh] w-full max-w-[540px] flex-col overflow-hidden rounded-t-[2rem] border border-[var(--so-border)] bg-[var(--so-canvas)] shadow-[0_-18px_70px_rgba(15,23,42,.18)] sm:rounded-[2rem] animate-slideUp">
-        <header className="shrink-0 border-b border-[var(--so-border)] bg-white">
-          <div className="relative h-[152px] overflow-hidden bg-white sm:h-[168px]">
-            {menuItem.image ? (
-              <img src={optimizeCloudinaryImage(menuItem.image, 900)} alt={menuItem.name} decoding="async" className="so-food-photo h-full w-full object-cover" />
-            ) : (
-              <div className="flex h-full items-center justify-center"><Utensils className="h-12 w-12 text-[var(--so-text-faint)]" /></div>
+    <div className="theme-self-order fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
+      <button type="button" aria-label="Tutup" onClick={onClose} className="so-sheet-scrim absolute inset-0 bg-[#0b0c0f]/55 backdrop-blur-[2px]" />
+      <section role="dialog" aria-modal="true" aria-label={menuItem.name} className="so-sheet relative flex max-h-[calc(100%-2.25rem)] w-full max-w-[520px] flex-col overflow-hidden rounded-t-[1.75rem] bg-[var(--so-canvas)] shadow-[0_-20px_60px_rgba(0,0,0,.25)] sm:rounded-[1.75rem]">
+        {/* Header ringkas muncul setelah foto tergulir */}
+        <div data-show={showMini} className="so-sheet-mini absolute inset-x-0 top-0 z-20 flex items-center gap-3 border-b border-[var(--so-border)] bg-[var(--so-surface)] px-4 py-3 backdrop-blur-xl">
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[15px] font-extrabold">{menuItem.name}</p>
+            {requiredGroups.length > 0 && <p className="text-[11.5px] font-semibold text-[var(--so-text-muted)]">{doneRequired}/{requiredGroups.length} pilihan wajib beres</p>}
+          </div>
+          <button type="button" onClick={onClose} aria-label="Tutup" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--so-surface-soft)] text-[var(--so-text)]"><X className="h-4.5 w-4.5" /></button>
+        </div>
+
+        <div ref={sheetScrollRef} onScroll={(event) => setShowMini(event.currentTarget.scrollTop > 190)} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <div className="so-photo-stage relative !aspect-[16/11]">
+            <span aria-hidden="true" className="absolute left-1/2 top-2 z-10 h-1.5 w-10 -translate-x-1/2 rounded-full bg-black/15" />
+            {menuItem.image
+              ? <img src={optimizeCloudinaryImage(menuItem.image, 900)} alt={menuItem.name} decoding="async" data-fade onLoad={(event) => { event.currentTarget.dataset.loaded = '1'; }} />
+              : <div className="flex h-full items-center justify-center"><Utensils className="h-12 w-12 text-[var(--so-text-faint)]" /></div>}
+            <button type="button" onClick={onClose} aria-label="Tutup detail menu" className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-[#15161a] shadow-[0_4px_12px_rgba(0,0,0,.12)] transition active:scale-90"><X className="h-5 w-5" /></button>
+          </div>
+
+          <div className="relative -mt-5 rounded-t-[1.5rem] bg-[var(--so-canvas)] px-4 pb-4 pt-5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="text-[21px] font-extrabold leading-tight tracking-[-.025em] text-[var(--so-text)]">{menuItem.name}</h2>
+                {menuItem.description && <p className="mt-1 text-[13px] font-medium leading-relaxed text-[var(--so-text-muted)]">{menuItem.description}</p>}
+              </div>
+              <p data-price className="shrink-0 pt-1 text-[16px] font-extrabold text-[var(--so-text)]">Rp {menuItem.price.toLocaleString('id-ID')}</p>
+            </div>
+
+            {requiredGroups.length > 1 && (
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {requiredGroups.map((group) => {
+                  const ok = (selections[group.id] || []).length >= Math.max(1, Number(group.minSelect || 1));
+                  return (
+                    <button key={group.id} type="button" onClick={() => document.getElementById(`so-group-${group.id}`)?.scrollIntoView({behavior: 'smooth', block: 'center'})}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11.5px] font-bold transition ${ok ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-[var(--so-border)] bg-[var(--so-surface)] text-[var(--so-text-soft)]'}`}>
+                      {ok ? <Check className="h-3 w-3 stroke-[3]" /> : <span className="h-1.5 w-1.5 rounded-full bg-[var(--so-brand)]" />}{displayOption(group.name)}
+                    </button>
+                  );
+                })}
+              </div>
             )}
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/25 to-transparent" />
-            <button type="button" onClick={onClose} aria-label="Tutup detail menu" className="absolute right-2.5 top-2.5 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--so-border)] bg-white/95 text-[var(--so-text)] shadow-sm transition active:scale-95"><X className="h-5 w-5" /></button>
+
+            <div className="mt-4 space-y-3">{renderConfigurationContent()}</div>
           </div>
-          <div className="flex items-start justify-between gap-4 px-4 pb-3 pt-2">
-            <div className="min-w-0"><p className="text-[8px] font-black uppercase tracking-[.17em] text-[var(--so-brand)]">Atur Pesanan</p><h2 className="mt-1 line-clamp-2 text-[17px] font-black leading-tight tracking-[-.02em] text-[var(--so-text)]">{menuItem.name}</h2></div>
-            <span className="shrink-0 rounded-full bg-[var(--so-brand-soft)] px-3 py-1.5 text-[9px] font-black text-[var(--so-brand)]">Rp {finalUnitPrice.toLocaleString('id-ID')}</span>
+        </div>
+
+        <footer className="shrink-0 border-t border-[var(--so-border)] bg-[var(--so-surface)] px-4 pb-[max(.9rem,env(safe-area-inset-bottom))] pt-3">
+          <div className="flex items-center gap-3">
+            {allowQuantity && (
+              <div className="so-stepper">
+                <button type="button" aria-label="Kurangi porsi" disabled={quantity <= 1} onClick={() => setQuantity((q) => Math.max(1, q - 1))}><Minus className="h-4 w-4" /></button>
+                <span className="w-7 text-center text-[15px] font-extrabold tabular-nums">{quantity}</span>
+                <button type="button" aria-label="Tambah porsi" disabled={quantity >= 20} onClick={() => setQuantity((q) => Math.min(20, q + 1))}><Plus className="h-4 w-4" /></button>
+              </div>
+            )}
+            <button type="button" onClick={handleSave} className="so-primary-button min-h-[3.1rem] flex-1 justify-between px-5">
+              <span>{initialSelectedCondiments.length ? 'Simpan perubahan' : 'Tambah'}</span>
+              <span className="opacity-60">·</span>
+              <span data-price>Rp {lineTotal.toLocaleString('id-ID')}</span>
+            </button>
           </div>
-        </header>
-        <div className="flex-1 space-y-2.5 overflow-y-auto px-3.5 pb-4 pt-2.5 scrollbar-thin sm:px-4">{renderConfigurationContent()}</div>
-        <footer className="shrink-0 border-t border-[var(--so-border)] bg-white p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))]"><button type="button" onClick={handleSave} className="so-primary-button">Tambahkan · Rp {finalUnitPrice.toLocaleString('id-ID')}</button></footer>
+          {allowQuantity && quantity > 1 && <p className="mt-2 text-center text-[11.5px] font-medium text-[var(--so-text-muted)]">{quantity} porsi dengan pilihan yang sama. Beda isian? Tambahkan terpisah.</p>}
+        </footer>
       </section>
     </div>
   );
