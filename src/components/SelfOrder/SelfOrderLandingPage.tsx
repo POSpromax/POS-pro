@@ -1263,7 +1263,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
         {activeStep === 'ORDER_SUCCESS' && (
           <main className={`min-h-[100dvh] bg-[var(--so-canvas)] px-[18px] pb-8 pt-5 sm:px-5 ${stepMotion}`}>
-            <section className="relative overflow-hidden rounded-[1.8rem] bg-[var(--so-text)] p-5 text-white shadow-[0_20px_55px_rgba(28,28,30,.18)]"><span className="absolute inset-x-0 top-0 h-1 bg-[var(--so-brand)]" />
+            <section className="relative overflow-hidden rounded-[1.8rem] bg-[var(--so-ink)] p-5 text-white shadow-[0_20px_55px_rgba(28,28,30,.18)]"><span className="absolute inset-x-0 top-0 h-1 bg-[var(--so-brand)]" />
               <div className="flex items-start justify-between gap-4"><span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-400 text-[#173020] so-success-pop"><Check className="h-7 w-7 stroke-[3]" /></span><span className="rounded-full border border-white/10 bg-white/[.08] px-3 py-1.5 text-[11px] font-extrabold text-white/65">{liveSubmittedOrder?.orderNumber}</span></div>
               <p className="mt-5 text-[11px] font-extrabold text-emerald-300">Pesanan diterima</p><h2 className="mt-1 text-[25px] font-extrabold tracking-[-.04em]">Pesanan berhasil!</h2><p className="mt-2 text-[12px] font-medium leading-relaxed text-white/58">Pesanan sudah masuk ke {currentBranch.name}. Silakan tetap di meja dan pantau statusnya.</p>
               <div className="mt-5 grid grid-cols-2 gap-2"><div className="rounded-2xl border border-white/10 bg-white/[.07] p-3"><p className="text-[10px] font-extrabold text-white/35">Order</p><p className="mt-1 text-[12px] font-extrabold text-[var(--so-brand-weak)]">{liveSubmittedOrder?.orderNumber}</p></div><div className="rounded-2xl border border-white/10 bg-white/[.07] p-3"><p className="text-[10px] font-extrabold text-white/35">Meja</p><p className="mt-1 text-[12px] font-extrabold text-[var(--so-brand-weak)]">{selectedTable}</p></div></div>
@@ -1334,6 +1334,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         onShowToast={toast}
         visualMode="SELF_ORDER"
         allowQuantity={!editingCartItemId}
+        darkMode={isDarkTheme}
       />
     </div>
   );

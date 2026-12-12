@@ -261,7 +261,7 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
   justify-content: center;
   border: 1px solid var(--so-border);
   border-radius: .95rem;
-  background: #fff;
+  background: var(--so-surface);
   color: var(--so-text-soft);
   box-shadow: 0 2px 6px rgb(15 23 42 / 5%);
   transition: transform 150ms var(--so-spring-out), border-color 150ms ease, background 150ms ease;
@@ -285,7 +285,7 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
   overflow: hidden;
   border: 1.5px solid var(--so-border);
   border-radius: 1.1rem;
-  background: #fff;
+  background: var(--so-surface);
   padding-inline: .95rem;
   transition: border-color 170ms ease, box-shadow 170ms ease, transform 170ms var(--so-spring-out);
 }
@@ -433,7 +433,7 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
   gap: .5rem;
   border: 1px solid var(--so-border);
   border-radius: 1.2rem;
-  background: #fff;
+  background: var(--so-surface);
   padding: .75rem;
   color: var(--so-text-soft);
   font-size: .58rem;
@@ -442,7 +442,7 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
   box-shadow: 0 2px 8px rgb(15 23 42 / 4%);
   transition: transform 150ms var(--so-spring-out), border-color 150ms ease, background 150ms ease;
 }
-.theme-self-order .so-action-card:hover { border-color: var(--so-brand-weak); background: #fffdfb; }
+.theme-self-order .so-action-card:hover { border-color: var(--so-brand-weak); background: color-mix(in srgb, var(--so-brand) 6%, var(--so-surface)); }
 .theme-self-order .so-action-card:active { transform: scale3d(.96, .96, 1); }
 
 .theme-self-order .so-step-progress {
@@ -464,7 +464,7 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
 }
 .theme-self-order .so-tint-card {
   border-color: color-mix(in srgb, var(--so-brand) 20%, var(--so-border));
-  background: linear-gradient(180deg, #fff 0%, #fff 78%, color-mix(in srgb, var(--so-brand-soft) 42%, #fff) 100%);
+  background: linear-gradient(180deg, var(--so-surface) 0%, var(--so-surface) 78%, color-mix(in srgb, var(--so-brand-soft) 42%, var(--so-surface)) 100%);
 }
 .theme-self-order .so-section-accent {
   position: relative;
@@ -599,6 +599,28 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
 .theme-self-order.so-dark .text-\[\#111215\],
 .theme-self-order.so-dark .text-slate-900 { color: var(--so-text) !important; }
 .theme-self-order.so-dark .border-slate-200 { border-color: var(--so-border) !important; }
+/* Kartu status (emerald/amber/rose) tetap terbaca: tint gelap + teks terang. */
+.theme-self-order.so-dark .bg-emerald-50,
+.theme-self-order.so-dark .bg-emerald-50\/70,
+.theme-self-order.so-dark .bg-emerald-50\/85,
+.theme-self-order.so-dark .bg-emerald-50\/90 { background-color: color-mix(in srgb, #10b981 15%, var(--so-surface)) !important; }
+.theme-self-order.so-dark .border-emerald-100,
+.theme-self-order.so-dark .border-emerald-200,
+.theme-self-order.so-dark .border-emerald-300 { border-color: color-mix(in srgb, #10b981 36%, var(--so-border)) !important; }
+.theme-self-order.so-dark .text-emerald-600,
+.theme-self-order.so-dark .text-emerald-700,
+.theme-self-order.so-dark .text-emerald-800,
+.theme-self-order.so-dark .text-emerald-900,
+.theme-self-order.so-dark .text-emerald-950 { color: #6ee7b7 !important; }
+.theme-self-order.so-dark .text-emerald-800\/70,
+.theme-self-order.so-dark .text-emerald-800\/80 { color: #a7f3d0 !important; }
+.theme-self-order.so-dark .bg-amber-50 { background-color: color-mix(in srgb, #f59e0b 16%, var(--so-surface)) !important; }
+.theme-self-order.so-dark .bg-rose-50 { background-color: color-mix(in srgb, #f43f5e 16%, var(--so-surface)) !important; }
+.theme-self-order.so-dark .border-rose-200 { border-color: color-mix(in srgb, #f43f5e 34%, var(--so-border)) !important; }
+.theme-self-order.so-dark .text-rose-600,
+.theme-self-order.so-dark .text-rose-700,
+.theme-self-order.so-dark .text-rose-800 { color: #fda4af !important; }
+.theme-self-order.so-dark .focus\:bg-white:focus { background-color: var(--so-surface) !important; }
 .theme-self-order.so-dark .so-link-chip { color: color-mix(in srgb, var(--chip, #94a3b8) 55%, white); }
 
 @media (prefers-reduced-motion: reduce) {
