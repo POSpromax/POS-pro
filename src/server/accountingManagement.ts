@@ -232,6 +232,27 @@ async function managedBranchIds(actorId: string, tenantId: string, admin: Supaba
     .in('id', ids);
   return (branches || []).map((b: any) => ({ id: b.id, name: b.name }));
 }
+// PostgREST membatasi satu permintaan ke 1000 baris. Tanpa paginasi, rekomendasi
+// hanya membaca 1000 order pertama / 1000 jurnal pertama: penjualan terbaru
+// hilang dan sumber lama yang sudah dijurnal dianggap belum dijurnal sehingga
+// rekomendasinya muncul lagi. Helper ini membaca SEMUA halaman.
+const RECOMMENDATION_PAGE_SIZE = 1000;
+const RECOMMENDATION_MAX_PAGES = 100;
+async function fetchAllRecommendationRows<T>(
+  factory: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (let page = 0; page < RECOMMENDATION_MAX_PAGES; page += 1) {
+    const from = page * RECOMMENDATION_PAGE_SIZE;
+    const { data, error } = await factory(from, from + RECOMMENDATION_PAGE_SIZE - 1);
+    if (error) throw error;
+    const batch = data || [];
+    rows.push(...batch);
+    if (batch.length < RECOMMENDATION_PAGE_SIZE) break;
+  }
+  return rows;
+}
+
 // Menyusun rekomendasi jurnal dari transaksi yang BELUM dijurnal pada periode:
 // penjualan (agregat per hari), biaya/pemasukan (per catatan), gaji (per periode).
 async function buildRecommendations(
@@ -245,24 +266,46 @@ async function buildRecommendations(
   const rangeFrom = `${addDays(start, -1)}T00:00:00.000Z`;
   const rangeTo = `${addDays(end, 1)}T23:59:59.999Z`;
 
-  const [postedRes, ordersRes, expenseRes, payrollRes] = await Promise.all([
-    admin.from('journal_entries').select('source_id').eq('branch_id', branchId).eq('status', 'POSTED').not('source_id', 'is', null),
-    admin.from('orders').select('id,created_at,payment_method,total_amount,subtotal_amount,discount_amount,notes')
+  const [postedRows, ordersRows, expenseRows, payrollRows] = await Promise.all([
+    fetchAllRecommendationRows<any>((from, to) => admin
+      .from('journal_entries')
+      .select('source_id')
+      .eq('branch_id', branchId)
+      .eq('status', 'POSTED')
+      .not('source_id', 'is', null)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to)),
+    fetchAllRecommendationRows<any>((from, to) => admin
+      .from('orders')
+      .select('id,created_at,payment_method,total_amount,subtotal_amount,discount_amount,notes')
       .eq('branch_id', branchId).eq('payment_status', 'PAID').neq('status', 'CANCELLED')
-      .gte('created_at', rangeFrom).lte('created_at', rangeTo),
-    admin.from('expense_income_records').select('id,record_type,amount,description,created_at')
-      .eq('branch_id', branchId).gte('created_at', rangeFrom).lte('created_at', rangeTo),
+      .gte('created_at', rangeFrom).lte('created_at', rangeTo)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to)),
+    fetchAllRecommendationRows<any>((from, to) => admin
+      .from('expense_income_records')
+      .select('id,record_type,amount,description,created_at')
+      .eq('branch_id', branchId).gte('created_at', rangeFrom).lte('created_at', rangeTo)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to)),
     admin.from('payroll_snapshots').select('net_salary,staff_name').eq('branch_id', branchId).eq('period', period),
   ]);
+  const payrollData = (payrollRows as any)?.data || [];
 
-  const journalPosted = new Set((postedRes.data || []).map((r: any) => r.source_id));
+  const journalPosted = new Set((postedRows).map((r: any) => r.source_id));
   // Rekomendasi yang pernah DIABAIKAN diperlakukan sama seperti yang sudah
   // diposting: tidak ditawarkan lagi. Bedanya, pengabaian bisa dibatalkan lewat
   // RESTORE_RECOMMENDATION sehingga rekomendasinya muncul kembali.
-  const { data: dismissedRows } = await admin
+  const dismissedRows = await fetchAllRecommendationRows<any>((from, to) => admin
     .from('journal_recommendation_dismissals')
     .select('source_id')
-    .eq('branch_id', branchId);
+    .eq('branch_id', branchId)
+    .order('dismissed_at', { ascending: true })
+    .order('id', { ascending: true })
+    .range(from, to));
   const dismissed = new Set<string>();
   (dismissedRows || []).forEach((row: any) => dismissed.add(row.source_id));
   // `posted` = sumber yang tidak boleh ditawarkan lagi (jurnal + pengabaian).
@@ -274,7 +317,7 @@ async function buildRecommendations(
   //     sebagai penghasilan kotor sementara agar dapat dikoreksi per merchant sebelum posting.
   const byDay = new Map<string, { cash: number; nonCash: number }>();
   const byMerchantDay = new Map<string, { dateKey: string; channel: OnlineMerchantCode; gross: number; count: number }>();
-  (ordersRes.data || []).forEach((row: any) => {
+  (ordersRows).forEach((row: any) => {
     const dateKey = localDateKey(row.created_at, timeZone);
     if (dateKey.slice(0, 7) !== period) return;
     const total = Number(row.total_amount || 0);
@@ -339,7 +382,7 @@ async function buildRecommendations(
     });
 
   // 2) Biaya & pemasukan operasional (per catatan).
-  (expenseRes.data || []).forEach((row: any) => {
+  (expenseRows).forEach((row: any) => {
     const dateKey = localDateKey(row.created_at, timeZone);
     if (dateKey.slice(0, 7) !== period) return;
     const amount = Number(row.amount || 0);
@@ -370,7 +413,7 @@ async function buildRecommendations(
   // Menjurnalnya lagi berarti menghitung biaya yang sama dua kali.
 
   // 3) Gaji: agregat snapshot payroll periode ini (kredit Kas).
-  const snaps = payrollRes.data || [];
+  const snaps = payrollData;
   if (snaps.length > 0) {
     const sourceId = `PAYROLL:${period}`;
     if (!posted.has(sourceId)) {
@@ -405,10 +448,10 @@ async function buildRecommendations(
     rec.id = `${rec.branchId}:${rec.id}`;
   });
 
-  const salesSourceIds = [
-    ...[...byDay.keys()].map((dateKey) => `SALES:${dateKey}`),
-    ...[...byMerchantDay.values()].map((entry) => `SALES_MERCHANT:${entry.channel}:${entry.dateKey}`),
-  ];
+  const offlineSalesSourceIds = [...byDay.keys()].map((dateKey) => `SALES:${dateKey}`);
+  const merchantSalesSourceIds = [...byMerchantDay.values()]
+    .map((entry) => `SALES_MERCHANT:${entry.channel}:${entry.dateKey}`);
+  const salesSourceIds = [...offlineSalesSourceIds, ...merchantSalesSourceIds];
   const salesRecommendations = recommendations.filter(
     (rec) => rec.kind === 'SALES' || rec.kind === 'MERCHANT_SALES',
   ).length;
@@ -418,9 +461,9 @@ async function buildRecommendations(
     // Diagnostik dipakai layar akuntansi untuk menjelaskan MENGAPA daftar kosong
     // (mis. semua sudah dijurnal vs semua diabaikan), bukan sekadar "tidak ada".
     diagnostics: {
-      paidOrders: (ordersRes.data || []).length,
-      expenses: (expenseRes.data || []).length,
-      payrollStaff: (payrollRes.data || []).length,
+      paidOrders: (ordersRows).length,
+      expenses: (expenseRows).length,
+      payrollStaff: (payrollData).length,
       postedSources: journalPosted.size,
       dismissedSources: dismissed.size,
       // Rincian penjualan: bila PENDAPATAN tidak muncul, angka ini menjelaskan
@@ -429,6 +472,15 @@ async function buildRecommendations(
       salesRecommendations,
       salesJournaled: salesSourceIds.filter((sourceId) => journalPosted.has(sourceId)).length,
       salesDismissed: salesSourceIds.filter((sourceId) => dismissed.has(sourceId)).length,
+      // Pisahkan offline vs merchant agar tidak menyimpulkan "hanya merchant".
+      offlineSalesDays: offlineSalesSourceIds.length,
+      offlineSalesRecommendations: recommendations.filter((rec) => rec.kind === 'SALES').length,
+      offlineSalesJournaled: offlineSalesSourceIds.filter((sourceId) => journalPosted.has(sourceId)).length,
+      offlineSalesDismissed: offlineSalesSourceIds.filter((sourceId) => dismissed.has(sourceId)).length,
+      merchantSalesDays: merchantSalesSourceIds.length,
+      merchantSalesRecommendations: recommendations.filter((rec) => rec.kind === 'MERCHANT_SALES').length,
+      merchantSalesJournaled: merchantSalesSourceIds.filter((sourceId) => journalPosted.has(sourceId)).length,
+      merchantSalesDismissed: merchantSalesSourceIds.filter((sourceId) => dismissed.has(sourceId)).length,
     },
   };
 }

@@ -119,6 +119,14 @@ export interface RecommendationBranchDiagnostics {
   salesRecommendations?: number;
   salesJournaled?: number;
   salesDismissed?: number;
+  offlineSalesDays?: number;
+  offlineSalesRecommendations?: number;
+  offlineSalesJournaled?: number;
+  offlineSalesDismissed?: number;
+  merchantSalesDays?: number;
+  merchantSalesRecommendations?: number;
+  merchantSalesJournaled?: number;
+  merchantSalesDismissed?: number;
   coaAccounts?: number;
 }
 

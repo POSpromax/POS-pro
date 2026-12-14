@@ -1193,8 +1193,8 @@ function RecommendTab({ recs, loading, accounts, postingId, diagnostics, dismiss
               <p key={branch.branchId} className="text-[10px] font-semibold text-[var(--text-secondary)]">
                 <span className="font-black">{branch.branchName || branch.branchId}</span>
                 {' · '}{branch.paidOrders || 0} order PAID
-                {' · '}penjualan: {branch.salesJournaled || 0} sumber sudah dijurnal, {branch.salesDismissed || 0} diabaikan
-                {' · '}{branch.salesRecommendations || 0} rekomendasi penjualan aktif
+                {' · '}offline: {branch.offlineSalesRecommendations || 0} aktif / {branch.offlineSalesJournaled || 0} dijurnal / {branch.offlineSalesDismissed || 0} diabaikan
+                {' · '}merchant: {branch.merchantSalesRecommendations || 0} aktif / {branch.merchantSalesJournaled || 0} dijurnal / {branch.merchantSalesDismissed || 0} diabaikan
                 {branch.coaAccounts === 0 && <span className="font-black text-rose-600"> · COA belum disiapkan</span>}
               </p>
             ))}

@@ -79,6 +79,7 @@ sehingga tidak ada jalan memulihkannya.
 | 3 | Mengabaikan/mengarsipkan dari mode gabungan memakai **cabang aktif**, bukan cabang asal rekomendasi | `dismissRecommendation(currentBranch.id, rec)` | Rekomendasi BGR-02 bisa “hilang” karena tertahan di BGR-01 (atau sebaliknya) |
 | 4 | Jurnal pada mode gabungan masih dibaca satu cabang | `journal_entries ... .eq('branch_id', branchId)` sementara COA `.in(branchIds)` | Buku besar/jurnal gabungan mencampur saldo semua cabang dengan mutasi satu cabang |
 | 5 | Tidak ada penjelasan ketika pendapatan tidak muncul | diagnostik hanya total order/biaya | Tidak bisa membedakan: belum ada order PAID, sudah dijurnal, atau diabaikan |
+| 6 | **Batas 1000 baris PostgREST** pada query sumber rekomendasi | `orders`, `journal_entries` (POSTED), `expense_income_records`, dan riwayat pengabaian dibaca tanpa paginasi | Hanya 1000 order/jurnal pertama yang dibaca: penjualan **terbaru** tidak ikut dihitung, dan sumber lama yang sudah dijurnal di luar 1000 baris dianggap belum dijurnal sehingga **rekomendasi lama muncul lagi** |
 
 ### Perbaikan
 
@@ -95,6 +96,13 @@ sehingga tidak ada jalan memulihkannya.
    Bila pendapatan tidak muncul, baris ini menjelaskan penyebabnya.
 5. Cabang tanpa COA ditandai merah **“COA belum disiapkan”** — rekomendasi bisa
    dihitung tetapi posting akan gagal sampai COA di-seed untuk cabang itu.
+6. **Paginasi penuh** untuk jurnal POSTED, order PAID, beban/pemasukan, dan
+   riwayat pengabaian (`fetchAllRecommendationRows`, 1000 baris per halaman).
+   Ini memperbaiki dua gejala sekaligus: penjualan terbaru tidak lagi hilang
+   karena terpotong, dan rekomendasi lama yang sudah diposting tidak muncul lagi.
+7. Diagnostik penjualan dipisah **offline** dan **merchant** (aktif / sudah
+   dijurnal / diabaikan per jenis), sehingga “hanya merchant yang muncul”
+   langsung terlihat penyebabnya.
 
 ### Cara memastikan pendapatan BGR-01/BGR-02
 
