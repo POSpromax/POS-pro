@@ -260,6 +260,10 @@ export async function handleHrRequest(
     if (!payload.leaveType || !LEAVE_TYPES.has(payload.leaveType)) return fail(400, 'Jenis izin tidak valid');
     if (!payload.startDate || !payload.endDate || payload.endDate < payload.startDate) return fail(400, 'Rentang tanggal tidak valid');
     if (!payload.reason || payload.reason.trim().length < 5) return fail(400, 'Keterangan minimal 5 karakter');
+    // Izin sakit tanpa bukti tidak bisa dipertanggungjawabkan saat sengketa gaji.
+    if (payload.leaveType === 'SICK' && !payload.attachmentUrl) {
+      return fail(400, 'Bukti (foto surat/foto kondisi) wajib dilampirkan untuk izin sakit');
+    }
     const { data, error } = await admin.from('leave_requests').insert({
       tenant_id: profile.tenant_id,
       branch_id: payload.branchId,
@@ -281,6 +285,18 @@ export async function handleHrRequest(
     if (!Number.isFinite(amount) || amount <= 0) return fail(400, 'Nominal kasbon tidak valid');
     if (!payload.reason || payload.reason.trim().length < 3) return fail(400, 'Keterangan kasbon minimal 3 karakter');
     const deductMonth = safePeriod(payload.deductMonth) ? payload.deductMonth! : new Date().toISOString().slice(0, 7);
+    // Kasbon yang menunjuk periode yang sudah dibayar/dikunci tidak akan pernah
+    // dipotong otomatis dan menyisakan piutang yang tak terlihat di payroll.
+    const { data: deductPeriod } = await admin
+      .from('payroll_periods')
+      .select('status')
+      .eq('tenant_id', profile.tenant_id)
+      .eq('branch_id', payload.branchId)
+      .eq('period', deductMonth)
+      .maybeSingle();
+    if (deductPeriod && ['PAID', 'LOCKED'].includes(String(deductPeriod.status))) {
+      return fail(409, `Periode potong ${deductMonth} sudah ${deductPeriod.status === 'PAID' ? 'dibayar' : 'dikunci'}; pilih bulan berikutnya`);
+    }
     const [{ data: targetMembership }, { data: payrollProfile }] = await Promise.all([
       admin.from('branch_members').select('user_id').eq('branch_id', payload.branchId).eq('user_id', targetUserId).eq('is_active', true).maybeSingle(),
       admin.from('payroll_profiles').select('base_salary').eq('branch_id', payload.branchId).eq('user_id', targetUserId).maybeSingle(),
@@ -308,6 +324,15 @@ export async function handleHrRequest(
     if (!isManagement) return fail(403, 'Hanya manajemen yang dapat meninjau izin');
     if (!payload.requestId || !UUID_PATTERN.test(payload.requestId)) return fail(400, 'Pengajuan tidak valid');
     if (!payload.status || !['APPROVED', 'REJECTED'].includes(payload.status)) return fail(400, 'Status tinjauan tidak valid');
+    // Pemisahan tugas: pengaju tidak boleh menyetujui pengajuannya sendiri.
+    const { data: leaveRow } = await admin
+      .from('leave_requests')
+      .select('user_id')
+      .eq('id', payload.requestId)
+      .eq('branch_id', payload.branchId)
+      .maybeSingle();
+    if (!leaveRow) return fail(404, 'Pengajuan tidak ditemukan');
+    if (leaveRow.user_id === actorId) return fail(403, 'Pengajuan sendiri tidak boleh disetujui sendiri; minta atasan lain meninjau');
     const { data, error } = await admin.from('leave_requests').update({
       status: payload.status,
       reviewer_user_id: actorId,
@@ -323,6 +348,15 @@ export async function handleHrRequest(
     if (!isManagement) return fail(403, 'Hanya manajemen yang dapat meninjau kasbon');
     if (!payload.kasbonId || !UUID_PATTERN.test(payload.kasbonId)) return fail(400, 'Kasbon tidak valid');
     if (!payload.status || !['APPROVED', 'REJECTED'].includes(payload.status)) return fail(400, 'Status kasbon tidak valid');
+    // Pemisahan tugas: pemohon kasbon tidak boleh mengesahkan kasbonnya sendiri.
+    const { data: advanceRow } = await admin
+      .from('staff_advances')
+      .select('user_id')
+      .eq('id', payload.kasbonId)
+      .eq('branch_id', payload.branchId)
+      .maybeSingle();
+    if (!advanceRow) return fail(404, 'Kasbon tidak ditemukan');
+    if (advanceRow.user_id === actorId) return fail(403, 'Kasbon sendiri tidak boleh disetujui sendiri; minta atasan lain meninjau');
     const { data, error } = await admin.from('staff_advances').update({
       status: payload.status,
       reviewed_by: actorId,

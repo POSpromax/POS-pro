@@ -72,6 +72,7 @@ async function replaceSchedules(
     .delete()
     .eq('tenant_id', tenantId)
     .eq('user_id', userId)
+    .in('branch_id', branchIds)
     .is('effective_date', null);
   if (deleteError) throw deleteError;
   if (!payload.shiftStart || !payload.shiftEnd) return;

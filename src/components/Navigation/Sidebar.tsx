@@ -30,6 +30,8 @@ interface SidebarProps {
   accessRule?: AccessControlRule;
   menuOpen: boolean;
   onMenuOpenChange: (open: boolean) => void;
+  /** Sembunyikan launcher saat modal pembayaran/meja/printer terbuka agar tidak menutupi aksi. */
+  suspended?: boolean;
 }
 
 interface NavigationItem {
@@ -69,6 +71,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   accessRule,
   menuOpen,
   onMenuOpenChange,
+  suspended = false,
 }) => {
   const quickAccessRef = useRef<HTMLDivElement>(null);
   const isOwnerMode = systemPortal === 'OWNER';
@@ -115,7 +118,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   );
 
   return (
-    <div ref={quickAccessRef} className="pointer-events-none fixed bottom-3 left-3 z-[80] flex flex-col items-start gap-2 md:bottom-4 md:left-4 font-sans select-none">
+    <div ref={quickAccessRef} className={`pointer-events-none fixed bottom-3 left-3 z-[80] flex flex-col items-start gap-2 md:bottom-4 md:left-4 font-sans select-none ${suspended ? 'hidden' : ''}`}>
       <div
         id="quick-access-menu"
         className={`flex w-[224px] flex-row-reverse flex-wrap-reverse items-center justify-end gap-2 overflow-visible rounded-2xl border border-slate-200 bg-white/95 p-2 shadow-2xl backdrop-blur-xl transition-all duration-200 md:w-auto md:flex-col-reverse md:flex-nowrap ${

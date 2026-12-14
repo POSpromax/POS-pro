@@ -2646,7 +2646,7 @@ export default function App() {
     const selfOrderTables = tables.filter((table) => table.branchId === selfOrderBranch.id);
     const selfOrderOrders = orders.filter((order) => !order.branchId || order.branchId === selfOrderBranch.id);
     return (
-      <div className="relative flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#fff7ed]">
+      <div className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-[#fff7ed]">
         {/* Cashier return floating bar if logged in as cashier */}
         {!isSelfOrderUrlParam && (
           <div className="bg-white border-b border-[var(--panel-border)] px-4 py-2 flex items-center justify-between text-xs text-[var(--text-secondary)] z-50">
@@ -2683,7 +2683,7 @@ export default function App() {
 
   if (!isSessionValidated) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-[#F5F5F4]">
+      <div className="flex h-screen h-[100dvh] w-full items-center justify-center bg-[#F5F5F4]">
         <RouteFallback />
       </div>
     );
@@ -2824,7 +2824,7 @@ export default function App() {
     : [currentBranch];
 
   return (
-    <div className="app-shell flex h-screen w-screen overflow-hidden font-sans antialiased">
+    <div className="app-shell flex h-screen h-[100dvh] w-full overflow-hidden font-sans antialiased">
       <PWAUpdatePrompt />
       <AudioUnlockPill enabled={profile.soundNotificationsEnabled !== false} />
       {toastNotification && (
@@ -2857,6 +2857,7 @@ export default function App() {
         accessRule={activeAccessRule}
         menuOpen={isQuickAccessMenuOpen}
         onMenuOpenChange={setIsQuickAccessMenuOpen}
+        suspended={isPaymentModalOpen || isQuickTableModalOpen || isQrPrintOpen || isPrinterModalOpen || isTableManagementOpen || isSelfOrderModalOpen}
       />
 
       {/* Main App Canvas */}
