@@ -4,10 +4,12 @@ const config: CapacitorConfig = {
   appId: 'app.pospro.terminal',
   appName: 'POS-PRO',
   webDir: 'dist',
-  // MODE A — shell tipis memuat web produksi; seluruh fitur/UX auto-update dari
-  // Vercel tanpa build APK ulang. Untuk offline/bundel lokal, hapus blok server.
+  // MODE A — shell tipis memuat web produksi (VPS, database db-pos.ggsupply.id);
+  // fitur/UX auto-update tanpa build APK ulang. JANGAN arahkan ke
+  // pos-pro-eight.vercel.app: deployment itu masih memakai Supabase cloud lama,
+  // sehingga data di APK tampak hilang. Untuk offline/bundel lokal, hapus blok server.
   server: {
-    url: 'https://pos-pro-eight.vercel.app',
+    url: 'https://pos.ggsupply.id',
     androidScheme: 'https',
   },
   android: {
