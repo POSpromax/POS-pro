@@ -31,6 +31,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
         registerPlugin(PosPrinterPlugin.class);
+        registerPlugin(PosNotifyPlugin.class);
         super.onCreate(savedInstanceState);
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

@@ -460,10 +460,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   };
 
   return (
-    <div className="ui-surface flex flex-1 flex-col overflow-y-auto p-4 font-sans select-none md:p-6 text-[var(--text-primary)]">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+    <div className="ui-surface flex flex-1 flex-col overflow-y-auto overscroll-contain px-4 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] font-sans select-none md:p-6 text-[var(--text-primary)]">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 md:mb-6 md:gap-4">
         <div>
-          <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight text-[var(--text-primary)]">
+          <h1 className="flex items-center gap-2 text-xl font-extrabold tracking-tight text-[var(--text-primary)] md:text-2xl">
             <UserCheck className="h-7 w-7 text-[var(--primary-hover)]" />
             Presensi Karyawan
           </h1>
@@ -471,9 +471,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             {terminalMode ? 'Terminal absensi aktif.' : ownerManagementOnly ? 'Mode manajemen — akun Owner tidak dicatat sebagai staff absensi.' : 'Masukkan PIN 6-digit — sistem otomatis mengenali identitas Anda.'}
           </p>
         </div>
-        <div className="flex items-center gap-3 rounded-2xl border border-[var(--panel-border)] bg-white px-4 py-2 shadow-sm">
+        <div className="flex w-full items-center gap-3 rounded-2xl border border-[var(--panel-border)] bg-white px-4 py-2.5 shadow-sm sm:w-auto">
           <Clock className="h-5 w-5 text-[var(--primary-hover)]" />
-          <div className="text-right">
+          <div className="ml-auto text-right sm:ml-0">
             <p className="font-mono text-lg font-black leading-none tracking-tight text-[var(--text-primary)] tabular-nums">
               {nowTs.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
             </p>
@@ -484,7 +484,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 md:gap-6 lg:grid-cols-3">
         <div className="flex flex-col gap-4">
           {ownerManagementOnly ? (
             <div className="rounded-2xl border border-blue-200 bg-blue-50 p-6 shadow-sm">
@@ -528,16 +528,16 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                     type="button"
                     onClick={() => handlePinKey(d)}
                     disabled={isVerifying}
-                    className="h-12 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-main)] text-lg font-bold text-[var(--text-primary)] transition hover:border-[var(--primary-border)] hover:bg-[var(--primary-soft)] active:bg-[var(--primary)] active:text-white disabled:opacity-40 cursor-pointer"
+                    className="h-14 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-main)] text-xl font-bold sm:h-12 sm:text-lg text-[var(--text-primary)] transition hover:border-[var(--primary-border)] hover:bg-[var(--primary-soft)] active:bg-[var(--primary)] active:text-white disabled:opacity-40 cursor-pointer"
                   >{d}</button>
                 ))}
                 <button type="button" onClick={() => { setPinInput(''); setPinError(''); }} disabled={isVerifying}
-                  className="h-12 rounded-2xl bg-[var(--surface-secondary)] text-[11px] font-bold text-[var(--text-tertiary)] disabled:opacity-40 cursor-pointer hover:bg-[var(--panel-border)]">HAPUS</button>
+                  className="h-14 rounded-2xl bg-[var(--surface-secondary)] text-[13px] font-bold text-[var(--text-tertiary)] sm:h-12 disabled:opacity-40 cursor-pointer hover:bg-[var(--panel-border)]">Hapus</button>
                 <button type="button" onClick={() => handlePinKey('0')} disabled={isVerifying}
-                  className="h-12 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-main)] text-lg font-bold text-[var(--text-primary)] transition hover:border-[var(--primary-border)] hover:bg-[var(--primary-soft)] active:bg-[var(--primary)] active:text-white disabled:opacity-40 cursor-pointer">0</button>
+                  className="h-14 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-main)] text-xl font-bold sm:h-12 sm:text-lg text-[var(--text-primary)] transition hover:border-[var(--primary-border)] hover:bg-[var(--primary-soft)] active:bg-[var(--primary)] active:text-white disabled:opacity-40 cursor-pointer">0</button>
                 <button type="button" onClick={() => { setPinInput((v) => v.slice(0, -1)); setPinError(''); }} disabled={isVerifying}
-                  className="h-12 rounded-2xl bg-[var(--primary)] text-white flex items-center justify-center disabled:opacity-40 cursor-pointer hover:bg-[var(--primary-pressed)]">
-                  <Delete className="w-4 h-4" />
+                  className="h-14 sm:h-12 rounded-2xl bg-[var(--primary)] text-white flex items-center justify-center disabled:opacity-40 cursor-pointer hover:bg-[var(--primary-pressed)]">
+                  <Delete className="w-5 h-5" />
                 </button>
               </div>
               <p className="text-center text-[11px] font-bold text-[var(--text-tertiary)]">PIN bersifat unik per karyawan</p>
@@ -567,7 +567,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
               <div className={`rounded-2xl border p-3.5 ${profile.isAttendanceEnabled !== false ? 'border-[var(--primary-border)] bg-[var(--primary-soft)]' : 'border-[var(--panel-border)] bg-[var(--surface-secondary)]'}`}>
                 <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-tertiary)]">Aksi Berikutnya</p>
-                <p className="mt-1 text-sm font-bold text-[var(--text-primary)]">{clockType === 'CLOCK_IN' ? 'CLOCK IN - Masuk Kerja' : 'CLOCK OUT - Selesai Kerja'}</p>
+                <p className="mt-1 text-sm font-bold text-[var(--text-primary)]">{clockType === 'CLOCK_IN' ? 'Clock in · masuk kerja' : 'Clock out · selesai kerja'}</p>
                 <p className="mt-0.5 text-[11px] font-bold text-[var(--text-secondary)]">Toleransi {profile.latenessToleranceMinutes || 0} menit keterlambatan</p>
               </div>
 
@@ -645,7 +645,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                               setIsGpsValid(false);
                               setGpsMessage('Titik absen diganti — verifikasi ulang GPS.');
                             }}
-                            className={`rounded-full border px-3 py-1.5 text-[11px] font-bold transition ${selectedLocationId === location.id ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary-text)]' : 'border-[var(--panel-border)] bg-white text-[var(--text-secondary)]'}`}
+                            className={`min-h-10 rounded-full border px-3.5 py-2 text-[12px] font-bold transition active:scale-[.97] ${selectedLocationId === location.id ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary-text)]' : 'border-[var(--panel-border)] bg-white text-[var(--text-secondary)]'}`}
                           >
                             <MapPin className="mr-1 inline h-3 w-3" />{location.label} · {location.radiusMeters} m
                           </button>
@@ -771,10 +771,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 {uploadMessage && <p className="text-[11px] font-extrabold text-[var(--primary-text)]">{uploadMessage}</p>}
               </div>
 
-              <button onClick={handleClockAction} disabled={!configReady || profile.isAttendanceEnabled === false || !hasEligibleIdentity || isSubmitting || isVerifyingGps || (profile.requireSelfiePhoto && !selfieFile) || (profile.requireGpsActive && !isGpsValid)}
-                className="w-full rounded-full bg-gradient-to-r from-[var(--primary)] to-[var(--primary-light)] hover:from-[var(--primary-solid)] hover:to-[var(--primary-light)] py-3.5 text-xs font-bold text-white transition-all shadow-[var(--shadow-md)] active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer">
-                {isSubmitting ? 'MENYIMPAN PRESENSI...' : clockType === 'CLOCK_IN' ? 'CLOCK IN SEKARANG' : 'CLOCK OUT SEKARANG'}
-              </button>
+              <div className="sticky bottom-[max(.5rem,env(safe-area-inset-bottom))] z-10 -mx-1 rounded-full bg-white/80 p-1 backdrop-blur lg:static lg:mx-0 lg:bg-transparent lg:p-0 lg:backdrop-blur-none">
+                <button onClick={handleClockAction} disabled={!configReady || profile.isAttendanceEnabled === false || !hasEligibleIdentity || isSubmitting || isVerifyingGps || (profile.requireSelfiePhoto && !selfieFile) || (profile.requireGpsActive && !isGpsValid)}
+                  className={`min-h-14 w-full rounded-full py-3.5 text-[15px] font-extrabold text-white transition-all shadow-[var(--shadow-md)] active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer sm:min-h-12 sm:text-sm ${clockType === 'CLOCK_IN' ? 'bg-gradient-to-r from-[var(--primary)] to-[var(--primary-light)] hover:from-[var(--primary-solid)]' : 'bg-gradient-to-r from-slate-800 to-slate-700 hover:from-slate-900'}`}>
+                  {isSubmitting ? 'Menyimpan presensi…' : clockType === 'CLOCK_IN' ? 'Clock in sekarang' : 'Clock out sekarang'}
+                </button>
+              </div>
               {!configReady && (
                 <p className="text-center text-[10px] font-semibold text-amber-700">Memuat aturan absensi outlet...</p>
               )}

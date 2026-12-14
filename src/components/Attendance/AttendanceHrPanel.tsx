@@ -6,6 +6,7 @@ import {
 import type { AttendanceRecord, Branch, UserAccount } from '../../types/pos';
 import { uploadImage } from '../../services/cloudinaryMedia';
 import { ShiftSchedulePanel } from './ShiftSchedulePanel';
+import { AttendanceLocationsPanel } from './AttendanceLocationsPanel';
 import { cloudReadiness } from '../../lib/runtimeEnv';
 import {
   buildWhatsAppSlipUrl,
@@ -111,6 +112,22 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
   };
 
   useEffect(() => { void refresh(); }, [currentBranch.id, activeUser.id, scopeAll]);
+  // Notifikasi HR (lonceng header): buka tab yang relevan & muat ulang antrean.
+  useEffect(() => {
+    const onOpen = (event: Event) => {
+      const next = (event as CustomEvent<string>).detail;
+      if (next === 'LEAVE' || ((next === 'SCHEDULE' || next === 'PAYROLL') && canManage)) setTab(next);
+      else if (next) setTab('LEAVE');
+      void refresh();
+    };
+    const onRefresh = () => { void refresh(); };
+    window.addEventListener('hr:open-tab', onOpen);
+    window.addEventListener('hr:refresh', onRefresh);
+    return () => {
+      window.removeEventListener('hr:open-tab', onOpen);
+      window.removeEventListener('hr:refresh', onRefresh);
+    };
+  }, [currentBranch.id, scopeAll, canManage]);
   useEffect(() => { setHrConfigDraft(data.hrConfig || DEFAULT_HR_CONFIG); }, [data.hrConfig]);
   useEffect(() => {
     if (!slipStaff) return;
@@ -509,12 +526,20 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
       {error && <div className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs font-bold text-amber-800">{error}</div>}
 
       {tab === 'SCHEDULE' && canManage && (
-        <ShiftSchedulePanel
-          branchId={currentBranch.id}
-          branchName={currentBranch.name}
-          canManage={canManage}
-          onShowToast={onShowToast}
-        />
+        <>
+          <ShiftSchedulePanel
+            branchId={currentBranch.id}
+            branchName={currentBranch.name}
+            canManage={canManage}
+            onShowToast={onShowToast}
+          />
+          <AttendanceLocationsPanel
+            branchId={currentBranch.id}
+            branchName={currentBranch.name}
+            staffAccounts={staffAccounts}
+            onShowToast={onShowToast}
+          />
+        </>
       )}
 
       {tab === 'HISTORY' && <div className="space-y-5">

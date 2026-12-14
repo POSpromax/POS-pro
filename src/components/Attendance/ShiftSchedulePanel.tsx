@@ -99,6 +99,11 @@ export const ShiftSchedulePanel: React.FC<Props> = ({ branchId, branchName, canM
   }, [branchId, dates]);
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const onRefresh = () => { void load(); };
+    window.addEventListener("hr:refresh", onRefresh);
+    return () => window.removeEventListener("hr:refresh", onRefresh);
+  }, [load]);
 
   const openEditor = (userId: string, workDate: string, existing?: ShiftAssignment) => {
     const fallbackTemplate = data?.templates?.[0];

@@ -32,6 +32,8 @@ interface HeaderBarProps {
   isCondimentsEnabled?: boolean;
   onToggleCondiments?: () => void;
   onToggleQuickAccess?: () => void;
+  /** Elemen tambahan di ujung kanan header (mis. lonceng notifikasi HR). */
+  rightSlot?: React.ReactNode;
 }
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
@@ -63,6 +65,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   isCondimentsEnabled = true,
   onToggleCondiments,
   onToggleQuickAccess,
+  rightSlot,
 }) => {
   const [timeStr, setTimeStr] = useState('14.35');
   const [dateStr, setDateStr] = useState('RAB, 12 AGU 2025');
@@ -378,9 +381,12 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         </div>
       )}
 
+      {rightSlot && !(isOwnerMode && onSwitchPortal) && <div className="ml-2 flex shrink-0 items-center">{rightSlot}</div>}
+
       {/* ── OWNER mode right ─────────────────────────────── */}
       {isOwnerMode && onSwitchPortal && (
         <div className="flex items-center gap-2 ml-auto">
+          {rightSlot}
           <button
             type="button"
             onClick={() => onSwitchPortal('KASIR')}

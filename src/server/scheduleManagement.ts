@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { notifyApprovers, notifyUser } from './hrNotifications';
 import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor } from './requestAuthorization';
 
 /**
@@ -432,6 +433,16 @@ export async function handleScheduleRequest(
       if (String(error.code) === '23505') return fail(409, 'Sudah ada permintaan tukar yang menunggu untuk jadwal ini');
       return fail(500, 'Permintaan tukar shift tidak dapat disimpan');
     }
+    await notifyApprovers(admin, {
+      tenantId: actor.tenantId,
+      branchId: payload.branchId,
+      actorUserId: actor.userId,
+      kind: 'SWAP_REQUEST',
+      title: `Tukar shift · ${actor.displayName}`,
+      body: `${own.work_date} — ${reason}`,
+      refTable: 'shift_swap_requests',
+      refId: data.id,
+    });
     return { status: 201, data: { swapRequest: data } };
   }
 
@@ -454,6 +465,19 @@ export async function handleScheduleRequest(
       if (message.includes('SWAP_ASSIGNMENT_MISSING')) return fail(409, 'Jadwal sudah tidak ada');
       if (message.includes('SWAP_NOT_AUTHORIZED')) return fail(403, 'Tidak berwenang meninjau tukar shift ini');
       return fail(500, 'Tukar shift tidak dapat diproses');
+    }
+    const { data: swapRow } = await admin.from('shift_swap_requests').select('requester_user_id').eq('id', payload.requestId).maybeSingle();
+    if (swapRow?.requester_user_id) {
+      await notifyUser(admin, {
+        tenantId: actor.tenantId,
+        branchId: payload.branchId,
+        actorUserId: actor.userId,
+        kind: 'SWAP_REVIEWED',
+        title: `Tukar shift ${payload.decision === 'APPROVED' ? 'disetujui' : 'ditolak'}`,
+        body: `Oleh ${actor.displayName}`,
+        refTable: 'shift_swap_requests',
+        refId: payload.requestId,
+      }, swapRow.requester_user_id);
     }
     return ok({ result: data });
   }

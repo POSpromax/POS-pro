@@ -10,6 +10,8 @@ import { handleStaffRequest } from './src/server/staffManagement';
 import { handleAttendanceRequest } from './src/server/attendanceManagement';
 import { handleHrRequest } from './src/server/hrManagement';
 import { handleScheduleRequest } from './src/server/scheduleManagement';
+import { handleHrNotificationRequest } from './src/server/hrNotifications';
+import { handleAttendanceLocationRequest } from './src/server/attendanceLocations';
 import { handleOrderRequest } from './src/server/orderManagement';
 import { handleAccountingRequest } from './src/server/accountingManagement';
 import { handleResolveMaps } from './src/server/resolveMaps';
@@ -136,6 +138,30 @@ async function startServer() {
       res.status(result.status).json(result.data);
     } catch {
       res.status(503).json({ error: 'Server HR belum dikonfigurasi' });
+    }
+  });
+
+  app.all('/api/attendance-locations', async (req, res) => {
+    try {
+      const admin = getSupabaseAdmin();
+      const authorization = req.header('Authorization') || '';
+      const accessToken = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+      const result = await handleAttendanceLocationRequest(req.method, req.method === 'GET' ? req.query : (req.body || {}), accessToken, admin);
+      res.status(result.status).json(result.data);
+    } catch {
+      res.status(503).json({ error: 'Server absensi belum dikonfigurasi' });
+    }
+  });
+
+  app.all('/api/hr-notifications', async (req, res) => {
+    try {
+      const admin = getSupabaseAdmin();
+      const authorization = req.header('Authorization') || '';
+      const accessToken = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+      const result = await handleHrNotificationRequest(req.method, req.method === 'GET' ? req.query : (req.body || {}), accessToken, admin);
+      res.status(result.status).json(result.data);
+    } catch {
+      res.status(503).json({ error: 'Server notifikasi belum dikonfigurasi' });
     }
   });
 

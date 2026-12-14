@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor } from './requestAuthorization';
+import { dateRangeId, leaveLabel, notifyApprovers, notifyUser, rupiah } from './hrNotifications';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PERIOD_PATTERN = /^[0-9]{4}-(0[1-9]|1[0-2])$/;
@@ -276,6 +277,16 @@ export async function handleHrRequest(
       attachment_url: payload.attachmentUrl || null,
     }).select('*').single();
     if (error) return fail(500, 'Pengajuan izin tidak dapat disimpan');
+    await notifyApprovers(admin, {
+      tenantId: profile.tenant_id,
+      branchId: payload.branchId,
+      actorUserId: actorId,
+      kind: 'LEAVE_REQUEST',
+      title: `${leaveLabel(data.leave_type)} · ${profile.display_name}`,
+      body: `${dateRangeId(data.start_date, data.end_date)} · ${branch.name} — ${data.reason}`,
+      refTable: 'leave_requests',
+      refId: data.id,
+    });
     return { status: 201, data: { ...data, staffName: profile.display_name } };
   }
 
@@ -317,6 +328,18 @@ export async function handleHrRequest(
       created_by: actorId,
     }).select('*').single();
     if (error) return fail(500, 'Kasbon tidak dapat disimpan. Terapkan migrasi payroll terbaru.');
+    if (targetUserId === actorId) {
+      await notifyApprovers(admin, {
+        tenantId: profile.tenant_id,
+        branchId: payload.branchId,
+        actorUserId: actorId,
+        kind: 'KASBON_REQUEST',
+        title: `Kasbon ${rupiah(amount)} · ${profile.display_name}`,
+        body: `${branch.name} · potong ${deductMonth} — ${payload.reason.trim()}`,
+        refTable: 'staff_advances',
+        refId: data.id,
+      });
+    }
     return { status: 201, data };
   }
 
@@ -341,6 +364,16 @@ export async function handleHrRequest(
       updated_at: new Date().toISOString(),
     }).eq('id', payload.requestId).eq('branch_id', payload.branchId).eq('status', 'PENDING').select('*').maybeSingle();
     if (error || !data) return fail(409, 'Pengajuan sudah diproses atau tidak ditemukan');
+    await notifyUser(admin, {
+      tenantId: profile.tenant_id,
+      branchId: payload.branchId,
+      actorUserId: actorId,
+      kind: 'LEAVE_REVIEWED',
+      title: `${leaveLabel(data.leave_type)} ${data.status === 'APPROVED' ? 'disetujui' : 'ditolak'}`,
+      body: `${dateRangeId(data.start_date, data.end_date)} · oleh ${profile.display_name}${data.review_note ? ` — ${data.review_note}` : ''}`,
+      refTable: 'leave_requests',
+      refId: data.id,
+    }, data.user_id);
     return { status: 200, data };
   }
 
@@ -364,6 +397,16 @@ export async function handleHrRequest(
       review_note: payload.reviewNote?.trim() || null,
     }).eq('id', payload.kasbonId).eq('branch_id', payload.branchId).eq('status', 'PENDING').select('*').maybeSingle();
     if (error || !data) return fail(409, 'Kasbon sudah diproses atau tidak ditemukan');
+    await notifyUser(admin, {
+      tenantId: profile.tenant_id,
+      branchId: payload.branchId,
+      actorUserId: actorId,
+      kind: 'KASBON_REVIEWED',
+      title: `Kasbon ${rupiah(Number(data.amount || 0))} ${data.status === 'APPROVED' ? 'disetujui' : 'ditolak'}`,
+      body: `Oleh ${profile.display_name}${data.review_note ? ` — ${data.review_note}` : ''}`,
+      refTable: 'staff_advances',
+      refId: data.id,
+    }, data.user_id);
     return { status: 200, data };
   }
 

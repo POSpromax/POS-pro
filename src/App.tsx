@@ -42,6 +42,7 @@ import { getSupabase } from './lib/supabase';
 import { getTerminalPrinterConfig, saveTerminalPrinterConfig } from './lib/terminalPrinterConfig';
 import { watchSessionExpiry } from './lib/sessionGuard';
 import { PWAUpdatePrompt } from './components/System/PWAUpdatePrompt';
+import { HrNotificationBell } from './components/Navigation/HrNotificationBell';
 import { cloudSignOut } from './services/authService';
 import {
   createCloudStaff,
@@ -2823,6 +2824,19 @@ export default function App() {
     ? branches.filter((branch) => activeUser.branchIds?.includes(branch.id))
     : [currentBranch];
 
+  // Lonceng notifikasi HR: owner/manajer menerima pengajuan izin, kasbon, dan
+  // tukar shift seketika; karyawan menerima kabar keputusan.
+  const hrNotificationBell = (
+    <HrNotificationBell
+      userId={activeUser.id}
+      enabled={cloudReadiness.supabase && isCloudUuid(activeUser.id)}
+      onOpen={(target) => {
+        setActiveTab(target === 'PAYROLL' && ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(activeUser.role) ? 'payroll' : 'attendance');
+        window.setTimeout(() => window.dispatchEvent(new CustomEvent('hr:open-tab', { detail: target })), 350);
+      }}
+    />
+  );
+
   return (
     <div className="app-shell flex h-screen h-[100dvh] w-full overflow-hidden font-sans antialiased">
       <PWAUpdatePrompt />
@@ -2893,6 +2907,7 @@ export default function App() {
             searchTerm={searchTerm}
             setSearchTerm={setSearchTerm}
             onToggleQuickAccess={() => setIsQuickAccessMenuOpen((open) => !open)}
+            rightSlot={hrNotificationBell}
           />
         )}
 
@@ -2927,6 +2942,7 @@ export default function App() {
                   searchTerm={searchTerm}
                   setSearchTerm={setSearchTerm}
                   onToggleQuickAccess={() => setIsQuickAccessMenuOpen((open) => !open)}
+                  rightSlot={hrNotificationBell}
                 />
               }
               menuItems={effectiveMenuItems}
