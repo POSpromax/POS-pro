@@ -69,6 +69,38 @@ const clip = (value: unknown, max: number): string | null => {
   return text ? text.slice(0, max) : null;
 };
 
+type ScheduleRules = {
+  minGapMinutes: number;
+  maxSessionsPerDay: number;
+  maxHoursPerDay: number;
+  crossBranchEnabled: boolean;
+};
+
+const DEFAULT_RULES: ScheduleRules = { minGapMinutes: 15, maxSessionsPerDay: 4, maxHoursPerDay: 14, crossBranchEnabled: true };
+const parseRules = (value: unknown): ScheduleRules => {
+  const source = (value || {}) as Record<string, unknown>;
+  const numeric = (key: keyof ScheduleRules, fallback: number, max: number) => {
+    const parsed = Number(source[key]);
+    return Number.isFinite(parsed) ? Math.min(max, Math.max(0, Math.round(parsed))) : fallback;
+  };
+  return {
+    minGapMinutes: numeric('minGapMinutes', DEFAULT_RULES.minGapMinutes, 240),
+    maxSessionsPerDay: numeric('maxSessionsPerDay', DEFAULT_RULES.maxSessionsPerDay, 8),
+    maxHoursPerDay: numeric('maxHoursPerDay', DEFAULT_RULES.maxHoursPerDay, 24),
+    crossBranchEnabled: source.crossBranchEnabled !== false,
+  };
+};
+const minuteOf = (time: string) => {
+  const [hour, minute] = String(time || '00:00').split(':').map(Number);
+  return (hour || 0) * 60 + (minute || 0);
+};
+const spanOf = (startsAt: string, endsAt: string) => {
+  const start = minuteOf(startsAt);
+  let end = minuteOf(endsAt);
+  if (end <= start) end += 1440;
+  return { start, end };
+};
+
 function validateAssignment(raw: Record<string, unknown>): { error?: string; row?: Record<string, unknown> } {
   const userId = String(raw.userId || '');
   const workDate = String(raw.workDate || '');
@@ -262,6 +294,80 @@ export async function handleScheduleRequest(
     const outsider = userIds.find((id) => !activeMembers.has(id));
     if (outsider) {
       return fail(400, 'Ada karyawan yang belum ditugaskan ke cabang ini. Tambahkan dulu di menu Karyawan (bisa lebih dari satu cabang).');
+    }
+
+    // ── Aturan kerja multi-lokasi (3 tempat dalam sehari) ────────────────────
+    // Satu orang boleh dijadwalkan di beberapa cabang pada hari yang sama,
+    // tetapi tidak boleh tumpang-tindih, harus ada jeda pindah tempat, dan
+    // total jam/hari dibatasi kebijakan HR outlet.
+    const [{ data: ruleRow }, { data: profileRows }] = await Promise.all([
+      admin.from('branch_hr_config').select('schedule_rules').eq('branch_id', payload.branchId).maybeSingle(),
+      admin.from('user_profiles').select('user_id,display_name').in('user_id', userIds),
+    ]);
+    const rules = parseRules(ruleRow?.schedule_rules);
+    const staffNames = new Map<string, string>((profileRows || []).map((row: any) => [row.user_id, row.display_name]));
+    const staffLabel = (id: string) => staffNames.get(id) || 'Karyawan';
+    const touchDates = [...new Set(rows.map((row) => String(row.work_date)))];
+    const { data: existingRows } = await admin
+      .from('staff_shift_assignments')
+      .select('user_id,branch_id,work_date,starts_at,ends_at,status')
+      .eq('tenant_id', actor.tenantId)
+      .in('user_id', userIds)
+      .in('work_date', touchDates);
+    const replacedKeys = new Set(rows.map((row) => `${row.user_id}|${row.branch_id}|${row.work_date}`));
+    const incomingRows = rows
+      .filter((row) => row.status !== 'OFF' && row.status !== 'CANCELLED')
+      .map((row) => ({
+        user_id: String(row.user_id),
+        branch_id: payload.branchId,
+        work_date: String(row.work_date),
+        starts_at: String(row.starts_at),
+        ends_at: String(row.ends_at),
+        status: String(row.status),
+      }));
+    const otherRows = (existingRows || [])
+      .filter((row: any) => !replacedKeys.has(`${row.user_id}|${row.branch_id}|${row.work_date}`))
+      .filter((row: any) => row.status !== 'OFF' && row.status !== 'CANCELLED');
+    const combined = [...otherRows, ...incomingRows];
+    const branchIds = [...new Set(combined.map((row: any) => row.branch_id))];
+    const { data: branchRows } = branchIds.length
+      ? await admin.from('branches').select('id,name').in('id', branchIds)
+      : { data: [] as any[] };
+    const branchNames = new Map<string, string>((branchRows || []).map((row: any) => [row.id, row.name]));
+    const branchLabel = (id: string) => branchNames.get(id) || 'cabang lain';
+
+    const byUserDate = new Map<string, any[]>();
+    for (const row of combined) {
+      const key = `${row.user_id}|${row.work_date}`;
+      byUserDate.set(key, [...(byUserDate.get(key) || []), row]);
+    }
+    for (const [key, list] of byUserDate) {
+      const [userId, workDate] = key.split('|');
+      const sorted = list
+        .map((row) => ({ ...row, span: spanOf(String(row.starts_at), String(row.ends_at)) }))
+        .sort((a, b) => a.span.start - b.span.start);
+      if (sorted.length > rules.maxSessionsPerDay) {
+        return fail(400, `${staffLabel(userId)} dijadwalkan ${sorted.length} sesi pada ${workDate}; batas ${rules.maxSessionsPerDay} sesi/hari.`);
+      }
+      const distinctBranches = new Set(sorted.map((row) => row.branch_id));
+      if (!rules.crossBranchEnabled && distinctBranches.size > 1) {
+        return fail(400, `Kerja lintas cabang dimatikan di kebijakan HR; ${staffLabel(userId)} tidak boleh dijadwalkan di ${distinctBranches.size} cabang pada ${workDate}.`);
+      }
+      for (let index = 1; index < sorted.length; index += 1) {
+        const previous = sorted[index - 1];
+        const current = sorted[index];
+        const gap = current.span.start - previous.span.end;
+        if (gap < 0) {
+          return fail(400, `Jadwal tumpang-tindih pada ${workDate}: ${staffLabel(userId)} masih di ${branchLabel(previous.branch_id)} ${String(previous.starts_at).slice(0, 5)}–${String(previous.ends_at).slice(0, 5)} saat shift ${branchLabel(current.branch_id)} ${String(current.starts_at).slice(0, 5)}–${String(current.ends_at).slice(0, 5)} dimulai.`);
+        }
+        if (gap < rules.minGapMinutes) {
+          return fail(400, `Jeda pindah lokasi hanya ${gap} menit pada ${workDate} (minimal ${rules.minGapMinutes} menit). Geser jam mulai atau ubah kebijakan HR.`);
+        }
+      }
+      const totalMinutes = sorted.reduce((total, row) => total + (row.span.end - row.span.start), 0);
+      if (totalMinutes > rules.maxHoursPerDay * 60) {
+        return fail(400, `Total jam kerja ${staffLabel(userId)} pada ${workDate} adalah ${(totalMinutes / 60).toFixed(1)} jam; batas ${rules.maxHoursPerDay} jam/hari.`);
+      }
     }
 
     const { data, error } = await admin

@@ -100,3 +100,13 @@ menghubungkan CLOCK_IN di cabang A dengan CLOCK_OUT di cabang B), serta kolom
 `tenant_config.attendance_config`/`profile_overrides` disalin otomatis menjadi
 "Titik Utama" tiap cabang yang koordinatnya valid. Server tetap kompatibel bila
 migration ini belum diterapkan (jatuh ke titik & pencocokan per cabang lama).
+
+Migration `202612140069_multisite_schedule_rules.sql` wajib diterapkan setelah
+`068` untuk karyawan yang bekerja di beberapa lokasi dalam sehari. Migration ini
+menambah `branch_hr_config.schedule_rules` (jeda minimum antar-sesi, batas sesi
+per hari, batas jam per hari, izin lintas cabang) dan
+`attendance_sessions.assignment_id` agar sesi terhubung ke jadwal hari itu.
+Server menolak jadwal tumpang-tindih antar-cabang serta absensi yang melewati
+jeda/batas sesi/jam. Catatan: payroll masih dihitung per cabang; agregasi gaji
+lintas cabang menunggu keputusan kebijakan (lihat
+`docs/EVALUASI-MULTI-LOKASI-2026-12-14.md`).

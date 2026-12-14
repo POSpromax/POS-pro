@@ -120,15 +120,64 @@ export async function handleAttendanceRequest(
           radiusMeters: Number(row.radius_meters),
           maxAccuracyMeters: Number(row.max_accuracy_meters),
         }));
+
+      // Rencana hari ini lintas cabang (karyawan bisa 3 lokasi) + sesi yang
+      // sudah tercatat hari itu, agar layar absensi menampilkan timeline utuh.
+      const [planResult, daySessionsResult, rulesResult] = await Promise.all([
+        admin
+          .from('staff_shift_assignments')
+          .select('id,branch_id,label,starts_at,ends_at,status')
+          .eq('user_id', userId)
+          .eq('work_date', workDate)
+          .in('status', ['SCHEDULED', 'SWAPPED'])
+          .order('starts_at', { ascending: true }),
+        admin
+          .from('attendance_sessions')
+          .select('id,clock_in_at,clock_out_at,branch_in,branch_out,location_in,location_out,status,minutes_late')
+          .eq('tenant_id', profile.tenant_id)
+          .eq('user_id', userId)
+          .eq('work_date', workDate)
+          .order('clock_in_at', { ascending: true }),
+        admin.from('branch_hr_config').select('schedule_rules').eq('branch_id', payload.branchId).maybeSingle(),
+      ]);
+      const involvedBranchIds = [...new Set([
+        ...(planResult.data || []).map((row: any) => row.branch_id),
+        ...(daySessionsResult.data || []).flatMap((row: any) => [row.branch_in, row.branch_out]),
+        sessionResult.data?.[0]?.branch_in,
+      ].filter(Boolean))];
+      const { data: involvedBranches } = involvedBranchIds.length
+        ? await admin.from('branches').select('id,name').in('id', involvedBranchIds)
+        : { data: [] as any[] };
+      const branchNames = new Map<string, string>((involvedBranches || []).map((row: any) => [row.id, row.name]));
+
       let openSession: Record<string, unknown> | null = sessionResult.error ? null : (sessionResult.data?.[0] || null);
       if (openSession?.branch_in) {
-        const { data: openBranch } = await admin
-          .from('branches')
-          .select('name')
-          .eq('id', String(openSession.branch_in))
-          .maybeSingle();
-        openSession = { ...openSession, branchName: openBranch?.name || null };
+        openSession = { ...openSession, branchName: branchNames.get(String(openSession.branch_in)) || null };
       }
+      const dayPlans = (planResult.data || []).map((row: any) => ({
+        id: row.id,
+        branchId: row.branch_id,
+        branchName: branchNames.get(row.branch_id) || null,
+        label: row.label,
+        startsAt: row.starts_at,
+        endsAt: row.ends_at,
+        status: row.status,
+      }));
+      const todaySessions = (daySessionsResult.data || []).map((row: any) => ({
+        id: row.id,
+        clockInAt: row.clock_in_at,
+        clockOutAt: row.clock_out_at,
+        branchIn: row.branch_in,
+        branchInName: branchNames.get(row.branch_in) || null,
+        branchOut: row.branch_out,
+        branchOutName: branchNames.get(row.branch_out) || null,
+        status: row.status,
+        minutesLate: row.minutes_late,
+      }));
+      const todayMinutes = todaySessions.reduce((total, session) => {
+        if (!session.clockOutAt) return total;
+        return total + Math.max(0, Math.round((new Date(session.clockOutAt).getTime() - new Date(session.clockInAt).getTime()) / 60_000));
+      }, 0);
       return {
         status: 200,
         data: {
@@ -139,6 +188,10 @@ export async function handleAttendanceRequest(
             openSession,
             assignment: assignmentResult.error ? null : (assignmentResult.data || null),
             branchName: branch.name,
+            dayPlans,
+            todaySessions,
+            todayMinutes,
+            scheduleRules: rulesResult.error ? null : (rulesResult.data?.schedule_rules || null),
           },
         },
       };
@@ -249,6 +302,23 @@ export async function handleAttendanceRequest(
   const requireSelfie = config.requireSelfiePhoto === true;
   if (requireSelfie && !payload.selfiePublicId) return fail(400, 'Bukti selfie wajib diunggah');
 
+  // Aturan kerja multi-lokasi (bisa 3 tempat/hari) dari kebijakan HR outlet.
+  const { data: hrRuleRow } = await admin
+    .from('branch_hr_config')
+    .select('schedule_rules')
+    .eq('branch_id', payload.branchId)
+    .maybeSingle();
+  const rawRules = (hrRuleRow?.schedule_rules || {}) as Record<string, unknown>;
+  const scheduleRules = {
+    minGapMinutes: Math.min(240, Math.max(0, Math.round(Number(rawRules.minGapMinutes ?? 15)))),
+    maxSessionsPerDay: Math.min(8, Math.max(1, Math.round(Number(rawRules.maxSessionsPerDay ?? 4)))),
+    maxHoursPerDay: Math.min(24, Math.max(1, Math.round(Number(rawRules.maxHoursPerDay ?? 14)))),
+  };
+  const localWorkDate = new Intl.DateTimeFormat('en-CA', {
+    timeZone: branch.timezone || 'Asia/Jakarta',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date());
+
   // Titik absensi per cabang (bisa lebih dari satu) + pemetaan karyawan→titik.
   // Jika tabel migrasi 068 belum ada, server otomatis kembali ke titik lama.
   const [{ data: locationRows, error: locationError }, { data: mappingRows }] = await Promise.all([
@@ -356,6 +426,38 @@ export async function handleAttendanceRequest(
         openSession = null;
       }
     }
+
+    if (payload.type === 'CLOCK_IN') {
+      // Batas sesi/hari, jeda pindah lokasi, dan batas jam kerja dihitung dari
+      // SEMUA sesi hari itu lintas cabang (karyawan bisa bekerja di 3 tempat).
+      const { data: daySessions } = await admin
+        .from('attendance_sessions')
+        .select('clock_in_at,clock_out_at,status')
+        .eq('tenant_id', profile.tenant_id)
+        .eq('user_id', userId)
+        .eq('work_date', localWorkDate);
+      const sessions = daySessions || [];
+      if (sessions.length >= scheduleRules.maxSessionsPerDay) {
+        return fail(409, `Batas ${scheduleRules.maxSessionsPerDay} sesi kerja per hari sudah tercapai. Hubungi manajer bila perlu sesi tambahan.`);
+      }
+      const lastClosed = sessions
+        .filter((session: any) => session.clock_out_at)
+        .sort((a: any, b: any) => new Date(b.clock_out_at).getTime() - new Date(a.clock_out_at).getTime())[0];
+      if (lastClosed?.clock_out_at) {
+        const gapMinutes = Math.floor((Date.now() - new Date(lastClosed.clock_out_at).getTime()) / 60_000);
+        if (gapMinutes < scheduleRules.minGapMinutes) {
+          return fail(409, `Baru ${gapMinutes} menit sejak clock-out terakhir. Jeda minimal ${scheduleRules.minGapMinutes} menit untuk pindah lokasi/istirahat.`);
+        }
+      }
+      const workedMinutes = sessions.reduce((total: number, session: any) => (
+        session.clock_out_at
+          ? total + Math.max(0, (new Date(session.clock_out_at).getTime() - new Date(session.clock_in_at).getTime()) / 60_000)
+          : total
+      ), 0);
+      if (workedMinutes >= scheduleRules.maxHoursPerDay * 60) {
+        return fail(409, `Batas ${scheduleRules.maxHoursPerDay} jam kerja per hari sudah tercapai (${(workedMinutes / 60).toFixed(1)} jam tercatat).`);
+      }
+    }
     if (payload.type === 'CLOCK_IN' && openSession) {
       return fail(409, 'Anda masih tercatat masuk dan belum clock-out. Lakukan clock-out dulu — boleh di cabang lain.');
     }
@@ -436,11 +538,7 @@ export async function handleAttendanceRequest(
   }
 
   // 1) Jadwal per tanggal menang: mendukung rolling cabang dan pilihan
-  //    shift pagi/siang pada hari itu.
-  const localWorkDate = new Intl.DateTimeFormat('en-CA', {
-    timeZone: branch.timezone || 'Asia/Jakarta',
-    year: 'numeric', month: '2-digit', day: '2-digit',
-  }).format(new Date());
+  //    shift pagi/siang pada hari itu. (localWorkDate dihitung di atas.)
   const { data: assignment } = await admin
     .from('staff_shift_assignments')
     .select('id,starts_at,ends_at,grace_minutes')
@@ -520,6 +618,7 @@ export async function handleAttendanceRequest(
           clock_in_at: inserted.occurred_at,
           branch_in: payload.branchId,
           location_in: chosenLocation?.id || null,
+          assignment_id: assignment?.id || null,
           status: 'OPEN',
           minutes_late: minutesLate,
         })

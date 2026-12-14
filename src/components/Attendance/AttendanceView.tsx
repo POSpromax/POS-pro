@@ -211,6 +211,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     || attendanceContext?.locations[0]
     || null;
   const scheduledAssignment = attendanceContext?.assignment || null;
+  const dayPlans = attendanceContext?.dayPlans || [];
+  const todaySessions = attendanceContext?.todaySessions || [];
+  const todayWorkedMinutes = attendanceContext?.todayMinutes || 0;
+  const clockLabel = (iso: string) => new Date(iso).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+  const shortTime = (time: string) => String(time || '').slice(0, 5);
 
   // Titik absen & sesi terbuka dimuat per cabang. Bila tabel migrasi 068 belum
   // ada, server mengembalikan konteks kosong dan layar memakai titik lama.
@@ -567,7 +572,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               </div>
 
               {/* Titik absen per cabang + status sesi lintas cabang */}
-              {((attendanceContext?.locations?.length || 0) > 0 || openSession) && (
+              {((attendanceContext?.locations?.length || 0) > 0 || openSession || dayPlans.length > 0 || todaySessions.length > 0) && (
                 <div className="space-y-2 rounded-2xl border border-[var(--panel-border)] bg-white p-3.5">
                   {openSession && (
                     <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] font-bold leading-relaxed text-amber-800">
@@ -578,6 +583,54 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         : ' Lakukan clock-out untuk menutup sesi.'}
                     </div>
                   )}
+
+                  {dayPlans.length > 0 && (
+                    <div>
+                      <p className="text-[10px] font-black uppercase tracking-wider text-[var(--text-tertiary)]">
+                        Rencana hari ini · {dayPlans.length} lokasi
+                      </p>
+                      <div className="mt-1.5 space-y-1">
+                        {dayPlans.map((plan) => (
+                          <div key={plan.id} className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 ${plan.branchId === currentBranch.id ? 'border-[var(--primary)] bg-[var(--primary-soft)]' : 'border-[var(--panel-border)] bg-white'}`}>
+                            <span className="truncate text-[11px] font-bold text-[var(--text-primary)]">
+                              {plan.branchName || 'Cabang'}{plan.branchId === currentBranch.id ? ' · di sini' : ''}
+                            </span>
+                            <span className="shrink-0 text-[11px] font-black text-[var(--primary-text)]">{shortTime(plan.startsAt)}–{shortTime(plan.endsAt)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {todaySessions.length > 0 && (
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <p className="text-[10px] font-black uppercase tracking-wider text-[var(--text-tertiary)]">Sesi hari ini</p>
+                        <span className="rounded-full bg-[var(--surface-secondary)] px-2 py-0.5 text-[10px] font-black text-[var(--text-secondary)]">
+                          Total {Math.floor(todayWorkedMinutes / 60)}j {todayWorkedMinutes % 60}m
+                        </span>
+                      </div>
+                      <div className="mt-1.5 space-y-1">
+                        {todaySessions.map((session) => (
+                          <div key={session.id} className="flex items-center justify-between gap-2 rounded-lg border border-[var(--panel-border)] bg-white px-2.5 py-1.5 text-[11px]">
+                            <span className="min-w-0 truncate font-bold text-[var(--text-primary)]">
+                              {session.branchInName || 'Cabang'}{session.branchOutName && session.branchOutName !== session.branchInName ? ` → ${session.branchOutName}` : ''}
+                            </span>
+                            <span className="shrink-0 font-black text-[var(--text-secondary)]">
+                              {clockLabel(session.clockInAt)}–{session.clockOutAt ? clockLabel(session.clockOutAt) : 'berjalan'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {dayPlans.length === 0 && (
+                    <p className="rounded-lg border border-dashed border-[var(--panel-border)] px-2.5 py-1.5 text-[10px] font-semibold text-[var(--text-tertiary)]">
+                      Tidak ada jadwal di cabang ini hari ini. Absensi tetap dicatat sebagai kerja aktual.
+                    </p>
+                  )}
+
                   {(attendanceContext?.locations?.length || 0) > 0 && (
                     <>
                       <p className="text-[10px] font-black uppercase tracking-wider text-[var(--text-tertiary)]">Pilih titik absen · {currentBranch.name}</p>

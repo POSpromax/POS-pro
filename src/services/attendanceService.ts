@@ -73,6 +73,35 @@ export interface AttendanceOpenSession {
   location_in?: string | null;
 }
 
+export interface AttendanceDayPlan {
+  id: string;
+  branchId: string;
+  branchName: string | null;
+  label: string | null;
+  startsAt: string;
+  endsAt: string;
+  status: string;
+}
+
+export interface AttendanceDaySession {
+  id: string;
+  clockInAt: string;
+  clockOutAt: string | null;
+  branchIn: string | null;
+  branchInName: string | null;
+  branchOut: string | null;
+  branchOutName: string | null;
+  status: string;
+  minutesLate: number;
+}
+
+export interface AttendanceScheduleRules {
+  minGapMinutes: number;
+  maxSessionsPerDay: number;
+  maxHoursPerDay: number;
+  crossBranchEnabled?: boolean;
+}
+
 export interface AttendanceContext {
   workDate: string;
   locations: AttendanceLocationOption[];
@@ -87,6 +116,12 @@ export interface AttendanceContext {
     branch_id: string;
   } | null;
   branchName: string;
+  /** Jadwal hari ini di SEMUA cabang (karyawan bisa 3 lokasi). */
+  dayPlans?: AttendanceDayPlan[];
+  /** Sesi absensi hari ini lintas cabang. */
+  todaySessions?: AttendanceDaySession[];
+  todayMinutes?: number;
+  scheduleRules?: AttendanceScheduleRules | null;
 }
 
 /**
