@@ -78,7 +78,7 @@ export async function handleAttendanceRequest(
     const defaultFrom = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
     let query = admin
       .from('attendance_events')
-      .select('id,user_id,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,selfie_public_id,verification_method,schedule_id')
+      .select('id,user_id,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,selfie_public_id,verification_method,schedule_id,assignment_id')
       .eq('tenant_id', profile.tenant_id)
       .eq('branch_id', payload.branchId)
       .gte('occurred_at', payload.from || defaultFrom)
@@ -91,20 +91,24 @@ export async function handleAttendanceRequest(
 
     const timeZone = branch.timezone || 'Asia/Jakarta';
     const userIds = [...new Set((events || []).map((event) => event.user_id))];
-    const [{ data: profiles }, { data: memberships }, { data: schedules }, { data: hrConfig }] = await Promise.all([
+    const [{ data: profiles }, { data: memberships }, { data: schedules }, { data: assignments }, { data: hrConfig }] = await Promise.all([
       userIds.length ? admin.from('user_profiles').select('user_id,display_name').in('user_id', userIds) : Promise.resolve({ data: [] }),
       userIds.length ? admin.from('branch_members').select('user_id,role').eq('branch_id', payload.branchId).in('user_id', userIds) : Promise.resolve({ data: [] }),
       admin.from('staff_schedules').select('id,starts_at,grace_minutes,spans_midnight').eq('branch_id', payload.branchId),
+      admin.from('staff_shift_assignments').select('id,starts_at,grace_minutes,spans_midnight').eq('branch_id', payload.branchId),
       admin.from('branch_hr_config').select('late_penalty_grace_minutes').eq('branch_id', payload.branchId).maybeSingle(),
     ]);
     const names = new Map((profiles || []).map((item) => [item.user_id, item.display_name]));
     const roles = new Map((memberships || []).map((item) => [item.user_id, item.role]));
     const scheduleMap = new Map((schedules || []).map((item) => [item.id, item]));
+    const assignmentMap = new Map((assignments || []).map((item) => [item.id, item]));
     // Toleransi telat = maksimum dari kebijakan HR outlet & toleransi jadwal.
     // IDENTIK dengan yang dipakai finalisasi payroll -> angka telat konsisten.
     const policyGrace = Number((hrConfig as any)?.late_penalty_grace_minutes || 0);
     const records = (events || []).map((event) => {
-      const schedule = event.schedule_id ? scheduleMap.get(event.schedule_id) : undefined;
+      // Jadwal bertanggal (assignment) menang atas pola mingguan lama.
+      const assignment = event.assignment_id ? assignmentMap.get(event.assignment_id) : undefined;
+      const schedule = assignment || (event.schedule_id ? scheduleMap.get(event.schedule_id) : undefined);
       let minutesLate = 0;
       if (event.event_type === 'CLOCK_IN' && schedule?.starts_at) {
         const eventMinutes = localMinuteOfDay(event.occurred_at, timeZone);
@@ -133,7 +137,7 @@ export async function handleAttendanceRequest(
         verificationMethod: event.verification_method,
         gpsValidated: event.distance_meters !== null,
         selfieValidated: Boolean(event.selfie_public_id),
-        scheduledStart: schedule?.starts_at?.slice(0, 5),
+        scheduledStart: (assignment || schedule)?.starts_at?.slice(0, 5),
         minutesLate,
         status: minutesLate > 0 ? 'LATE' : 'ON_TIME',
       };
@@ -234,24 +238,46 @@ export async function handleAttendanceRequest(
     return fail(409, payload.type === 'CLOCK_IN' ? 'Anda sudah clock-in; lakukan clock-out berikutnya' : 'Anda sudah clock-out; lakukan clock-in berikutnya');
   }
 
-  const weekdayName = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: branch.timezone || 'Asia/Jakarta' }).format(new Date());
-  const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(weekdayName);
-  const { data: schedule } = await admin
-    .from('staff_schedules')
+  // 1) Jadwal per tanggal menang: mendukung rolling cabang dan pilihan
+  //    shift pagi/siang pada hari itu.
+  const localWorkDate = new Intl.DateTimeFormat('en-CA', {
+    timeZone: branch.timezone || 'Asia/Jakarta',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date());
+  const { data: assignment } = await admin
+    .from('staff_shift_assignments')
     .select('id,starts_at,ends_at,grace_minutes')
     .eq('user_id', userId)
     .eq('branch_id', payload.branchId)
-    .eq('weekday', weekday)
-    .eq('status', 'ACTIVE')
-    .is('effective_date', null)
-    .limit(1)
+    .eq('work_date', localWorkDate)
+    .in('status', ['SCHEDULED', 'SWAPPED'])
     .maybeSingle();
+
+  // 2) Cadangan: pola mingguan lama (staff_schedules).
+  let schedule: { id: string; starts_at: string; ends_at: string; grace_minutes: number } | null = null;
+  if (!assignment) {
+    const weekdayName = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: branch.timezone || 'Asia/Jakarta' }).format(new Date());
+    const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(weekdayName);
+    const { data: legacySchedule } = await admin
+      .from('staff_schedules')
+      .select('id,starts_at,ends_at,grace_minutes')
+      .eq('user_id', userId)
+      .eq('branch_id', payload.branchId)
+      .eq('weekday', weekday)
+      .eq('status', 'ACTIVE')
+      .is('effective_date', null)
+      .order('starts_at', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    schedule = legacySchedule || null;
+  }
 
   const { data: inserted, error: insertError } = await admin.from('attendance_events').insert({
     tenant_id: profile.tenant_id,
     branch_id: payload.branchId,
     user_id: userId,
     schedule_id: schedule?.id || null,
+    assignment_id: assignment?.id || null,
     event_type: payload.type,
     latitude: payload.latitude ?? null,
     longitude: payload.longitude ?? null,
@@ -278,7 +304,7 @@ export async function handleAttendanceRequest(
       staffName: profile.display_name,
       role: membership.role,
       branchName: branch.name,
-      scheduledStart: schedule?.starts_at?.slice(0, 5),
+      scheduledStart: (assignment || schedule)?.starts_at?.slice(0, 5),
     },
   };
 }

@@ -80,3 +80,12 @@ ini menonaktifkan trigger/policy broadcast shift dan master operasional; satu-
 satunya broadcast yang tersisa adalah invalidation order cabang untuk POS/KDS.
 Jalankan migration ini hanya setelah deployment aplikasi yang sudah tidak membuka
 kanal `:shift` maupun `:operations`.
+
+Migration `202612140067_shift_schedule_per_day.sql` wajib diterapkan sebelum fitur
+jadwal per hari dipakai. Migration ini menambah `branch_shift_templates`,
+`staff_shift_assignments` (jadwal per tanggal, per cabang, termasuk pilihan
+PAGI/SIANG/SORE atau jam manual), `shift_swap_requests`, RPC `approve_shift_swap`,
+serta kolom `attendance_events.assignment_id`. Absensi mendahulukan jadwal
+bertanggal; pola mingguan lama (`staff_schedules`) tetap dipakai sebagai cadangan.
+Karyawan dapat dijadwalkan rolling ke cabang berbeda selama sudah menjadi anggota
+aktif cabang tersebut di `branch_members`.

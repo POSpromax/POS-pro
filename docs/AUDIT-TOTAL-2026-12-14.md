@@ -239,9 +239,19 @@ WS-E butuh WS-D untuk lokasi bukti; WS-F/G/H paralel; WS-I/J terakhir.
 | 4 | Simpan jadwal tidak lagi menghapus jadwal cabang lain | `staffManagement.ts` |
 | 5 | Shell `100dvh` + `w-full` (root, loading, self-order) | `src/App.tsx` |
 | 6 | FAB quick-access disembunyikan saat modal terbuka (tidak menutupi Bayar/Tutup) | `Sidebar.tsx`, `App.tsx` |
+| 7 | **Fondasi WS-A**: migration 067 `branch_shift_templates` + `staff_shift_assignments` (per tanggal & per cabang) + `shift_swap_requests` + RPC `approve_shift_swap`; API `/api/schedule`; tab **JADWAL SHIFT** di panel HR (grid 7 hari, template PAGI/SIANG/SORE, jam manual, libur, antrean persetujuan tukar) | `supabase/migrations/202612140067_*`, `src/server/scheduleManagement.ts`, `src/services/scheduleService.ts`, `src/components/Attendance/ShiftSchedulePanel.tsx`, `server.ts`, `api/schedule.ts` |
+| 8 | Absensi mendahulukan jadwal bertanggal (assignment) sebelum pola mingguan; `attendance_events.assignment_id` menyimpan dasar penilaian telat | `src/server/attendanceManagement.ts` |
 
 Verifikasi: `tsc --noEmit` bersih, **50/50 unit test lulus**, build produksi sukses,
 `git diff --check` bersih.
+
+**Status WS-A:** inti selesai (skema + API + editor manajer). Sisa: tampilan
+"Jadwal Saya" + formulir tukar shift untuk karyawan di terminal absensi, dan
+tidak ada batas rolling antar-**tenant** berbeda — model sekarang mendukung
+rolling antar-**cabang dalam satu tenant** (keanggotaan `branch_members`),
+karena `user_profiles.tenant_id` tunggal dan RLS berakar pada tenant. Rolling
+lintas tenant butuh tabel keanggotaan lintas tenant + penyesuaian RLS/auth
+(workstream terpisah).
 
 ---
 

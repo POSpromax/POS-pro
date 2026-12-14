@@ -1,0 +1,356 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor } from './requestAuthorization';
+
+/**
+ * Jadwal shift per tanggal + tukar shift.
+ *
+ * Model: pola mingguan lama (`staff_schedules`) tetap ada sebagai cadangan,
+ * tetapi jadwal operasional harian disimpan di `staff_shift_assignments`:
+ * satu baris = satu orang, satu cabang, satu tanggal, dengan jam mulai/selesai
+ * (dari template PAGI/SIANG/SORE atau jam manual). Karena cabang ikut disimpan,
+ * orang yang sama bisa dijadwalkan rolling ke cabang berbeda pada hari berbeda.
+ */
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+const MANAGEMENT_ROLES = new Set(['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN']);
+const ASSIGNMENT_STATUS = new Set(['SCHEDULED', 'SWAPPED', 'OFF', 'CANCELLED']);
+const MAX_RANGE_DAYS = 62;
+const MAX_BULK_ASSIGNMENTS = 120;
+
+export interface SchedulePayload {
+  branchId?: string;
+  action?: string;
+  from?: string;
+  to?: string;
+  userId?: string;
+  templateId?: string;
+  assignmentId?: string;
+  requestId?: string;
+  decision?: 'APPROVED' | 'REJECTED';
+  reviewNote?: string;
+  name?: string;
+  startsAt?: string;
+  endsAt?: string;
+  graceMinutes?: number;
+  isActive?: boolean;
+  workDate?: string;
+  label?: string;
+  note?: string;
+  status?: string;
+  reason?: string;
+  assignments?: Array<Record<string, unknown>>;
+}
+
+export interface ScheduleRequestResult {
+  status: number;
+  data: unknown;
+}
+
+const fail = (status: number, error: string): ScheduleRequestResult => ({ status, data: { error } });
+const ok = (data: unknown): ScheduleRequestResult => ({ status: 200, data });
+
+const todayIso = () => new Date().toISOString().slice(0, 10);
+const addDays = (iso: string, days: number) => {
+  const date = new Date(`${iso}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+};
+const daysBetween = (from: string, to: string) => (
+  Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000)
+);
+const normalizeTime = (value: unknown): string | null => {
+  const text = String(value || '').trim().slice(0, 5);
+  return TIME_PATTERN.test(text) ? text : null;
+};
+const clip = (value: unknown, max: number): string | null => {
+  const text = String(value ?? '').trim();
+  return text ? text.slice(0, max) : null;
+};
+
+function validateAssignment(raw: Record<string, unknown>): { error?: string; row?: Record<string, unknown> } {
+  const userId = String(raw.userId || '');
+  const workDate = String(raw.workDate || '');
+  const startsAt = normalizeTime(raw.startsAt);
+  const endsAt = normalizeTime(raw.endsAt);
+  const status = String(raw.status || 'SCHEDULED').toUpperCase();
+  const templateId = raw.templateId ? String(raw.templateId) : '';
+  if (!UUID_PATTERN.test(userId)) return { error: 'Karyawan tidak valid' };
+  if (!DATE_PATTERN.test(workDate)) return { error: 'Tanggal jadwal tidak valid' };
+  if (!startsAt || !endsAt) return { error: 'Jam mulai/selesai harus berformat HH:MM' };
+  if (startsAt === endsAt) return { error: 'Jam mulai dan selesai tidak boleh sama' };
+  if (!ASSIGNMENT_STATUS.has(status)) return { error: 'Status jadwal tidak valid' };
+  if (templateId && !UUID_PATTERN.test(templateId)) return { error: 'Template shift tidak valid' };
+  const grace = Math.round(Number(raw.graceMinutes) || 0);
+  if (!Number.isFinite(grace) || grace < 0 || grace > 180) return { error: 'Toleransi telat 0–180 menit' };
+  return {
+    row: {
+      user_id: userId,
+      work_date: workDate,
+      template_id: templateId || null,
+      label: clip(raw.label, 30),
+      starts_at: startsAt,
+      ends_at: endsAt,
+      spans_midnight: endsAt < startsAt,
+      grace_minutes: grace,
+      status,
+      note: clip(raw.note, 200),
+    },
+  };
+}
+
+export async function handleScheduleRequest(
+  method: string,
+  payload: SchedulePayload,
+  accessToken: string,
+  admin: SupabaseClient,
+): Promise<ScheduleRequestResult> {
+  if (method !== 'GET' && method !== 'POST') return fail(405, 'Method not allowed');
+  if (!accessToken) return fail(401, 'Sesi tidak tersedia');
+  if (!payload.branchId || !UUID_PATTERN.test(payload.branchId)) return fail(400, 'Outlet tidak valid');
+
+  const actor = await resolveBranchActor(
+    admin,
+    accessToken,
+    payload.branchId,
+    method === 'GET' ? READ_AUTHORIZATION_CACHE_TTL_MS : 0,
+  );
+  if (!actor) return fail(401, 'Sesi telah berakhir atau tidak punya akses outlet');
+  const canManage = MANAGEMENT_ROLES.has(actor.role);
+
+  if (method === 'GET') {
+    const from = DATE_PATTERN.test(String(payload.from || '')) ? String(payload.from) : todayIso();
+    const to = DATE_PATTERN.test(String(payload.to || '')) ? String(payload.to) : addDays(from, 13);
+    if (to < from) return fail(400, 'Rentang tanggal terbalik');
+    if (daysBetween(from, to) > MAX_RANGE_DAYS) return fail(400, `Rentang maksimal ${MAX_RANGE_DAYS} hari`);
+
+    let assignmentQuery = admin
+      .from('staff_shift_assignments')
+      .select('*')
+      .eq('tenant_id', actor.tenantId)
+      .eq('branch_id', payload.branchId)
+      .gte('work_date', from)
+      .lte('work_date', to)
+      .order('work_date', { ascending: true })
+      .order('starts_at', { ascending: true });
+    if (!canManage) assignmentQuery = assignmentQuery.eq('user_id', actor.userId);
+    else if (payload.userId && UUID_PATTERN.test(payload.userId)) assignmentQuery = assignmentQuery.eq('user_id', payload.userId);
+
+    const [assignmentResult, templateResult, memberResult] = await Promise.all([
+      assignmentQuery,
+      admin
+        .from('branch_shift_templates')
+        .select('*')
+        .eq('tenant_id', actor.tenantId)
+        .eq('branch_id', payload.branchId)
+        .eq('is_active', true)
+        .order('starts_at', { ascending: true }),
+      admin
+        .from('branch_members')
+        .select('user_id,role,is_active')
+        .eq('branch_id', payload.branchId)
+        .eq('is_active', true),
+    ]);
+    if (assignmentResult.error || templateResult.error) {
+      return fail(500, 'Jadwal shift belum siap. Terapkan migrasi 202612140067 di Supabase.');
+    }
+
+    const memberIds = (memberResult.data || []).map((row: any) => row.user_id);
+    const profileResult = memberIds.length
+      ? await admin.from('user_profiles').select('user_id,display_name,is_active').in('user_id', memberIds)
+      : { data: [] as any[] };
+    const names = new Map<string, string>((profileResult.data || []).map((row: any) => [row.user_id, row.display_name]));
+    const staff = (memberResult.data || [])
+      .filter((row: any) => row.role !== 'SUPER_OWNER')
+      .map((row: any) => ({
+        userId: row.user_id,
+        name: names.get(row.user_id) || 'Staff',
+        role: row.role,
+      }));
+
+    let swapQuery = admin
+      .from('shift_swap_requests')
+      .select('*')
+      .eq('tenant_id', actor.tenantId)
+      .eq('branch_id', payload.branchId)
+      .order('created_at', { ascending: false })
+      .limit(80);
+    if (!canManage) swapQuery = swapQuery.eq('requester_user_id', actor.userId);
+
+    const swapResult = await swapQuery;
+    return ok({
+      canManage,
+      from,
+      to,
+      staff,
+      assignments: assignmentResult.data || [],
+      templates: templateResult.data || [],
+      swapRequests: swapResult.error ? [] : (swapResult.data || []),
+    });
+  }
+
+  const action = String(payload.action || '').toUpperCase();
+
+  if (action === 'SAVE_TEMPLATE') {
+    if (!canManage) return fail(403, 'Hanya manajemen yang dapat mengatur template shift');
+    const name = clip(payload.name, 30);
+    const startsAt = normalizeTime(payload.startsAt);
+    const endsAt = normalizeTime(payload.endsAt);
+    if (!name) return fail(400, 'Nama shift wajib diisi');
+    if (!startsAt || !endsAt || startsAt === endsAt) return fail(400, 'Jam shift tidak valid');
+    const grace = Math.round(Number(payload.graceMinutes) || 0);
+    if (!Number.isFinite(grace) || grace < 0 || grace > 180) return fail(400, 'Toleransi telat 0–180 menit');
+    const { data, error } = await admin
+      .from('branch_shift_templates')
+      .upsert({
+        tenant_id: actor.tenantId,
+        branch_id: payload.branchId,
+        name,
+        starts_at: startsAt,
+        ends_at: endsAt,
+        spans_midnight: endsAt < startsAt,
+        grace_minutes: grace,
+        is_active: payload.isActive !== false,
+        created_by: actor.userId,
+      }, { onConflict: 'branch_id,name' })
+      .select('*')
+      .single();
+    if (error) return fail(500, 'Template shift tidak dapat disimpan');
+    return ok({ template: data });
+  }
+
+  if (action === 'DELETE_TEMPLATE') {
+    if (!canManage) return fail(403, 'Hanya manajemen yang dapat menghapus template shift');
+    if (!payload.templateId || !UUID_PATTERN.test(payload.templateId)) return fail(400, 'Template tidak valid');
+    const { error } = await admin
+      .from('branch_shift_templates')
+      .update({ is_active: false })
+      .eq('id', payload.templateId)
+      .eq('branch_id', payload.branchId)
+      .eq('tenant_id', actor.tenantId);
+    if (error) return fail(500, 'Template shift tidak dapat dinonaktifkan');
+    return ok({ ok: true });
+  }
+
+  if (action === 'SAVE_ASSIGNMENT' || action === 'SAVE_ASSIGNMENTS') {
+    if (!canManage) return fail(403, 'Hanya manajemen yang dapat menyusun jadwal');
+    const rawList = action === 'SAVE_ASSIGNMENTS'
+      ? (Array.isArray(payload.assignments) ? payload.assignments : [])
+      : [{ ...payload }];
+    if (!rawList.length) return fail(400, 'Tidak ada jadwal yang dikirim');
+    if (rawList.length > MAX_BULK_ASSIGNMENTS) return fail(400, `Maksimal ${MAX_BULK_ASSIGNMENTS} jadwal per permintaan`);
+
+    const rows: Array<Record<string, unknown>> = [];
+    for (const raw of rawList) {
+      const checked = validateAssignment(raw);
+      if (checked.error || !checked.row) return fail(400, checked.error || 'Jadwal tidak valid');
+      rows.push({ ...checked.row, tenant_id: actor.tenantId, branch_id: payload.branchId, created_by: actor.userId });
+    }
+
+    // Hanya anggota aktif cabang yang boleh dijadwalkan (rolling tetap boleh
+    // selama ia sudah ditugaskan ke cabang tersebut di menu Karyawan).
+    const userIds = [...new Set(rows.map((row) => String(row.user_id)))];
+    const { data: members, error: memberError } = await admin
+      .from('branch_members')
+      .select('user_id')
+      .eq('branch_id', payload.branchId)
+      .eq('is_active', true)
+      .in('user_id', userIds);
+    if (memberError) return fail(500, 'Keanggotaan cabang tidak dapat diperiksa');
+    const activeMembers = new Set((members || []).map((row: any) => row.user_id));
+    const outsider = userIds.find((id) => !activeMembers.has(id));
+    if (outsider) {
+      return fail(400, 'Ada karyawan yang belum ditugaskan ke cabang ini. Tambahkan dulu di menu Karyawan (bisa lebih dari satu cabang).');
+    }
+
+    const { data, error } = await admin
+      .from('staff_shift_assignments')
+      .upsert(rows, { onConflict: 'branch_id,user_id,work_date' })
+      .select('*');
+    if (error) return fail(500, 'Jadwal shift tidak dapat disimpan. Pastikan migrasi 202612140067 sudah diterapkan.');
+    return ok({ assignments: data || [] });
+  }
+
+  if (action === 'DELETE_ASSIGNMENT') {
+    if (!canManage) return fail(403, 'Hanya manajemen yang dapat menghapus jadwal');
+    if (!payload.assignmentId || !UUID_PATTERN.test(payload.assignmentId)) return fail(400, 'Jadwal tidak valid');
+    const { error } = await admin
+      .from('staff_shift_assignments')
+      .delete()
+      .eq('id', payload.assignmentId)
+      .eq('branch_id', payload.branchId)
+      .eq('tenant_id', actor.tenantId);
+    if (error) return fail(500, 'Jadwal tidak dapat dihapus');
+    return ok({ ok: true });
+  }
+
+  if (action === 'REQUEST_SWAP') {
+    if (!payload.assignmentId || !UUID_PATTERN.test(payload.assignmentId)) return fail(400, 'Jadwal Anda tidak valid');
+    if (!payload.templateId || !UUID_PATTERN.test(payload.templateId)) return fail(400, 'Jadwal rekan tidak valid');
+    const reason = clip(payload.reason, 240);
+    if (!reason || reason.length < 5) return fail(400, 'Alasan tukar shift minimal 5 karakter');
+
+    const { data: own } = await admin
+      .from('staff_shift_assignments')
+      .select('id,user_id,work_date,status')
+      .eq('id', payload.assignmentId)
+      .eq('branch_id', payload.branchId)
+      .maybeSingle();
+    if (!own || own.user_id !== actor.userId) return fail(403, 'Anda hanya dapat menukar jadwal milik sendiri');
+    if (own.status !== 'SCHEDULED') return fail(409, 'Jadwal ini sudah ditukar/dibatalkan');
+    const { data: target } = await admin
+      .from('staff_shift_assignments')
+      .select('id,user_id,work_date,status')
+      .eq('id', payload.templateId)
+      .eq('branch_id', payload.branchId)
+      .maybeSingle();
+    if (!target) return fail(404, 'Jadwal rekan tidak ditemukan');
+    if (target.user_id === actor.userId) return fail(400, 'Pilih jadwal rekan lain');
+    if (target.work_date !== own.work_date) return fail(400, 'Tukar shift harus pada tanggal yang sama');
+
+    const { data, error } = await admin
+      .from('shift_swap_requests')
+      .insert({
+        tenant_id: actor.tenantId,
+        branch_id: payload.branchId,
+        requester_user_id: actor.userId,
+        requester_assignment_id: own.id,
+        target_assignment_id: target.id,
+        reason,
+        status: 'PENDING',
+      })
+      .select('*')
+      .single();
+    if (error) {
+      if (String(error.code) === '23505') return fail(409, 'Sudah ada permintaan tukar yang menunggu untuk jadwal ini');
+      return fail(500, 'Permintaan tukar shift tidak dapat disimpan');
+    }
+    return { status: 201, data: { swapRequest: data } };
+  }
+
+  if (action === 'REVIEW_SWAP') {
+    if (!canManage) return fail(403, 'Hanya manajemen yang dapat meninjau tukar shift');
+    if (!payload.requestId || !UUID_PATTERN.test(payload.requestId)) return fail(400, 'Permintaan tidak valid');
+    if (payload.decision !== 'APPROVED' && payload.decision !== 'REJECTED') return fail(400, 'Keputusan tidak valid');
+    const { data, error } = await admin.rpc('approve_shift_swap', {
+      p_request_id: payload.requestId,
+      p_decision: payload.decision,
+      p_reviewer: actor.userId,
+      p_note: payload.reviewNote ? String(payload.reviewNote).slice(0, 200) : null,
+    });
+    if (error) {
+      const message = String(error.message || '');
+      if (message.includes('SWAP_SELF_REVIEW')) return fail(403, 'Permintaan tukar sendiri tidak boleh disetujui sendiri');
+      if (message.includes('SWAP_HAS_ATTENDANCE')) return fail(409, 'Tidak bisa tukar: salah satu karyawan sudah absen di hari itu');
+      if (message.includes('SWAP_ALREADY_PROCESSED')) return fail(409, 'Permintaan sudah diproses');
+      if (message.includes('SWAP_DATE_MISMATCH')) return fail(400, 'Tanggal kedua jadwal berbeda');
+      if (message.includes('SWAP_ASSIGNMENT_MISSING')) return fail(409, 'Jadwal sudah tidak ada');
+      if (message.includes('SWAP_NOT_AUTHORIZED')) return fail(403, 'Tidak berwenang meninjau tukar shift ini');
+      return fail(500, 'Tukar shift tidak dapat diproses');
+    }
+    return ok({ result: data });
+  }
+
+  return fail(400, 'Aksi jadwal tidak dikenal');
+}

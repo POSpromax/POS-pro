@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import type { AttendanceRecord, Branch, UserAccount } from '../../types/pos';
 import { uploadImage } from '../../services/cloudinaryMedia';
+import { ShiftSchedulePanel } from './ShiftSchedulePanel';
 import { cloudReadiness } from '../../lib/runtimeEnv';
 import {
   buildWhatsAppSlipUrl,
@@ -33,7 +34,7 @@ interface Props {
   attendanceRecords: AttendanceRecord[];
   terminalMode: boolean;
   onShowToast: (title: string, message: string) => void;
-  initialTab?: 'HISTORY' | 'LEAVE' | 'PAYROLL';
+  initialTab?: 'HISTORY' | 'LEAVE' | 'PAYROLL' | 'SCHEDULE';
 }
 
 const MANAGEMENT = ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'];
@@ -66,7 +67,7 @@ const DEFAULT_HR_CONFIG: HrConfig = {
 
 export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, attendanceRecords, terminalMode, onShowToast, initialTab = 'HISTORY' }: Props) {
   const canManage = MANAGEMENT.includes(activeUser.role) && !terminalMode;
-  const [tab, setTab] = useState<'HISTORY' | 'LEAVE' | 'PAYROLL'>(initialTab);
+  const [tab, setTab] = useState<'HISTORY' | 'LEAVE' | 'PAYROLL' | 'SCHEDULE'>(initialTab);
   const [data, setData] = useState<HrData>({ canManage, leaveRequests: [], payrollProfiles: [] });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -500,11 +501,21 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
         )}
         <div className="flex rounded-2xl bg-[var(--surface-secondary)] p-1 text-[11px] font-bold">
           <button onClick={() => setTab('HISTORY')} className={`rounded-xl px-3 py-2 ${tab === 'HISTORY' ? 'bg-[var(--primary)] text-white' : 'text-slate-500'}`}>DETAIL ABSEN</button>
+          {canManage && <button onClick={() => setTab('SCHEDULE')} className={`rounded-xl px-3 py-2 ${tab === 'SCHEDULE' ? 'bg-[var(--primary)] text-white' : 'text-slate-500'}`}>JADWAL SHIFT</button>}
           <button onClick={() => setTab('LEAVE')} className={`rounded-xl px-3 py-2 ${tab === 'LEAVE' ? 'bg-[var(--primary)] text-white' : 'text-slate-500'}`}>AJUKAN IZIN</button>
           {canManage && <button onClick={() => setTab('PAYROLL')} className={`rounded-xl px-3 py-2 ${tab === 'PAYROLL' ? 'bg-[var(--primary)] text-white' : 'text-slate-500'}`}>PAYROLL</button>}
         </div>
       </div>
       {error && <div className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs font-bold text-amber-800">{error}</div>}
+
+      {tab === 'SCHEDULE' && canManage && (
+        <ShiftSchedulePanel
+          branchId={currentBranch.id}
+          branchName={currentBranch.name}
+          canManage={canManage}
+          onShowToast={onShowToast}
+        />
+      )}
 
       {tab === 'HISTORY' && <div className="space-y-5">
         <div className="flex flex-wrap items-end justify-between gap-3 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-card)] p-4">
