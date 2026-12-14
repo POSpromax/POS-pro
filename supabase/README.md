@@ -110,3 +110,10 @@ Server menolak jadwal tumpang-tindih antar-cabang serta absensi yang melewati
 jeda/batas sesi/jam. Catatan: payroll masih dihitung per cabang; agregasi gaji
 lintas cabang menunggu keputusan kebijakan (lihat
 `docs/EVALUASI-MULTI-LOKASI-2026-12-14.md`).
+
+Berkas operasional siap pakai untuk menerapkan ketiga migration di atas:
+
+- `supabase/APPLY-20261214-067-069.sql` — bundle 067 → 068 → 069 sekali tempel.
+- `supabase/verify-20261214-067-069.sql` — verifikasi read-only setelah apply.
+- `docs/CARA-JALANKAN-MIGRASI-067-069.md` — panduan container, backup, dan
+  langkah verifikasi.

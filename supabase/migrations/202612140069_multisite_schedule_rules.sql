@@ -17,12 +17,8 @@
 begin;
 
 alter table public.branch_hr_config
-  add column if not exists schedule_rules jsonb not null default jsonb_build_object(
-    'minGapMinutes', 15,
-    'maxSessionsPerDay', 4,
-    'maxHoursPerDay', 14,
-    'crossBranchEnabled', true
-  );
+  add column if not exists schedule_rules jsonb not null default
+    '{"minGapMinutes":15,"maxSessionsPerDay":4,"maxHoursPerDay":14,"crossBranchEnabled":true}'::jsonb;
 
 comment on column public.branch_hr_config.schedule_rules is
   'Aturan jadwal multi-lokasi: minGapMinutes (jeda antar sesi), maxSessionsPerDay, maxHoursPerDay, crossBranchEnabled.';
