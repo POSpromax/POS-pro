@@ -324,7 +324,22 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
 
   // Server sudah menyaring rekomendasi yang diabaikan, jadi tidak ada penyaring
   // lokal lagi -- satu sumber kebenaran, konsisten di semua perangkat.
-  const visibleRecs = recs;
+  // Urutkan per kelompok: PENDAPATAN lebih dulu, lalu payroll, lalu beban.
+  // Sebelumnya kartu beban tanggal terbaru menutupi rekomendasi penjualan yang
+  // tanggalnya lebih lama, sehingga pendapatan “seolah hilang”.
+  const REC_GROUP_ORDER: Record<string, number> = {
+    SALES: 0, MERCHANT_SALES: 0,
+    PAYROLL: 1, STAFF_MEAL: 1,
+    EXPENSE: 2, INCOME: 2,
+    INVENTORY: 3,
+  };
+  const visibleRecs = useMemo(
+    () => [...recs].sort((a, b) => (
+      (REC_GROUP_ORDER[a.kind] ?? 9) - (REC_GROUP_ORDER[b.kind] ?? 9)
+      || (b.date || '').localeCompare(a.date || '')
+    )),
+    [recs],
+  );
   const tabs: Array<{ id: Tab; label: string; icon: typeof BookOpen }> = [
     { id: 'RECOMMEND', label: 'Rekomendasi', icon: Sparkles },
     { id: 'JOURNAL', label: 'Jurnal Umum', icon: BookOpen },
@@ -1178,7 +1193,7 @@ function RecommendTab({ recs, loading, accounts, postingId, diagnostics, dismiss
               <p key={branch.branchId} className="text-[10px] font-semibold text-[var(--text-secondary)]">
                 <span className="font-black">{branch.branchName || branch.branchId}</span>
                 {' · '}{branch.paidOrders || 0} order PAID
-                {' · '}penjualan: {branch.salesJournaled || 0} hari sudah dijurnal, {branch.salesDismissed || 0} diabaikan
+                {' · '}penjualan: {branch.salesJournaled || 0} sumber sudah dijurnal, {branch.salesDismissed || 0} diabaikan
                 {' · '}{branch.salesRecommendations || 0} rekomendasi penjualan aktif
                 {branch.coaAccounts === 0 && <span className="font-black text-rose-600"> · COA belum disiapkan</span>}
               </p>
@@ -1238,14 +1253,41 @@ function RecommendTab({ recs, loading, accounts, postingId, diagnostics, dismiss
           )}
         </div>
       ) : (
-        recs.map((rec) => {
+        recs.map((rec, index) => {
           const kind = REC_KIND[rec.kind] || REC_KIND.SALES;
           const merchantBadge = rec.merchantChannel ? MERCHANT_BADGE[rec.merchantChannel] : null;
           const isMerchantRec = rec.kind === 'MERCHANT_SALES';
           const isEditing = editId === rec.id;
           const isPosting = postingId === rec.id;
+          const category = (rec.kind === 'SALES' || rec.kind === 'MERCHANT_SALES')
+            ? 'INCOME'
+            : (rec.kind === 'PAYROLL' || rec.kind === 'STAFF_MEAL')
+              ? 'PAYROLL'
+              : (rec.kind === 'EXPENSE' || rec.kind === 'INCOME')
+                ? 'EXPENSE'
+                : 'OTHER';
+          const previousCategory = index > 0
+            ? ((recs[index - 1].kind === 'SALES' || recs[index - 1].kind === 'MERCHANT_SALES')
+              ? 'INCOME'
+              : (recs[index - 1].kind === 'PAYROLL' || recs[index - 1].kind === 'STAFF_MEAL')
+                ? 'PAYROLL'
+                : (recs[index - 1].kind === 'EXPENSE' || recs[index - 1].kind === 'INCOME')
+                  ? 'EXPENSE'
+                  : 'OTHER')
+            : null;
+          const categoryLabel = category === 'INCOME'
+            ? `Pendapatan (${recs.filter((item) => item.kind === 'SALES' || item.kind === 'MERCHANT_SALES').length})`
+            : category === 'PAYROLL'
+              ? `Payroll & staff (${recs.filter((item) => item.kind === 'PAYROLL' || item.kind === 'STAFF_MEAL').length})`
+              : category === 'EXPENSE'
+                ? `Beban & pemasukan (${recs.filter((item) => item.kind === 'EXPENSE' || item.kind === 'INCOME').length})`
+                : `Lainnya (${recs.filter((item) => !['SALES', 'MERCHANT_SALES', 'PAYROLL', 'STAFF_MEAL', 'EXPENSE', 'INCOME'].includes(item.kind)).length})`;
           return (
-            <div key={rec.id} className="ui-card p-4">
+            <React.Fragment key={rec.id}>
+              {category !== previousCategory && (
+                <p className="mt-1 text-[11px] font-black uppercase tracking-wider text-[var(--primary-hover)]">{categoryLabel}</p>
+              )}
+              <div className="ui-card p-4">
               <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
                 <div className="flex items-start gap-2">
                   <span className={`rounded-full px-2.5 py-1 text-[10px] font-black uppercase tracking-wider shrink-0 ${merchantBadge ? merchantBadge.tone : kind.tone}`}>
@@ -1379,7 +1421,8 @@ function RecommendTab({ recs, loading, accounts, postingId, diagnostics, dismiss
                   </div>
                 </>
               )}
-            </div>
+              </div>
+            </React.Fragment>
           );
         })
       )}

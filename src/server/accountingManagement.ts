@@ -481,6 +481,15 @@ export async function handleAccountingRequest(
           ? await managedBranchIds(actor.actorId, actor.tenantId, admin)
           : [{ id: branchId, name: '' }];
         if (!branchList.length) return fail(403, 'Tidak ada outlet yang dapat Anda akses');
+        if (!consolidated) {
+          // Nama cabang dipakai label "Rincian per cabang"; jangan tampilkan UUID.
+          const { data: activeBranch } = await admin
+            .from('branches')
+            .select('name')
+            .eq('id', branchId)
+            .maybeSingle();
+          branchList[0].name = activeBranch?.name || '';
+        }
         const branchNames = new Map(branchList.map((row) => [row.id, row.name]));
         const built = await Promise.all(
           branchList.map((branch) => buildRecommendations(branch.id, period, actor.timeZone, admin, branch)),
