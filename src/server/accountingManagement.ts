@@ -176,6 +176,9 @@ export interface JournalRecommendation {
   amount: number;
   merchantChannel?: OnlineMerchantCode;
   orderCount?: number;
+  /** Cabang asal rekomendasi (diisi selalu; penting saat mode Semua Cabang). */
+  branchId?: string;
+  branchName?: string;
   lines: Array<{ code: string; debit: number; credit: number }>;
 }
 
@@ -236,6 +239,7 @@ async function buildRecommendations(
   period: string,
   timeZone: string,
   admin: SupabaseClient,
+  branch?: { id: string; name: string },
 ): Promise<{ recommendations: JournalRecommendation[]; diagnostics: Record<string, number> }> {
   const { start, end } = periodBounds(period);
   const rangeFrom = `${addDays(start, -1)}T00:00:00.000Z`;
@@ -251,7 +255,7 @@ async function buildRecommendations(
     admin.from('payroll_snapshots').select('net_salary,staff_name').eq('branch_id', branchId).eq('period', period),
   ]);
 
-  const posted = new Set((postedRes.data || []).map((r: any) => r.source_id));
+  const journalPosted = new Set((postedRes.data || []).map((r: any) => r.source_id));
   // Rekomendasi yang pernah DIABAIKAN diperlakukan sama seperti yang sudah
   // diposting: tidak ditawarkan lagi. Bedanya, pengabaian bisa dibatalkan lewat
   // RESTORE_RECOMMENDATION sehingga rekomendasinya muncul kembali.
@@ -259,7 +263,10 @@ async function buildRecommendations(
     .from('journal_recommendation_dismissals')
     .select('source_id')
     .eq('branch_id', branchId);
-  (dismissedRows || []).forEach((row: any) => posted.add(row.source_id));
+  const dismissed = new Set<string>();
+  (dismissedRows || []).forEach((row: any) => dismissed.add(row.source_id));
+  // `posted` = sumber yang tidak boleh ditawarkan lagi (jurnal + pengabaian).
+  const posted = new Set<string>([...journalPosted, ...dismissed]);
   const recommendations: JournalRecommendation[] = [];
 
   // 1a) Penjualan outlet reguler per hari (di luar online merchant) &
@@ -389,6 +396,23 @@ async function buildRecommendations(
   // daftarnya selalu dibuka dari awal bulan, seolah mengulang dari nol. Hari yang
   // belum diposting tetap ada di bawah -- tidak disembunyikan, karena itu memang
   // pekerjaan yang belum selesai.
+  // Setiap rekomendasi membawa cabang asalnya supaya mode "Semua Cabang" tidak
+  // mencampur posting antar-outlet dan kartu bisa diberi label BGR-01/BGR-02.
+  recommendations.forEach((rec) => {
+    rec.branchId = branch?.id || branchId;
+    rec.branchName = branch?.name || '';
+    // ID unik lintas cabang: sourceId SALES:2026-12-14 sama di setiap outlet.
+    rec.id = `${rec.branchId}:${rec.id}`;
+  });
+
+  const salesSourceIds = [
+    ...[...byDay.keys()].map((dateKey) => `SALES:${dateKey}`),
+    ...[...byMerchantDay.values()].map((entry) => `SALES_MERCHANT:${entry.channel}:${entry.dateKey}`),
+  ];
+  const salesRecommendations = recommendations.filter(
+    (rec) => rec.kind === 'SALES' || rec.kind === 'MERCHANT_SALES',
+  ).length;
+
   return {
     recommendations: recommendations.sort((a, b) => (b.date || '').localeCompare(a.date || '')),
     // Diagnostik dipakai layar akuntansi untuk menjelaskan MENGAPA daftar kosong
@@ -397,8 +421,14 @@ async function buildRecommendations(
       paidOrders: (ordersRes.data || []).length,
       expenses: (expenseRes.data || []).length,
       payrollStaff: (payrollRes.data || []).length,
-      postedSources: posted.size,
-      dismissedSources: (dismissedRows || []).length,
+      postedSources: journalPosted.size,
+      dismissedSources: dismissed.size,
+      // Rincian penjualan: bila PENDAPATAN tidak muncul, angka ini menjelaskan
+      // apakah karena belum ada order PAID, sudah dijurnal, atau diabaikan.
+      salesDays: salesSourceIds.length,
+      salesRecommendations,
+      salesJournaled: salesSourceIds.filter((sourceId) => journalPosted.has(sourceId)).length,
+      salesDismissed: salesSourceIds.filter((sourceId) => dismissed.has(sourceId)).length,
     },
   };
 }
@@ -443,23 +473,71 @@ export async function handleAccountingRequest(
 
     if (payload.view === 'recommendations') {
       try {
-        const { recommendations, diagnostics } = await buildRecommendations(branchId, period, actor.timeZone, admin);
+        // Mode "Semua Cabang" WAJIB menyertakan rekomendasi semua outlet yang
+        // dikelola. Sebelumnya tab ini hanya menghitung cabang aktif sehingga
+        // pendapatan outlet lain (mis. BGR-02) tidak pernah muncul.
+        const consolidated = String(payload.scope || '').toUpperCase() === 'ALL';
+        const branchList = consolidated
+          ? await managedBranchIds(actor.actorId, actor.tenantId, admin)
+          : [{ id: branchId, name: '' }];
+        if (!branchList.length) return fail(403, 'Tidak ada outlet yang dapat Anda akses');
+        const branchNames = new Map(branchList.map((row) => [row.id, row.name]));
+        const built = await Promise.all(
+          branchList.map((branch) => buildRecommendations(branch.id, period, actor.timeZone, admin, branch)),
+        );
+        const recommendations = built
+          .flatMap((entry) => entry.recommendations)
+          .sort((a, b) => (b.date || '').localeCompare(a.date || '')
+            || (a.branchName || '').localeCompare(b.branchName || ''));
+        const diagnostics = built.reduce<Record<string, any>>((total, entry, index) => {
+          const branch = branchList[index];
+          const merged: Record<string, any> = { ...total };
+          for (const [key, value] of Object.entries(entry.diagnostics)) {
+            merged[key] = Number(merged[key] || 0) + Number(value || 0);
+          }
+          merged.perBranch = [
+            ...(Array.isArray(total.perBranch) ? total.perBranch : []),
+            { branchId: branch.id, branchName: branch.name, ...entry.diagnostics },
+          ];
+          return merged;
+        }, {});
+
+        // Audit total per cabang: cabang tanpa bagan akun tidak bisa memposting
+        // rekomendasi, jadi keberadaan COA ikut dilaporkan.
+        const { data: coaRows } = await admin
+          .from('chart_of_accounts')
+          .select('branch_id')
+          .in('branch_id', branchList.map((row) => row.id));
+        const coaCounts = new Map<string, number>();
+        (coaRows || []).forEach((row: any) => {
+          coaCounts.set(row.branch_id, (coaCounts.get(row.branch_id) || 0) + 1);
+        });
+        if (Array.isArray(diagnostics.perBranch)) {
+          diagnostics.perBranch = diagnostics.perBranch.map((row: any) => ({
+            ...row,
+            coaAccounts: coaCounts.get(row.branchId) || 0,
+          }));
+        }
+
         // Riwayat pengabaian ikut dikirim (termasuk yang sudah diarsipkan) supaya
         // pengguna bisa menemukan dan memanggil kembali rekomendasi yang tidak
         // lagi muncul di daftar.
         const { data: dismissedHistory } = await admin
           .from('journal_recommendation_dismissals')
-          .select('source_id,kind,title,amount,entry_date,dismissed_at,archived_at')
-          .eq('branch_id', branchId)
+          .select('branch_id,source_id,kind,title,amount,entry_date,dismissed_at,archived_at')
+          .in('branch_id', branchList.map((row) => row.id))
           .order('dismissed_at', { ascending: false })
           .limit(200);
         return {
           status: 200,
           data: {
             period,
+            scope: consolidated ? 'ALL' : 'BRANCH',
             recommendations,
             diagnostics,
             dismissed: (dismissedHistory || []).map((row: any) => ({
+              branchId: row.branch_id,
+              branchName: branchNames.get(row.branch_id) || '',
               sourceId: row.source_id,
               kind: row.kind,
               title: row.title,
@@ -490,8 +568,8 @@ export async function handleAccountingRequest(
     const [coaResult, entriesResult, openingResult] = await Promise.all([
       admin.from('chart_of_accounts').select('*').in('branch_id', branchIds).order('sort_order'),
       admin.from('journal_entries')
-        .select('id,entry_date,reference,description,source,source_id,status,created_at,journal_lines(id,account_code,debit,credit,memo)')
-        .eq('branch_id', branchId)
+        .select('id,branch_id,entry_date,reference,description,source,source_id,status,created_at,journal_lines(id,account_code,debit,credit,memo)')
+        .in('branch_id', branchIds)
         .gte('entry_date', start)
         .lte('entry_date', end)
         .order('entry_date', { ascending: false })

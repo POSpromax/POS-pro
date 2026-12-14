@@ -82,7 +82,7 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
     if (!currentBranch.id) return;
     setRecLoading(true);
     try {
-      const result = await loadRecommendations(currentBranch.id, period);
+      const result = await loadRecommendations(currentBranch.id, period, scopeAll ? 'ALL' : undefined);
       setRecs(result.recommendations);
       setDismissedHistory(result.dismissed || []);
       setRecDiagnostics(result.diagnostics || null);
@@ -95,25 +95,26 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
 
   const dismissRec = async (rec: JournalRecommendation) => {
     try {
-      await dismissRecommendation(currentBranch.id, rec);
+      // Cabang asal rekomendasi, bukan cabang yang sedang aktif (mode Semua Cabang).
+      await dismissRecommendation(rec.branchId || currentBranch.id, rec);
       await loadRecs();
     } catch (err) {
       onShowToast?.('Gagal Mengabaikan', err instanceof Error ? err.message : 'Rekomendasi tidak dapat diabaikan.');
     }
   };
 
-  const archiveDismissed = async (sourceId: string) => {
+  const archiveDismissed = async (branchId: string, sourceId: string) => {
     try {
-      await archiveDismissal(currentBranch.id, sourceId);
+      await archiveDismissal(branchId || currentBranch.id, sourceId);
       await loadRecs();
     } catch (err) {
       onShowToast?.('Gagal Menghapus Riwayat', err instanceof Error ? err.message : 'Riwayat tidak dapat dihapus.');
     }
   };
 
-  const restoreRec = async (sourceId: string) => {
+  const restoreRec = async (branchId: string, sourceId: string) => {
     try {
-      await restoreRecommendation(currentBranch.id, sourceId);
+      await restoreRecommendation(branchId || currentBranch.id, sourceId);
       await loadRecs();
       onShowToast?.('Rekomendasi Dipanggil Kembali', 'Rekomendasi muncul lagi di daftar bila data sumbernya masih ada.');
     } catch (err) {
@@ -121,17 +122,25 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
     }
   };
 
-  /** Pulihkan semua riwayat pengabaian sekaligus (termasuk yang diarsipkan). */
+  // Pulihkan semua HANYA untuk periode yang sedang dibuka dan item yang tidak
+  // diarsipkan. Tanpa filter ini, satu klik memunculkan kembali rekomendasi
+  // bulan-bulan lama yang sudah sengaja ditolak.
+  const restorableDismissals = dismissedHistory.filter((item) => {
+    if (item.archived) return false;
+    return Boolean(item.date?.startsWith(period) || item.sourceId.includes(period));
+  });
+
+  /** Pulihkan semua riwayat pengabaian pada periode ini (tanpa arsip). */
   const restoreAllDismissed = async () => {
-    if (!dismissedHistory.length) return;
+    if (!restorableDismissals.length) return;
     try {
       // Kirim bergelombang agar tidak membanjiri server saat riwayat panjang.
-      for (let index = 0; index < dismissedHistory.length; index += 5) {
-        const chunk = dismissedHistory.slice(index, index + 5);
-        await Promise.all(chunk.map((item) => restoreRecommendation(currentBranch.id, item.sourceId)));
+      for (let index = 0; index < restorableDismissals.length; index += 5) {
+        const chunk = restorableDismissals.slice(index, index + 5);
+        await Promise.all(chunk.map((item) => restoreRecommendation(item.branchId || currentBranch.id, item.sourceId)));
       }
       await loadRecs();
-      onShowToast?.('Rekomendasi Dipulihkan', `${dismissedHistory.length} rekomendasi dikembalikan ke daftar.`);
+      onShowToast?.('Rekomendasi Dipulihkan', `${restorableDismissals.length} rekomendasi periode ${period} dikembalikan ke daftar.`);
     } catch (err) {
       onShowToast?.('Sebagian Gagal Dipulihkan', err instanceof Error ? err.message : 'Coba lagi.');
       await loadRecs();
@@ -146,10 +155,12 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
       onShowToast?.('Tidak Seimbang', 'Total debit harus sama dengan kredit sebelum posting.');
       return;
     }
+    // Mode Semua Cabang: posting harus masuk ke cabang asal rekomendasi.
+    const targetBranchId = rec.branchId || currentBranch.id;
     setPostingId(rec.id);
     try {
       await createJournalEntry({
-        branchId: currentBranch.id,
+        branchId: targetBranchId,
         entryDate: override.entryDate,
         description: override.description,
         source: rec.source,
@@ -188,7 +199,7 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
   useEffect(() => {
     if (tab === 'RECOMMEND' && data && data.coa.length > 0) void loadRecs();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, currentBranch.id, period, data?.coa.length]);
+  }, [tab, currentBranch.id, period, scopeAll, data?.coa.length]);
 
   const activeAccounts = useMemo(
     () => (data?.coa || []).filter((a) => a.isActive).sort((a, b) => a.code.localeCompare(b.code)),
@@ -443,11 +454,12 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
               accounts={activeAccounts}
               postingId={postingId}
               diagnostics={recDiagnostics}
-              dismissedCount={dismissedHistory.length}
+              dismissedCount={restorableDismissals.length}
               onReload={() => void loadRecs()}
               onConfirm={(rec, override) => void confirmRec(rec, override)}
               onDismiss={(rec) => void dismissRec(rec)}
               onRestoreAll={() => void restoreAllDismissed()}
+              otherDismissedCount={dismissedHistory.length - restorableDismissals.length}
             />
 
               {dismissedHistory.length > 0 && (
@@ -468,9 +480,10 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
                     <button
                       type="button"
                       onClick={() => void restoreAllDismissed()}
-                      className="ui-button ui-button-secondary min-h-7 px-2.5 text-[10px]"
+                      disabled={!restorableDismissals.length}
+                      className="ui-button ui-button-secondary min-h-7 px-2.5 text-[10px] disabled:opacity-40"
                     >
-                      <RotateCcw className="h-3 w-3" /> Pulihkan semua
+                      <RotateCcw className="h-3 w-3" /> Pulihkan periode ini ({restorableDismissals.length})
                     </button>
                   </div>
                   {showDismissed && (
@@ -479,6 +492,7 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
                         <div key={item.sourceId} className="flex items-center justify-between gap-3 rounded-xl bg-[var(--surface-primary)] px-3 py-2">
                           <div className="min-w-0">
                             <p className="truncate text-[12px] font-bold" style={{ color: 'var(--text-primary)' }}>
+                              {item.branchName && <span className="mr-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-black uppercase text-slate-500">{item.branchName}</span>}
                               {item.title}
                               {item.archived && <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-black uppercase text-slate-500">diarsipkan</span>}
                             </p>
@@ -488,7 +502,7 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
                           </div>
                           <button
                             type="button"
-                            onClick={() => void restoreRec(item.sourceId)}
+                            onClick={() => void restoreRec(item.branchId || currentBranch.id, item.sourceId)}
                             className="ui-button ui-button-secondary min-h-8 shrink-0 px-3 text-[11px]"
                           >
                             Panggil kembali
@@ -496,7 +510,7 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
                           {!item.archived && (
                             <button
                               type="button"
-                              onClick={() => void archiveDismissed(item.sourceId)}
+                              onClick={() => void archiveDismissed(item.branchId || currentBranch.id, item.sourceId)}
                               className="ui-button ui-button-secondary min-h-8 shrink-0 px-2.5 text-[11px]"
                               title="Hapus dari riwayat. Rekomendasi tetap tertahan sampai dipanggil kembali lewat tombol Pulihkan semua."
                             >
@@ -1064,13 +1078,14 @@ const MERCHANT_BADGE: Record<'GRABFOOD' | 'SHOPEEFOOD' | 'GOFOOD', { label: stri
   GOFOOD: { label: 'GoFood (Gojek)', tone: 'bg-teal-100 text-teal-800 border border-teal-200' },
 };
 
-function RecommendTab({ recs, loading, accounts, postingId, diagnostics, dismissedCount, onReload, onConfirm, onDismiss, onRestoreAll }: {
+function RecommendTab({ recs, loading, accounts, postingId, diagnostics, dismissedCount, otherDismissedCount, onReload, onConfirm, onDismiss, onRestoreAll }: {
   recs: JournalRecommendation[];
   loading: boolean;
   accounts: Account[];
   postingId: string | null;
   diagnostics: RecommendationDiagnostics | null;
   dismissedCount: number;
+  otherDismissedCount: number;
   onReload: () => void;
   onConfirm: (rec: JournalRecommendation, override: { lines: Array<{ code: string; debit: number; credit: number }>; entryDate: string; description: string }) => void;
   // Membawa rekomendasi utuh, bukan id: cuplikan judul & nilainya ikut disimpan
@@ -1155,6 +1170,23 @@ function RecommendTab({ recs, loading, accounts, postingId, diagnostics, dismiss
         <button type="button" onClick={onReload} className="ui-button ui-button-secondary min-h-9 px-3 text-[12px]"><RotateCcw className="h-4 w-4" /> Segarkan</button>
       </div>
 
+      {diagnostics?.perBranch?.length ? (
+        <div className="rounded-xl border border-[var(--panel-border)] bg-[var(--surface-secondary)]/60 px-3 py-2">
+          <p className="text-[10px] font-black uppercase tracking-wide text-[var(--text-tertiary)]">Rincian per cabang</p>
+          <div className="mt-1 space-y-0.5">
+            {(diagnostics.perBranch || []).map((branch) => (
+              <p key={branch.branchId} className="text-[10px] font-semibold text-[var(--text-secondary)]">
+                <span className="font-black">{branch.branchName || branch.branchId}</span>
+                {' · '}{branch.paidOrders || 0} order PAID
+                {' · '}penjualan: {branch.salesJournaled || 0} hari sudah dijurnal, {branch.salesDismissed || 0} diabaikan
+                {' · '}{branch.salesRecommendations || 0} rekomendasi penjualan aktif
+                {branch.coaAccounts === 0 && <span className="font-black text-rose-600"> · COA belum disiapkan</span>}
+              </p>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
       {recs.length === 0 ? (
         <div className="rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-card)] p-10 text-center">
           {dismissedCount > 0 ? (
@@ -1168,8 +1200,22 @@ function RecommendTab({ recs, loading, accounts, postingId, diagnostics, dismiss
                 memunculkannya lagi selama transaksi sumbernya belum dijurnal.
               </p>
               <button type="button" onClick={onRestoreAll} className="ui-button ui-button-secondary mx-auto mt-4 min-h-9 px-4 text-[12px]">
-                <RotateCcw className="h-4 w-4" /> Pulihkan {dismissedCount} rekomendasi
+                <RotateCcw className="h-4 w-4" /> Pulihkan {dismissedCount} rekomendasi periode ini
               </button>
+              {otherDismissedCount > 0 && (
+                <p className="mt-2 text-[10px] font-semibold text-[var(--text-tertiary)]">
+                  {otherDismissedCount} pengabaian lain (periode lama/arsip) tidak ikut dipulihkan; kelola per item di Riwayat Diabaikan.
+                </p>
+              )}
+            </>
+          ) : otherDismissedCount > 0 ? (
+            <>
+              <AlertTriangle className="mx-auto mb-2 h-8 w-8 text-amber-500" />
+              <p className="text-sm font-bold text-[var(--text-primary)]">Tidak ada rekomendasi baru pada periode ini</p>
+              <p className="mx-auto mt-1 max-w-md text-[12px] font-semibold text-[var(--text-tertiary)]">
+                {otherDismissedCount} pengabaian dari periode lain atau yang diarsipkan tetap menahan rekomendasinya.
+                Buka Riwayat Diabaikan untuk memilih mana yang perlu dipulihkan per item.
+              </p>
             </>
           ) : (
             <>
@@ -1205,8 +1251,11 @@ function RecommendTab({ recs, loading, accounts, postingId, diagnostics, dismiss
                   <span className={`rounded-full px-2.5 py-1 text-[10px] font-black uppercase tracking-wider shrink-0 ${merchantBadge ? merchantBadge.tone : kind.tone}`}>
                     {merchantBadge ? `Merchant · ${merchantBadge.label}` : kind.label}
                   </span>
-                  <div>
-                    <p className="text-[13px] font-bold text-[var(--text-primary)]">{rec.title}</p>
+                          <div>
+                            <p className="text-[13px] font-bold text-[var(--text-primary)]">
+                              {rec.branchName && <span className="mr-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-black uppercase text-slate-600">{rec.branchName}</span>}
+                              {rec.title}
+                            </p>
                     <p className="text-[11px] font-semibold text-[var(--text-tertiary)]">
                       {new Date(`${rec.date}T00:00:00`).toLocaleDateString('id-ID', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}
                       {isMerchantRec && ' · Penghasilan kotor sementara dari POS (koreksi pencairan bila sudah rekap)'}

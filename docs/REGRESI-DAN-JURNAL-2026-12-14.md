@@ -67,3 +67,69 @@ sehingga tidak ada jalan memulihkannya.
 4. Semua transaksi dijurnal → empty state menyebut jumlah sumber terjurnal.
 5. Layar absensi: selesaikan satu sesi, langsung clock-in di cabang yang sama →
    diizinkan; pindah cabang < 15 menit → ditolak dengan pesan jeda.
+
+## 5. Audit lanjutan (14 Des, sore) — pendapatan tidak muncul & filter pulihkan
+
+### Akar masalah
+
+| # | Masalah | Bukti | Dampak |
+|---|---|---|---|
+| 1 | Toggle **"Semua Cabang"** hanya memengaruhi laporan/COA; rekomendasi tetap dihitung untuk cabang aktif | `buildRecommendations(branchId, ...)` dipanggil sekali; UI `loadRecommendations(currentBranch.id, period)` tanpa scope | Pendapatan BGR-02 (atau cabang lain) tidak pernah muncul; yang tampil hanya beban cabang aktif |
+| 2 | **"Pulihkan semua"** memulihkan seluruh riwayat (hingga 200), termasuk periode lama dan arsip | `for (const item of dismissedHistory) restoreRecommendation(...)` | Satu klik memunculkan rekomendasi bulan-bulan lama; pengguna harus memfilter manual lagi |
+| 3 | Mengabaikan/mengarsipkan dari mode gabungan memakai **cabang aktif**, bukan cabang asal rekomendasi | `dismissRecommendation(currentBranch.id, rec)` | Rekomendasi BGR-02 bisa “hilang” karena tertahan di BGR-01 (atau sebaliknya) |
+| 4 | Jurnal pada mode gabungan masih dibaca satu cabang | `journal_entries ... .eq('branch_id', branchId)` sementara COA `.in(branchIds)` | Buku besar/jurnal gabungan mencampur saldo semua cabang dengan mutasi satu cabang |
+| 5 | Tidak ada penjelasan ketika pendapatan tidak muncul | diagnostik hanya total order/biaya | Tidak bisa membedakan: belum ada order PAID, sudah dijurnal, atau diabaikan |
+
+### Perbaikan
+
+1. Rekomendasi mode **Semua Cabang** dibangun untuk setiap cabang yang dikelola,
+   digabung, diberi label cabang (`BGR-01`/`BGR-02`), dan ID-nya unik per cabang.
+   Posting, abaikan, dan arsip selalu memakai `rec.branchId` (cabang asal).
+2. Jurnal pada mode gabungan membaca `.in('branch_id', branchIds)` — konsisten
+   dengan COA.
+3. **Pulihkan semua** kini hanya memulihkan pengabaian **periode yang sedang
+   dibuka dan yang tidak diarsipkan**. Item arsip/periode lain dipulihkan per
+   item lewat Riwayat Diabaikan. Tombol menampilkan jumlah yang akan dipulihkan.
+4. Diagnostik per cabang ditambahkan di tab Rekomendasi:
+   `order PAID · hari penjualan sudah dijurnal · diabaikan · rekomendasi penjualan aktif · status COA`.
+   Bila pendapatan tidak muncul, baris ini menjelaskan penyebabnya.
+5. Cabang tanpa COA ditandai merah **“COA belum disiapkan”** — rekomendasi bisa
+   dihitung tetapi posting akan gagal sampai COA di-seed untuk cabang itu.
+
+### Cara memastikan pendapatan BGR-01/BGR-02
+
+Setelah deploy, buka tab Rekomendasi dan baca baris **Rincian per cabang**.
+Arti angkanya:
+
+- **order PAID = 0** → memang belum ada penjualan lunas pada periode itu.
+- **penjualan: N hari sudah dijurnal** → rekomendasi pendapatan sudah diposting
+  (memang tidak muncul lagi; cek Jurnal Umum).
+- **diabaikan > 0** → pernah ditolak; pulihkan dari Riwayat Diabaikan.
+- **rekomendasi penjualan aktif > 0** tetapi kartu tidak terlihat → kirim
+  screenshot; berarti ada bug tampilan/filter yang perlu ditelusuri.
+
+Query SQL pembanding (ganti UUID cabang bila perlu):
+
+```sql
+-- 1) Order per status pada periode
+select branch_id, payment_status, count(*) as jumlah, sum(total_amount) as total
+from public.orders
+where created_at >= '2026-12-01T00:00:00+07'
+group by 1, 2 order by 1, 2;
+
+-- 2) Sumber SALES yang sudah dijurnal
+select branch_id, source_id, entry_date, status
+from public.journal_entries
+where source_id like 'SALES:%' and entry_date >= '2026-12-01'
+order by entry_date desc;
+
+-- 3) Riwayat pengabaian kedua cabang
+select branch_id, source_id, kind, archived_at, dismissed_at
+from public.journal_recommendation_dismissals
+where branch_id in ('00000000-0000-4000-a000-000000000010','00000000-0000-4000-a000-000000000020')
+order by dismissed_at desc;
+```
+
+**Batas yang jujur:** angka pendapatan hanya muncul untuk order berstatus
+`PAID`. Order self-order yang masih `UNPAID` (belum dibayar di kasir) tidak
+menghasilkan rekomendasi pendapatan sampai dibayar — ini disengaja.

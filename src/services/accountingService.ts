@@ -88,6 +88,9 @@ export interface JournalRecommendation {
   amount: number;
   merchantChannel?: 'GRABFOOD' | 'SHOPEEFOOD' | 'GOFOOD';
   orderCount?: number;
+  /** Cabang asal rekomendasi (mode Semua Cabang). */
+  branchId?: string;
+  branchName?: string;
   lines: Array<{ code: string; debit: number; credit: number }>;
 }
 
@@ -100,6 +103,23 @@ export interface DismissedRecommendation {
   dismissedAt: string;
   /** true = disembunyikan dari riwayat, tetapi masih menahan rekomendasi. */
   archived?: boolean;
+  branchId?: string;
+  branchName?: string;
+}
+
+export interface RecommendationBranchDiagnostics {
+  branchId: string;
+  branchName: string;
+  paidOrders?: number;
+  expenses?: number;
+  payrollStaff?: number;
+  postedSources?: number;
+  dismissedSources?: number;
+  salesDays?: number;
+  salesRecommendations?: number;
+  salesJournaled?: number;
+  salesDismissed?: number;
+  coaAccounts?: number;
 }
 
 export interface RecommendationDiagnostics {
@@ -108,14 +128,20 @@ export interface RecommendationDiagnostics {
   payrollStaff?: number;
   postedSources?: number;
   dismissedSources?: number;
+  salesDays?: number;
+  salesRecommendations?: number;
+  salesJournaled?: number;
+  salesDismissed?: number;
+  perBranch?: RecommendationBranchDiagnostics[];
 }
 
-export const loadRecommendations = (branchId: string, period: string): Promise<{
+export const loadRecommendations = (branchId: string, period: string, scope?: 'ALL'): Promise<{
   period: string;
+  scope?: 'ALL' | 'BRANCH';
   recommendations: JournalRecommendation[];
   dismissed?: DismissedRecommendation[];
   diagnostics?: RecommendationDiagnostics;
-}> => requestAccounting('GET', { branchId, period, view: 'recommendations' });
+}> => requestAccounting('GET', { branchId, period, view: 'recommendations', ...(scope ? { scope } : {}) });
 
 // Pengabaian disimpan di server, bukan di memori komponen: memuat ulang halaman
 // tidak boleh memunculkan kembali rekomendasi yang sudah ditolak.
