@@ -117,3 +117,10 @@ Berkas operasional siap pakai untuk menerapkan ketiga migration di atas:
 - `supabase/verify-20261214-067-069.sql` — verifikasi read-only setelah apply.
 - `docs/CARA-JALANKAN-MIGRASI-067-069.md` — panduan container, backup, dan
   langkah verifikasi.
+
+Migration `202612140070_explicit_service_role_grants.sql` wajib diterapkan
+setelah `067-069` bila migration dijalankan sebagai `supabase_admin` (POSTGRES_USER
+Supabase self-hosted). Migration ini memberi `service_role` hak eksplisit pada
+enam tabel baru + RPC `approve_shift_swap`, lalu memuat ulang schema cache
+PostgREST. Tanpa ini API server bisa menjawab "table not found in schema cache"
+walau tabelnya ada.
