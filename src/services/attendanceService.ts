@@ -47,10 +47,61 @@ export async function saveCloudAttendance(record: AttendanceRecord): Promise<Att
       selfiePublicId: record.photoPublicId,
       verificationMethod: record.verificationMethod,
       requestId: record.requestId,
+      locationId: record.locationId,
     }),
   });
   const payload = await response.json().catch(() => ({}));
   if (response.status === 401) throw new AttendanceSessionError();
   if (!response.ok) throw new Error(payload.error || 'Absensi gagal disimpan');
   return { ...record, ...payload };
+}
+
+export interface AttendanceLocationOption {
+  id: string;
+  label: string;
+  latitude: number;
+  longitude: number;
+  radiusMeters: number;
+  maxAccuracyMeters: number;
+}
+
+export interface AttendanceOpenSession {
+  id: string;
+  clock_in_at: string;
+  branch_in: string | null;
+  branchName?: string | null;
+  location_in?: string | null;
+}
+
+export interface AttendanceContext {
+  workDate: string;
+  locations: AttendanceLocationOption[];
+  locationsReady: boolean;
+  openSession: AttendanceOpenSession | null;
+  assignment: {
+    id: string;
+    label: string | null;
+    starts_at: string;
+    ends_at: string;
+    status: string;
+    branch_id: string;
+  } | null;
+  branchName: string;
+}
+
+/**
+ * Konteks absensi: titik absen cabang + sesi yang masih terbuka (bisa dari
+ * cabang lain) + jadwal hari ini. Dipakai untuk memilih titik dan menentukan
+ * aksi berikutnya (CLOCK_IN / CLOCK_OUT lintas cabang).
+ */
+export async function fetchAttendanceContext(branchId: string): Promise<AttendanceContext | null> {
+  const token = await getAccessToken();
+  const params = new URLSearchParams({ branchId, context: '1' });
+  const response = await fetch(`/api/attendance?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (response.status === 401) throw new AttendanceSessionError();
+  if (!response.ok) return null;
+  const payload = await response.json().catch(() => ({}));
+  return (payload.context || null) as AttendanceContext | null;
 }

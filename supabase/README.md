@@ -89,3 +89,14 @@ serta kolom `attendance_events.assignment_id`. Absensi mendahulukan jadwal
 bertanggal; pola mingguan lama (`staff_schedules`) tetap dipakai sebagai cadangan.
 Karyawan dapat dijadwalkan rolling ke cabang berbeda selama sudah menjadi anggota
 aktif cabang tersebut di `branch_members`.
+
+Migration `202612140068_attendance_locations_cross_branch.sql` wajib diterapkan
+setelah `067` untuk titik absensi per cabang dan absensi lintas cabang. Migration
+ini menambah `attendance_locations` (banyak titik per cabang, radius & akurasi
+sendiri), `staff_attendance_locations` (pemetaan titik ke karyawan; kosong berarti
+semua titik cabang), `attendance_sessions` (satu sesi OPEN per karyawan yang
+menghubungkan CLOCK_IN di cabang A dengan CLOCK_OUT di cabang B), serta kolom
+`attendance_events.location_id/session_id`. Titik lama dari
+`tenant_config.attendance_config`/`profile_overrides` disalin otomatis menjadi
+"Titik Utama" tiap cabang yang koordinatnya valid. Server tetap kompatibel bila
+migration ini belum diterapkan (jatuh ke titik & pencocokan per cabang lama).

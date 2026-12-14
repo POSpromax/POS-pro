@@ -307,6 +307,9 @@ export interface AttendanceRecord {
   verificationMethod?: 'PIN' | 'PIN_GPS' | 'PIN_GPS_SELFIE';
   gpsValidated?: boolean;
   selfieValidated?: boolean;
+  /** Titik absen yang dipilih/dipakai (migrasi 068). */
+  locationId?: string;
+  locationName?: string;
 }
 
 export interface PrinterConfig {

@@ -15,6 +15,10 @@ interface AttendancePayload {
   selfiePublicId?: string;
   verificationMethod?: 'PIN' | 'PIN_GPS' | 'PIN_GPS_SELFIE';
   requestId?: string;
+  /** Titik absen yang dipilih karyawan (opsional; server memilih terdekat bila kosong). */
+  locationId?: string;
+  /** '1' = hanya minta konteks absensi (titik + sesi terbuka lintas cabang). */
+  context?: string | boolean;
 }
 
 export interface AttendanceRequestResult {
@@ -69,6 +73,76 @@ export async function handleAttendanceRequest(
   const membership = { role: actor.role };
 
   if (method === 'GET') {
+    // Konteks absensi: titik absen cabang + sesi yang masih terbuka (bisa dari
+    // cabang lain) + jadwal hari ini. Dipakai layar absensi untuk memilih titik
+    // dan mengetahui apakah aksi berikutnya CLOCK_IN atau CLOCK_OUT.
+    if (String(payload.context || '') === '1') {
+      const workDate = new Intl.DateTimeFormat('en-CA', {
+        timeZone: branch.timezone || 'Asia/Jakarta',
+        year: 'numeric', month: '2-digit', day: '2-digit',
+      }).format(new Date());
+      const [locationResult, mappingResult, sessionResult, assignmentResult] = await Promise.all([
+        admin
+          .from('attendance_locations')
+          .select('id,label,latitude,longitude,radius_meters,max_accuracy_meters')
+          .eq('branch_id', payload.branchId)
+          .eq('is_active', true)
+          .order('label', { ascending: true }),
+        admin
+          .from('staff_attendance_locations')
+          .select('location_id')
+          .eq('branch_id', payload.branchId)
+          .eq('user_id', userId),
+        admin
+          .from('attendance_sessions')
+          .select('id,clock_in_at,branch_in,location_in,status')
+          .eq('tenant_id', profile.tenant_id)
+          .eq('user_id', userId)
+          .eq('status', 'OPEN')
+          .order('clock_in_at', { ascending: false })
+          .limit(1),
+        admin
+          .from('staff_shift_assignments')
+          .select('id,label,starts_at,ends_at,status,branch_id')
+          .eq('branch_id', payload.branchId)
+          .eq('user_id', userId)
+          .eq('work_date', workDate)
+          .maybeSingle(),
+      ]);
+      const mapped = new Set((mappingResult.data || []).map((row: any) => row.location_id));
+      const locations = (locationResult.data || [])
+        .filter((row: any) => mapped.size === 0 || mapped.has(row.id))
+        .map((row: any) => ({
+          id: row.id,
+          label: row.label,
+          latitude: Number(row.latitude),
+          longitude: Number(row.longitude),
+          radiusMeters: Number(row.radius_meters),
+          maxAccuracyMeters: Number(row.max_accuracy_meters),
+        }));
+      let openSession: Record<string, unknown> | null = sessionResult.error ? null : (sessionResult.data?.[0] || null);
+      if (openSession?.branch_in) {
+        const { data: openBranch } = await admin
+          .from('branches')
+          .select('name')
+          .eq('id', String(openSession.branch_in))
+          .maybeSingle();
+        openSession = { ...openSession, branchName: openBranch?.name || null };
+      }
+      return {
+        status: 200,
+        data: {
+          context: {
+            workDate,
+            locations,
+            locationsReady: !locationResult.error,
+            openSession,
+            assignment: assignmentResult.error ? null : (assignmentResult.data || null),
+            branchName: branch.name,
+          },
+        },
+      };
+    }
     const managementRoles = ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'];
     const canViewBranch = managementRoles.includes(membership.role);
     const targetUserId = canViewBranch && payload.userId && UUID_PATTERN.test(payload.userId)
@@ -174,68 +248,191 @@ export async function handleAttendanceRequest(
   const requireGps = config.requireGpsActive === true;
   const requireSelfie = config.requireSelfiePhoto === true;
   if (requireSelfie && !payload.selfiePublicId) return fail(400, 'Bukti selfie wajib diunggah');
+
+  // Titik absensi per cabang (bisa lebih dari satu) + pemetaan karyawan→titik.
+  // Jika tabel migrasi 068 belum ada, server otomatis kembali ke titik lama.
+  const [{ data: locationRows, error: locationError }, { data: mappingRows }] = await Promise.all([
+    admin
+      .from('attendance_locations')
+      .select('id,label,latitude,longitude,radius_meters,max_accuracy_meters')
+      .eq('branch_id', payload.branchId)
+      .eq('is_active', true)
+      .order('label', { ascending: true }),
+    admin
+      .from('staff_attendance_locations')
+      .select('location_id')
+      .eq('branch_id', payload.branchId)
+      .eq('user_id', userId),
+  ]);
+  const locationsReady = !locationError;
+  const mappedLocationIds = new Set((mappingRows || []).map((row: any) => row.location_id));
+  const allowedLocations = (locationRows || []).filter((row: any) => (
+    mappedLocationIds.size === 0 || mappedLocationIds.has(row.id)
+  ));
+
   let distance: number | null = null;
+  let chosenLocation: { id: string; label: string; latitude: number; longitude: number; radius_meters: number; max_accuracy_meters: number } | null = null;
+
   if (requireGps) {
-    const outletLat = Number(config.gpsLatitude);
-    const outletLon = Number(config.gpsLongitude);
     const latitude = Number(payload.latitude);
     const longitude = Number(payload.longitude);
-    const radius = Math.max(5, Number(config.gpsRadiusMeters || 50));
-    const maxAccuracy = Math.max(5, Number(config.maxGpsAccuracyMeters || 80));
-    if (
-      ![latitude, longitude, outletLat, outletLon, radius, maxAccuracy].every((value) => Number.isFinite(value))
-      || Math.abs(latitude) > 90
-      || Math.abs(outletLat) > 90
-      || Math.abs(longitude) > 180
-      || Math.abs(outletLon) > 180
-    ) {
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
       return fail(400, 'Koordinat GPS tidak lengkap');
     }
-    // Akurasi buruk bukan alasan menolak. Lihat catatan di AttendanceView:
-    // menolaknya mengunci staf dapur dari absensi. Akurasi hanya dipakai sebagai
-    // kelonggaran jarak yang dibatasi maxAccuracy di bawah.
+    // Akurasi buruk bukan alasan menolak; ia hanya memberi kelonggaran jarak
+    // yang dibatasi maxAccuracy agar pembacaan +/-2 km tidak meloloskan absen.
     if (!Number.isFinite(payload.accuracyMeters)) {
       return fail(400, 'Akurasi GPS tidak terbaca. Aktifkan lokasi presisi lalu coba lagi.');
     }
-    distance = distanceMeters(outletLat, outletLon, latitude, longitude);
-    // Perhitungkan MARGIN ERROR GPS. Sistem menerima pembacaan yang meleset
-    // sampai maxAccuracy (mis. 80 m), jadi tidak masuk akal menuntut jarak
-    // presisi radius kecil (mis. 20 m): HP yang benar-benar di dalam outlet
-    // akan selalu ditolak. Beri kelonggaran sebesar akurasi yang dilaporkan.
-    // Kelonggaran DIBATASI maxAccuracy supaya pembacaan sangat buruk tidak bisa
-    // dipakai memalsukan kehadiran: akurasi +/-2 km tetap hanya memotong 80 m.
     const accuracy = Math.max(0, Number(payload.accuracyMeters) || 0);
-    const slack = Math.min(accuracy, maxAccuracy);
-    const effectiveDistance = Math.max(0, distance - slack);
-    if (effectiveDistance > radius) {
-      return fail(403, `Lokasi berada ${Math.round(distance)} m dari outlet (akurasi ±${Math.round(accuracy)} m, batas ${Math.round(radius)} m). Dekatkan ke area outlet lalu coba lagi.`);
+
+    if (locationsReady && allowedLocations.length) {
+      const requested = payload.locationId
+        ? allowedLocations.find((row: any) => row.id === payload.locationId) || null
+        : null;
+      if (payload.locationId && !requested) {
+        return fail(400, 'Titik absen tidak tersedia untuk akun ini di cabang ini');
+      }
+      const candidates = requested ? [requested] : allowedLocations;
+      let bestRow: any = null;
+      let bestDistance = Number.POSITIVE_INFINITY;
+      for (const row of candidates) {
+        const candidateDistance = distanceMeters(Number(row.latitude), Number(row.longitude), latitude, longitude);
+        if (candidateDistance < bestDistance) {
+          bestDistance = candidateDistance;
+          bestRow = row;
+        }
+      }
+      chosenLocation = bestRow;
+      distance = bestDistance;
+      const slack = Math.min(accuracy, Number(bestRow.max_accuracy_meters || 80));
+      const radius = Number(bestRow.radius_meters || 50);
+      if (Math.max(0, bestDistance - slack) > radius) {
+        return fail(403, `Lokasi berada ${Math.round(bestDistance)} m dari titik ${bestRow.label} (akurasi ±${Math.round(accuracy)} m, batas ${Math.round(radius)} m). Dekatkan ke titik absen lalu coba lagi.`);
+      }
+    } else {
+      // Kompatibilitas: satu titik lama dari tenant/cabang config.
+      const outletLat = Number(config.gpsLatitude);
+      const outletLon = Number(config.gpsLongitude);
+      const radius = Math.max(5, Number(config.gpsRadiusMeters || 50));
+      const maxAccuracy = Math.max(5, Number(config.maxGpsAccuracyMeters || 80));
+      if (!Number.isFinite(outletLat) || !Number.isFinite(outletLon) || Math.abs(outletLat) > 90 || Math.abs(outletLon) > 180) {
+        return fail(400, 'Koordinat GPS outlet belum diatur');
+      }
+      distance = distanceMeters(outletLat, outletLon, latitude, longitude);
+      const slack = Math.min(accuracy, maxAccuracy);
+      if (Math.max(0, distance - slack) > radius) {
+        return fail(403, `Lokasi berada ${Math.round(distance)} m dari outlet (akurasi ±${Math.round(accuracy)} m, batas ${Math.round(radius)} m). Dekatkan ke area outlet lalu coba lagi.`);
+      }
     }
+  } else if (payload.locationId && locationsReady) {
+    chosenLocation = allowedLocations.find((row: any) => row.id === payload.locationId) || null;
   }
 
-  const { data: lastEvent } = await admin
-    .from('attendance_events')
-    .select('event_type,occurred_at')
-    .eq('user_id', userId)
-    .eq('branch_id', payload.branchId)
-    .in('event_type', ['CLOCK_IN', 'CLOCK_OUT'])
-    .order('occurred_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  // Lupa clock-out TIDAK boleh mengunci staf selamanya. lastEvent adalah kejadian
-  // TERAKHIR tanpa batas waktu, sehingga satu kali lupa clock-out membuat akun itu
-  // gagal clock-in pada hari-hari berikutnya secara permanen -- dan hanya menimpa
-  // sebagian orang, persis pola keluhan di lapangan. Clock-in yang menggantung
-  // lebih dari 12 jam dianggap shift kemarin yang belum ditutup: catatannya tetap
-  // terbuka agar tertandai di laporan, tetapi staf boleh memulai hari ini.
+  // Sesi absensi TENANT-WIDE: clock-in di cabang A boleh ditutup di cabang B
+  // (karyawan rolling). Satu sesi OPEN per karyawan.
   const STALE_OPEN_SHIFT_MS = 12 * 60 * 60 * 1000;
-  const lastEventAgeMs = lastEvent?.occurred_at
-    ? Date.now() - new Date(lastEvent.occurred_at).getTime()
-    : 0;
-  const isStaleOpenClockIn = payload.type === 'CLOCK_IN'
-    && lastEvent?.event_type === 'CLOCK_IN'
-    && lastEventAgeMs > STALE_OPEN_SHIFT_MS;
-  if (lastEvent?.event_type === payload.type && !isStaleOpenClockIn) {
-    return fail(409, payload.type === 'CLOCK_IN' ? 'Anda sudah clock-in; lakukan clock-out berikutnya' : 'Anda sudah clock-out; lakukan clock-in berikutnya');
+  const { data: sessionRows, error: sessionError } = await admin
+    .from('attendance_sessions')
+    .select('id,clock_in_at,branch_in,status')
+    .eq('tenant_id', profile.tenant_id)
+    .eq('user_id', userId)
+    .eq('status', 'OPEN')
+    .order('clock_in_at', { ascending: false })
+    .limit(1);
+  const sessionsReady = !sessionError;
+  let openSession: { id: string; clock_in_at: string; branch_in: string | null } | null =
+    (sessionRows?.[0] as any) || null;
+
+  if (sessionsReady) {
+    if (openSession) {
+      const ageMs = Date.now() - new Date(openSession.clock_in_at).getTime();
+      if (ageMs > STALE_OPEN_SHIFT_MS) {
+        // Lupa clock-out kemarin tidak boleh mengunci absensi hari ini.
+        await admin
+          .from('attendance_sessions')
+          .update({ status: 'AUTO_CLOSED', updated_at: new Date().toISOString() })
+          .eq('id', openSession.id);
+        openSession = null;
+      }
+    }
+    if (payload.type === 'CLOCK_IN' && openSession) {
+      return fail(409, 'Anda masih tercatat masuk dan belum clock-out. Lakukan clock-out dulu — boleh di cabang lain.');
+    }
+    if (payload.type === 'CLOCK_OUT' && !openSession) {
+      // Kompatibilitas rollout: karyawan yang clock-in SEBELUM migrasi 068
+      // belum punya sesi. Pulihkan sesi dari event CLOCK_IN terakhir (≤24 jam)
+      // yang belum punya CLOCK_OUT, supaya ia tetap bisa pulang.
+      const { data: recentIn } = await admin
+        .from('attendance_events')
+        .select('id,occurred_at,branch_id,location_id')
+        .eq('tenant_id', profile.tenant_id)
+        .eq('user_id', userId)
+        .eq('event_type', 'CLOCK_IN')
+        .gte('occurred_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())
+        .order('occurred_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (recentIn?.occurred_at) {
+        const { data: laterOut } = await admin
+          .from('attendance_events')
+          .select('id')
+          .eq('user_id', userId)
+          .eq('tenant_id', profile.tenant_id)
+          .eq('event_type', 'CLOCK_OUT')
+          .gt('occurred_at', recentIn.occurred_at)
+          .limit(1)
+          .maybeSingle();
+        if (!laterOut) {
+          const workDate = new Intl.DateTimeFormat('en-CA', {
+            timeZone: branch.timezone || 'Asia/Jakarta',
+            year: 'numeric', month: '2-digit', day: '2-digit',
+          }).format(new Date(recentIn.occurred_at));
+          const { data: recovered } = await admin
+            .from('attendance_sessions')
+            .insert({
+              tenant_id: profile.tenant_id,
+              user_id: userId,
+              work_date: workDate,
+              clock_in_event_id: recentIn.id,
+              clock_in_at: recentIn.occurred_at,
+              branch_in: recentIn.branch_id,
+              location_in: (recentIn as any).location_id || null,
+              status: 'OPEN',
+              minutes_late: 0,
+            })
+            .select('id,clock_in_at,branch_in,status')
+            .single();
+          if (recovered) {
+            openSession = recovered as any;
+            await admin.from('attendance_events').update({ session_id: recovered.id }).eq('id', recentIn.id);
+          }
+        }
+      }
+    }
+    if (payload.type === 'CLOCK_OUT' && !openSession) {
+      return fail(409, 'Belum ada clock-in yang bisa ditutup. Lakukan clock-in terlebih dahulu.');
+    }
+  } else {
+    // Kompatibilitas sebelum migrasi 068: cocokkan IN/OUT per cabang seperti dulu.
+    const { data: lastEvent } = await admin
+      .from('attendance_events')
+      .select('event_type,occurred_at')
+      .eq('user_id', userId)
+      .eq('branch_id', payload.branchId)
+      .in('event_type', ['CLOCK_IN', 'CLOCK_OUT'])
+      .order('occurred_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const lastEventAgeMs = lastEvent?.occurred_at
+      ? Date.now() - new Date(lastEvent.occurred_at).getTime()
+      : 0;
+    const isStaleOpenClockIn = payload.type === 'CLOCK_IN'
+      && lastEvent?.event_type === 'CLOCK_IN'
+      && lastEventAgeMs > STALE_OPEN_SHIFT_MS;
+    if (lastEvent?.event_type === payload.type && !isStaleOpenClockIn) {
+      return fail(409, payload.type === 'CLOCK_IN' ? 'Anda sudah clock-in; lakukan clock-out berikutnya' : 'Anda sudah clock-out; lakukan clock-in berikutnya');
+    }
   }
 
   // 1) Jadwal per tanggal menang: mendukung rolling cabang dan pilihan
@@ -278,6 +475,8 @@ export async function handleAttendanceRequest(
     user_id: userId,
     schedule_id: schedule?.id || null,
     assignment_id: assignment?.id || null,
+    location_id: chosenLocation?.id || null,
+    session_id: openSession?.id || null,
     event_type: payload.type,
     latitude: payload.latitude ?? null,
     longitude: payload.longitude ?? null,
@@ -293,6 +492,58 @@ export async function handleAttendanceRequest(
     return fail(500, 'Absensi tidak dapat disimpan');
   }
 
+  // Satu sesi menghubungkan CLOCK_IN dan CLOCK_OUT walau beda cabang.
+  let sessionId: string | null = openSession?.id || null;
+  if (sessionsReady) {
+    if (payload.type === 'CLOCK_IN') {
+      const resolvedShift = assignment || schedule;
+      let minutesLate = 0;
+      if (resolvedShift?.starts_at) {
+        const [startHour, startMinute] = String(resolvedShift.starts_at).split(':').map(Number);
+        const timeZone = branch.timezone || 'Asia/Jakarta';
+        const parts = new Intl.DateTimeFormat('en-GB', {
+          timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+        }).formatToParts(new Date(inserted.occurred_at));
+        const map = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+        const eventMinutes = Number(map.hour) * 60 + Number(map.minute);
+        const delta = eventMinutes - (startHour * 60 + startMinute);
+        const grace = Math.max(Number(config.latePenaltyGraceMinutes || 0), Number(resolvedShift.grace_minutes || 0));
+        minutesLate = Math.max(0, delta - grace);
+      }
+      const { data: newSession, error: sessionInsertError } = await admin
+        .from('attendance_sessions')
+        .insert({
+          tenant_id: profile.tenant_id,
+          user_id: userId,
+          work_date: localWorkDate,
+          clock_in_event_id: inserted.id,
+          clock_in_at: inserted.occurred_at,
+          branch_in: payload.branchId,
+          location_in: chosenLocation?.id || null,
+          status: 'OPEN',
+          minutes_late: minutesLate,
+        })
+        .select('id')
+        .single();
+      if (!sessionInsertError && newSession?.id) {
+        sessionId = newSession.id;
+        await admin.from('attendance_events').update({ session_id: newSession.id }).eq('id', inserted.id);
+      }
+    } else if (payload.type === 'CLOCK_OUT' && openSession) {
+      await admin
+        .from('attendance_sessions')
+        .update({
+          clock_out_event_id: inserted.id,
+          clock_out_at: inserted.occurred_at,
+          branch_out: payload.branchId,
+          location_out: chosenLocation?.id || null,
+          status: 'CLOSED',
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', openSession.id);
+    }
+  }
+
   return {
     status: 201,
     data: {
@@ -304,6 +555,11 @@ export async function handleAttendanceRequest(
       staffName: profile.display_name,
       role: membership.role,
       branchName: branch.name,
+      locationId: chosenLocation?.id || null,
+      locationName: chosenLocation?.label || null,
+      sessionId,
+      branchIn: openSession?.branch_in || (payload.type === 'CLOCK_IN' ? payload.branchId : null),
+      crossBranch: Boolean(openSession?.branch_in && openSession.branch_in !== payload.branchId),
       scheduledStart: (assignment || schedule)?.starts_at?.slice(0, 5),
     },
   };

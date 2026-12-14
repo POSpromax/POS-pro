@@ -5,6 +5,7 @@ import { cloudReadiness } from '../../lib/runtimeEnv';
 import { uploadImage } from '../../services/cloudinaryMedia';
 import { DBStorage } from '../../services/dbStorage';
 import { AttendanceHrPanel } from './AttendanceHrPanel';
+import { fetchAttendanceContext, type AttendanceContext } from '../../services/attendanceService';
 import { acquireBestGeoPosition, geoDistanceMeters, type GeoPositionSample } from '../../utils/geolocation';
 
 interface AttendanceViewProps {
@@ -78,6 +79,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [gpsPosition, setGpsPosition] = useState<VerifiedGpsPosition | null>(null);
   const [isGpsValid, setIsGpsValid] = useState(!profile.requireGpsActive);
   const [isVerifyingGps, setIsVerifyingGps] = useState(false);
+  // Konteks absensi server: titik absen cabang + sesi OPEN lintas cabang.
+  const [attendanceContext, setAttendanceContext] = useState<AttendanceContext | null>(null);
+  const [selectedLocationId, setSelectedLocationId] = useState('');
 
   // Jam berjalan (live) + ringkasan presensi terakhir untuk layar sukses.
   const [nowTs, setNowTs] = useState(() => new Date());
@@ -198,10 +202,33 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   }, [attendanceRecords, selectedStaff.id]);
 
   const lastAttendance = todayRecords[todayRecords.length - 1];
-  const clockType: 'CLOCK_IN' | 'CLOCK_OUT' = lastAttendance?.type === 'CLOCK_IN' ? 'CLOCK_OUT' : 'CLOCK_IN';
+  const openSession = attendanceContext?.openSession || null;
+  const clockType: 'CLOCK_IN' | 'CLOCK_OUT' = openSession
+    ? 'CLOCK_OUT'
+    : lastAttendance?.type === 'CLOCK_IN' ? 'CLOCK_OUT' : 'CLOCK_IN';
   const hasEligibleIdentity = terminalMode ? activeUser.isActive !== false : eligibleStaff.length > 0;
+  const activeLocation = attendanceContext?.locations.find((item) => item.id === selectedLocationId)
+    || attendanceContext?.locations[0]
+    || null;
+  const scheduledAssignment = attendanceContext?.assignment || null;
+
+  // Titik absen & sesi terbuka dimuat per cabang. Bila tabel migrasi 068 belum
+  // ada, server mengembalikan konteks kosong dan layar memakai titik lama.
+  useEffect(() => {
+    if (!cloudReadiness.supabase || ownerManagementOnly) return undefined;
+    let cancelled = false;
+    void fetchAttendanceContext(currentBranch.id)
+      .then((context) => {
+        if (cancelled) return;
+        setAttendanceContext(context);
+        setSelectedLocationId((current) => current || context?.locations?.[0]?.id || '');
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [currentBranch.id, ownerManagementOnly, step]);
 
   const getScheduledStart = () => {
+    if (scheduledAssignment?.starts_at) return String(scheduledAssignment.starts_at).slice(0, 5);
     if (selectedStaff.shiftStart) return selectedStaff.shiftStart;
     if (selectedStaff.role === 'KITCHEN') return profile.shiftScheduleKitchen || '07:00';
     if (selectedStaff.role === 'KASIR') return profile.shiftScheduleCashier || '08:00';
@@ -214,13 +241,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       setIsGpsValid(true);
       return { valid: true, sample: gpsPosition || undefined };
     }
-    // `profile` adalah konfigurasi efektif yang sama dengan sumber validasi
-    // server (tenant default + branch profile_overrides). Kolom Branch lama
-    // hanya fallback agar browser dan server tidak menilai dua titik berbeda.
-    const outletLatitude = profile.gpsLatitude ?? currentBranch.gpsLatitude;
-    const outletLongitude = profile.gpsLongitude ?? currentBranch.gpsLongitude;
-    const outletRadius = profile.gpsRadiusMeters ?? currentBranch.gpsRadiusMeters ?? 50;
-    const maxAccuracy = Math.max(5, Number(profile.maxGpsAccuracyMeters || 80));
+    // Titik absen cabang menang bila server sudah menyediakannya (migrasi 068).
+    // Bila belum ada, pakai konfigurasi lama (tenant default + override cabang)
+    // agar browser dan server menilai titik yang sama.
+    const outletLatitude = activeLocation?.latitude ?? profile.gpsLatitude ?? currentBranch.gpsLatitude;
+    const outletLongitude = activeLocation?.longitude ?? profile.gpsLongitude ?? currentBranch.gpsLongitude;
+    const outletRadius = activeLocation?.radiusMeters ?? profile.gpsRadiusMeters ?? currentBranch.gpsRadiusMeters ?? 50;
+    const maxAccuracy = Math.max(5, Number(activeLocation?.maxAccuracyMeters || profile.maxGpsAccuracyMeters || 80));
+    const pointLabel = activeLocation?.label || 'outlet';
     if (!navigator.geolocation || outletLatitude === undefined || outletLongitude === undefined) {
       setGpsMessage('Konfigurasi GPS outlet belum lengkap');
       setIsGpsValid(false);
@@ -268,8 +296,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       // Ini langsung membedakan titik outlet salah dari sinyal indoor lemah.
       setGpsMessage(
         sample.effectiveDistance > outletRadius
-          ? `Di luar area · ${Math.round(sample.distance).toLocaleString('id-ID')} m dari outlet (batas ${Math.round(outletRadius)} m + toleransi akurasi ${Math.round(maxAccuracy)} m)`
-          : `GPS valid · ${Math.round(sample.distance)} m dari outlet · akurasi ±${Math.round(sample.accuracy)} m`,
+          ? `Di luar area · ${Math.round(sample.distance).toLocaleString('id-ID')} m dari ${pointLabel} (batas ${Math.round(outletRadius)} m + toleransi akurasi ${Math.round(maxAccuracy)} m)`
+          : `GPS valid · ${Math.round(sample.distance)} m dari ${pointLabel} · akurasi ±${Math.round(sample.accuracy)} m`,
       );
       return result;
     } catch (error) {
@@ -393,6 +421,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       latitude: verifiedGps?.latitude,
       longitude: verifiedGps?.longitude,
       accuracyMeters: verifiedGps?.accuracy,
+      locationId: activeLocation?.id,
+      locationName: activeLocation?.label,
     };
     try {
       await onSaveAttendance(record);
@@ -410,8 +440,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     // Ringkasan untuk layar sukses: durasi kerja bila ini CLOCK OUT.
     let workMinutes: number | null = null;
     if (clockType === 'CLOCK_OUT') {
-      const lastIn = [...todayRecords].reverse().find((r) => r.type === 'CLOCK_IN');
-      if (lastIn) workMinutes = Math.max(0, Math.round((Date.now() - new Date(lastIn.timestamp).getTime()) / 60000));
+      const startIso = openSession?.clock_in_at
+        || [...todayRecords].reverse().find((record) => record.type === 'CLOCK_IN')?.timestamp;
+      if (startIso) workMinutes = Math.max(0, Math.round((Date.now() - new Date(startIso).getTime()) / 60000));
     }
     setLastSaved(record);
     setSuccessWorkMinutes(workMinutes);
@@ -534,6 +565,43 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 <p className="mt-1 text-sm font-bold text-[var(--text-primary)]">{clockType === 'CLOCK_IN' ? 'CLOCK IN - Masuk Kerja' : 'CLOCK OUT - Selesai Kerja'}</p>
                 <p className="mt-0.5 text-[11px] font-bold text-[var(--text-secondary)]">Toleransi {profile.latenessToleranceMinutes || 0} menit keterlambatan</p>
               </div>
+
+              {/* Titik absen per cabang + status sesi lintas cabang */}
+              {((attendanceContext?.locations?.length || 0) > 0 || openSession) && (
+                <div className="space-y-2 rounded-2xl border border-[var(--panel-border)] bg-white p-3.5">
+                  {openSession && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] font-bold leading-relaxed text-amber-800">
+                      Masih tercatat masuk{openSession.branchName ? ` di ${openSession.branchName}` : ''} pukul{' '}
+                      {new Date(openSession.clock_in_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}.
+                      {openSession.branch_in && openSession.branch_in !== currentBranch.id
+                        ? ' Clock-out di cabang ini akan menutup sesi lintas cabang.'
+                        : ' Lakukan clock-out untuk menutup sesi.'}
+                    </div>
+                  )}
+                  {(attendanceContext?.locations?.length || 0) > 0 && (
+                    <>
+                      <p className="text-[10px] font-black uppercase tracking-wider text-[var(--text-tertiary)]">Pilih titik absen · {currentBranch.name}</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(attendanceContext?.locations || []).map((location) => (
+                          <button
+                            key={location.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedLocationId(location.id);
+                              setGpsPosition(null);
+                              setIsGpsValid(false);
+                              setGpsMessage('Titik absen diganti — verifikasi ulang GPS.');
+                            }}
+                            className={`rounded-full border px-3 py-1.5 text-[11px] font-bold transition ${selectedLocationId === location.id ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary-text)]' : 'border-[var(--panel-border)] bg-white text-[var(--text-secondary)]'}`}
+                          >
+                            <MapPin className="mr-1 inline h-3 w-3" />{location.label} · {location.radiusMeters} m
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
 
               {(() => {
                 const dayIdx = new Date().getDay();
