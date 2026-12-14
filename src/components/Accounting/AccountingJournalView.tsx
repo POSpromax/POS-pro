@@ -11,6 +11,7 @@ import {
   restoreRecommendation,
   archiveDismissal,
   type DismissedRecommendation,
+  type RecommendationDiagnostics,
   computeBalances, buildIncomeStatement, buildBalanceSheet, buildTrialBalance,
   type BalanceRange,
   type AccountingData, type Account, type AccountType, type JournalRecommendation, type JournalEntry,
@@ -70,6 +71,7 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
   // Rekomendasi posting otomatis (perlu konfirmasi/penyesuaian).
   const [recs, setRecs] = useState<JournalRecommendation[]>([]);
   const [recLoading, setRecLoading] = useState(false);
+  const [recDiagnostics, setRecDiagnostics] = useState<RecommendationDiagnostics | null>(null);
   // Riwayat pengabaian datang dari SERVER, bukan state lokal: sebelumnya cukup
   // memuat ulang halaman untuk memunculkan kembali rekomendasi yang sudah ditolak.
   const [dismissedHistory, setDismissedHistory] = useState<DismissedRecommendation[]>([]);
@@ -83,6 +85,7 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
       const result = await loadRecommendations(currentBranch.id, period);
       setRecs(result.recommendations);
       setDismissedHistory(result.dismissed || []);
+      setRecDiagnostics(result.diagnostics || null);
     } catch (err) {
       onShowToast?.('Rekomendasi Gagal', err instanceof Error ? err.message : 'Rekomendasi tidak dapat dimuat.');
     } finally {
@@ -115,6 +118,23 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
       onShowToast?.('Rekomendasi Dipanggil Kembali', 'Rekomendasi muncul lagi di daftar bila data sumbernya masih ada.');
     } catch (err) {
       onShowToast?.('Gagal Memanggil Kembali', err instanceof Error ? err.message : 'Rekomendasi tidak dapat dipulihkan.');
+    }
+  };
+
+  /** Pulihkan semua riwayat pengabaian sekaligus (termasuk yang diarsipkan). */
+  const restoreAllDismissed = async () => {
+    if (!dismissedHistory.length) return;
+    try {
+      // Kirim bergelombang agar tidak membanjiri server saat riwayat panjang.
+      for (let index = 0; index < dismissedHistory.length; index += 5) {
+        const chunk = dismissedHistory.slice(index, index + 5);
+        await Promise.all(chunk.map((item) => restoreRecommendation(currentBranch.id, item.sourceId)));
+      }
+      await loadRecs();
+      onShowToast?.('Rekomendasi Dipulihkan', `${dismissedHistory.length} rekomendasi dikembalikan ke daftar.`);
+    } catch (err) {
+      onShowToast?.('Sebagian Gagal Dipulihkan', err instanceof Error ? err.message : 'Coba lagi.');
+      await loadRecs();
     }
   };
 
@@ -415,16 +435,19 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
 
       {!loading && !error && data && data.coa.length > 0 && (
         <>
-          {tab === 'RECOMMEND' && (
+          {tab === 'RECOMMEND' && data && data.coa.length > 0 && (
             <>
             <RecommendTab
               recs={visibleRecs}
               loading={recLoading}
               accounts={activeAccounts}
               postingId={postingId}
+              diagnostics={recDiagnostics}
+              dismissedCount={dismissedHistory.length}
               onReload={() => void loadRecs()}
               onConfirm={(rec, override) => void confirmRec(rec, override)}
               onDismiss={(rec) => void dismissRec(rec)}
+              onRestoreAll={() => void restoreAllDismissed()}
             />
 
               {dismissedHistory.length > 0 && (
@@ -441,12 +464,24 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
                       {showDismissed ? 'Sembunyikan' : 'Lihat'}
                     </span>
                   </button>
+                  <div className="mt-2 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => void restoreAllDismissed()}
+                      className="ui-button ui-button-secondary min-h-7 px-2.5 text-[10px]"
+                    >
+                      <RotateCcw className="h-3 w-3" /> Pulihkan semua
+                    </button>
+                  </div>
                   {showDismissed && (
                     <div className="mt-3 space-y-2">
                       {dismissedHistory.map((item) => (
                         <div key={item.sourceId} className="flex items-center justify-between gap-3 rounded-xl bg-[var(--surface-primary)] px-3 py-2">
                           <div className="min-w-0">
-                            <p className="truncate text-[12px] font-bold" style={{ color: 'var(--text-primary)' }}>{item.title}</p>
+                            <p className="truncate text-[12px] font-bold" style={{ color: 'var(--text-primary)' }}>
+                              {item.title}
+                              {item.archived && <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-black uppercase text-slate-500">diarsipkan</span>}
+                            </p>
                             <p className="text-[10px] font-medium" style={{ color: 'var(--text-tertiary)' }}>
                               Rp {item.amount.toLocaleString('id-ID')} · diabaikan {new Date(item.dismissedAt).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}
                             </p>
@@ -458,14 +493,16 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
                           >
                             Panggil kembali
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void archiveDismissed(item.sourceId)}
-                            className="ui-button ui-button-secondary min-h-8 shrink-0 px-2.5 text-[11px]"
-                            title="Hapus dari riwayat. Rekomendasi tetap tidak akan muncul lagi."
-                          >
-                            Hapus
-                          </button>
+                          {!item.archived && (
+                            <button
+                              type="button"
+                              onClick={() => void archiveDismissed(item.sourceId)}
+                              className="ui-button ui-button-secondary min-h-8 shrink-0 px-2.5 text-[11px]"
+                              title="Hapus dari riwayat. Rekomendasi tetap tertahan sampai dipanggil kembali lewat tombol Pulihkan semua."
+                            >
+                              Arsipkan
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -1027,16 +1064,19 @@ const MERCHANT_BADGE: Record<'GRABFOOD' | 'SHOPEEFOOD' | 'GOFOOD', { label: stri
   GOFOOD: { label: 'GoFood (Gojek)', tone: 'bg-teal-100 text-teal-800 border border-teal-200' },
 };
 
-function RecommendTab({ recs, loading, accounts, postingId, onReload, onConfirm, onDismiss }: {
+function RecommendTab({ recs, loading, accounts, postingId, diagnostics, dismissedCount, onReload, onConfirm, onDismiss, onRestoreAll }: {
   recs: JournalRecommendation[];
   loading: boolean;
   accounts: Account[];
   postingId: string | null;
+  diagnostics: RecommendationDiagnostics | null;
+  dismissedCount: number;
   onReload: () => void;
   onConfirm: (rec: JournalRecommendation, override: { lines: Array<{ code: string; debit: number; credit: number }>; entryDate: string; description: string }) => void;
   // Membawa rekomendasi utuh, bukan id: cuplikan judul & nilainya ikut disimpan
   // ke riwayat agar tetap terbaca walau tidak dihasilkan ulang nanti.
   onDismiss: (rec: JournalRecommendation) => void;
+  onRestoreAll: () => void;
 }) {
   const [editId, setEditId] = useState<string | null>(null);
   const [draftLines, setDraftLines] = useState<DraftLine[]>([]);
@@ -1117,9 +1157,39 @@ function RecommendTab({ recs, loading, accounts, postingId, onReload, onConfirm,
 
       {recs.length === 0 ? (
         <div className="rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-card)] p-10 text-center">
-          <CheckCircle2 className="mx-auto mb-2 h-8 w-8 text-[var(--primary-hover)]" />
-          <p className="text-sm font-bold text-[var(--text-primary)]">Semua transaksi periode ini sudah dijurnal 🎉</p>
-          <p className="mt-1 text-[12px] font-semibold text-[var(--text-tertiary)]">Rekomendasi baru muncul otomatis saat ada penjualan, biaya, atau gaji yang belum tercatat.</p>
+          {dismissedCount > 0 ? (
+            <>
+              <AlertTriangle className="mx-auto mb-2 h-8 w-8 text-amber-500" />
+              <p className="text-sm font-bold text-[var(--text-primary)]">
+                {dismissedCount} rekomendasi sedang diabaikan
+              </p>
+              <p className="mx-auto mt-1 max-w-md text-[12px] font-semibold text-[var(--text-tertiary)]">
+                Rekomendasi yang pernah diabaikan tidak dihitung ulang. Pulihkan riwayat pengabaian untuk
+                memunculkannya lagi selama transaksi sumbernya belum dijurnal.
+              </p>
+              <button type="button" onClick={onRestoreAll} className="ui-button ui-button-secondary mx-auto mt-4 min-h-9 px-4 text-[12px]">
+                <RotateCcw className="h-4 w-4" /> Pulihkan {dismissedCount} rekomendasi
+              </button>
+            </>
+          ) : (
+            <>
+              <CheckCircle2 className="mx-auto mb-2 h-8 w-8 text-[var(--primary-hover)]" />
+              <p className="text-sm font-bold text-[var(--text-primary)]">
+                {(diagnostics?.paidOrders || 0) + (diagnostics?.expenses || 0) + (diagnostics?.payrollStaff || 0) === 0
+                  ? 'Belum ada transaksi pada periode ini'
+                  : 'Semua transaksi periode ini sudah dijurnal 🎉'}
+              </p>
+              <p className="mt-1 text-[12px] font-semibold text-[var(--text-tertiary)]">
+                Rekomendasi baru muncul otomatis saat ada penjualan, biaya, atau gaji yang belum tercatat.
+              </p>
+            </>
+          )}
+          {diagnostics && (
+            <p className="mt-3 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-faint)]">
+              {diagnostics.paidOrders || 0} order · {diagnostics.expenses || 0} biaya · {diagnostics.payrollStaff || 0} payroll
+              {' · '}{diagnostics.postedSources || 0} sumber sudah dijurnal · {diagnostics.dismissedSources || 0} diabaikan
+            </p>
+          )}
         </div>
       ) : (
         recs.map((rec) => {

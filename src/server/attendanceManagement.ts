@@ -175,8 +175,8 @@ export async function handleAttendanceRequest(
         minutesLate: row.minutes_late,
       }));
       const todayMinutes = todaySessions.reduce((total, session) => {
-        if (!session.clockOutAt) return total;
-        return total + Math.max(0, Math.round((new Date(session.clockOutAt).getTime() - new Date(session.clockInAt).getTime()) / 60_000));
+        const endMs = session.clockOutAt ? new Date(session.clockOutAt).getTime() : Date.now();
+        return total + Math.max(0, Math.round((endMs - new Date(session.clockInAt).getTime()) / 60_000));
       }, 0);
       return {
         status: 200,
@@ -432,7 +432,7 @@ export async function handleAttendanceRequest(
       // SEMUA sesi hari itu lintas cabang (karyawan bisa bekerja di 3 tempat).
       const { data: daySessions } = await admin
         .from('attendance_sessions')
-        .select('clock_in_at,clock_out_at,status')
+        .select('clock_in_at,clock_out_at,branch_out,status')
         .eq('tenant_id', profile.tenant_id)
         .eq('user_id', userId)
         .eq('work_date', localWorkDate);
@@ -445,8 +445,11 @@ export async function handleAttendanceRequest(
         .sort((a: any, b: any) => new Date(b.clock_out_at).getTime() - new Date(a.clock_out_at).getTime())[0];
       if (lastClosed?.clock_out_at) {
         const gapMinutes = Math.floor((Date.now() - new Date(lastClosed.clock_out_at).getTime()) / 60_000);
-        if (gapMinutes < scheduleRules.minGapMinutes) {
-          return fail(409, `Baru ${gapMinutes} menit sejak clock-out terakhir. Jeda minimal ${scheduleRules.minGapMinutes} menit untuk pindah lokasi/istirahat.`);
+        // Jeda hanya relevan saat pindah lokasi. Kembali clock-in di cabang yang
+        // sama (mis. salah tekan clock-out) tidak boleh dikunci 15 menit.
+        const branchChanged = Boolean(lastClosed.branch_out && lastClosed.branch_out !== payload.branchId);
+        if (branchChanged && gapMinutes < scheduleRules.minGapMinutes) {
+          return fail(409, `Baru ${gapMinutes} menit sejak clock-out di cabang lain. Jeda minimal ${scheduleRules.minGapMinutes} menit untuk pindah lokasi.`);
         }
       }
       const workedMinutes = sessions.reduce((total: number, session: any) => (

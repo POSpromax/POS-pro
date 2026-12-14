@@ -98,12 +98,23 @@ export interface DismissedRecommendation {
   amount: number;
   date?: string;
   dismissedAt: string;
+  /** true = disembunyikan dari riwayat, tetapi masih menahan rekomendasi. */
+  archived?: boolean;
+}
+
+export interface RecommendationDiagnostics {
+  paidOrders?: number;
+  expenses?: number;
+  payrollStaff?: number;
+  postedSources?: number;
+  dismissedSources?: number;
 }
 
 export const loadRecommendations = (branchId: string, period: string): Promise<{
   period: string;
   recommendations: JournalRecommendation[];
   dismissed?: DismissedRecommendation[];
+  diagnostics?: RecommendationDiagnostics;
 }> => requestAccounting('GET', { branchId, period, view: 'recommendations' });
 
 // Pengabaian disimpan di server, bukan di memori komponen: memuat ulang halaman

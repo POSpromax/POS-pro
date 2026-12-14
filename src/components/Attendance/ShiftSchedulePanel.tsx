@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeftRight, CalendarRange, Check, ChevronLeft, ChevronRight, Clock3, Plus, Save, Trash2, X } from 'lucide-react';
 import {
   deleteShiftAssignment,
@@ -69,6 +69,10 @@ export const ShiftSchedulePanel: React.FC<Props> = ({ branchId, branchName, canM
   const [saving, setSaving] = useState(false);
   const [templateDraft, setTemplateDraft] = useState({ name: '', startsAt: '08:00', endsAt: '16:00', graceMinutes: 0 });
   const [showTemplateForm, setShowTemplateForm] = useState(false);
+  // Callback toast dari parent bisa berubah identitas tiap render App. Simpan di
+  // ref agar `load` stabil dan tidak memicu tarikan jaringan berulang.
+  const toastRef = useRef(onShowToast);
+  useEffect(() => { toastRef.current = onShowToast; }, [onShowToast]);
 
   const dates = useMemo(
     () => Array.from({ length: 7 }, (_, index) => addDays(weekStart, index)),
@@ -88,11 +92,11 @@ export const ShiftSchedulePanel: React.FC<Props> = ({ branchId, branchName, canM
       const result = await loadSchedule({ branchId, from: dates[0], to: dates[6] });
       setData(result);
     } catch (error) {
-      onShowToast('Jadwal Tidak Dapat Dimuat', error instanceof Error ? error.message : 'Coba lagi sebentar.');
+      toastRef.current('Jadwal Tidak Dapat Dimuat', error instanceof Error ? error.message : 'Coba lagi sebentar.');
     } finally {
       setLoading(false);
     }
-  }, [branchId, dates, onShowToast]);
+  }, [branchId, dates]);
 
   useEffect(() => { void load(); }, [load]);
 

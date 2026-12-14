@@ -236,7 +236,7 @@ async function buildRecommendations(
   period: string,
   timeZone: string,
   admin: SupabaseClient,
-): Promise<JournalRecommendation[]> {
+): Promise<{ recommendations: JournalRecommendation[]; diagnostics: Record<string, number> }> {
   const { start, end } = periodBounds(period);
   const rangeFrom = `${addDays(start, -1)}T00:00:00.000Z`;
   const rangeTo = `${addDays(end, 1)}T23:59:59.999Z`;
@@ -389,7 +389,18 @@ async function buildRecommendations(
   // daftarnya selalu dibuka dari awal bulan, seolah mengulang dari nol. Hari yang
   // belum diposting tetap ada di bawah -- tidak disembunyikan, karena itu memang
   // pekerjaan yang belum selesai.
-  return recommendations.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  return {
+    recommendations: recommendations.sort((a, b) => (b.date || '').localeCompare(a.date || '')),
+    // Diagnostik dipakai layar akuntansi untuk menjelaskan MENGAPA daftar kosong
+    // (mis. semua sudah dijurnal vs semua diabaikan), bukan sekadar "tidak ada".
+    diagnostics: {
+      paidOrders: (ordersRes.data || []).length,
+      expenses: (expenseRes.data || []).length,
+      payrollStaff: (payrollRes.data || []).length,
+      postedSources: posted.size,
+      dismissedSources: (dismissedRows || []).length,
+    },
+  };
 }
 
 async function seedDefaultCoa(branchId: string, tenantId: string, admin: SupabaseClient) {
@@ -432,21 +443,22 @@ export async function handleAccountingRequest(
 
     if (payload.view === 'recommendations') {
       try {
-        const recommendations = await buildRecommendations(branchId, period, actor.timeZone, admin);
-        // Riwayat pengabaian ikut dikirim supaya pengguna bisa melihat apa yang
-        // pernah ditolak dan memanggilnya kembali sewaktu-waktu.
+        const { recommendations, diagnostics } = await buildRecommendations(branchId, period, actor.timeZone, admin);
+        // Riwayat pengabaian ikut dikirim (termasuk yang sudah diarsipkan) supaya
+        // pengguna bisa menemukan dan memanggil kembali rekomendasi yang tidak
+        // lagi muncul di daftar.
         const { data: dismissedHistory } = await admin
           .from('journal_recommendation_dismissals')
-          .select('source_id,kind,title,amount,entry_date,dismissed_at')
+          .select('source_id,kind,title,amount,entry_date,dismissed_at,archived_at')
           .eq('branch_id', branchId)
-          .is('archived_at', null)
           .order('dismissed_at', { ascending: false })
-          .limit(100);
+          .limit(200);
         return {
           status: 200,
           data: {
             period,
             recommendations,
+            diagnostics,
             dismissed: (dismissedHistory || []).map((row: any) => ({
               sourceId: row.source_id,
               kind: row.kind,
@@ -454,6 +466,7 @@ export async function handleAccountingRequest(
               amount: Number(row.amount || 0),
               date: row.entry_date || undefined,
               dismissedAt: row.dismissed_at,
+              archived: Boolean(row.archived_at),
             })),
           },
         };
