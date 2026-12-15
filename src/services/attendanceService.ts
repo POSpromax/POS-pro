@@ -105,6 +105,8 @@ export interface AttendanceScheduleRules {
 export interface AttendanceContext {
   workDate: string;
   locations: AttendanceLocationOption[];
+  /** Titik aktif di SEMUA cabang tempat karyawan menjadi anggota (karyawan rolling). */
+  memberLocations?: Array<AttendanceLocationOption & { branchId: string; branchName: string }>;
   locationsReady: boolean;
   openSession: AttendanceOpenSession | null;
   assignment: {

@@ -1,5 +1,89 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor } from './requestAuthorization';
+import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor, resolveTenantActor } from './requestAuthorization';
+
+export interface MemberAttendancePoint {
+  id: string;
+  label: string;
+  latitude: number;
+  longitude: number;
+  radiusMeters: number;
+  maxAccuracyMeters: number;
+  branchId: string;
+  branchName: string;
+}
+
+/**
+ * Semua titik absen aktif di cabang tempat karyawan menjadi anggota aktif,
+ * memperhatikan pembatasan titik per karyawan di tiap cabang. Dipakai agar
+ * karyawan rolling bisa absen di titik mana pun tanpa memilih cabang dulu.
+ */
+export async function loadMemberAttendancePoints(
+  admin: SupabaseClient,
+  userId: string,
+  branchIds: string[],
+): Promise<MemberAttendancePoint[]> {
+  if (!branchIds.length) return [];
+  const [locationResult, mappingResult, branchResult] = await Promise.all([
+    admin.from('attendance_locations')
+      .select('id,branch_id,label,latitude,longitude,radius_meters,max_accuracy_meters')
+      .in('branch_id', branchIds)
+      .eq('is_active', true),
+    admin.from('staff_attendance_locations').select('branch_id,location_id').eq('user_id', userId).in('branch_id', branchIds),
+    admin.from('branches').select('id,name,is_active').in('id', branchIds),
+  ]);
+  if (locationResult.error) return [];
+  const activeBranches = new Map((branchResult.data || []).filter((row: any) => row.is_active).map((row: any) => [row.id, row.name]));
+  const mappedByBranch = new Map<string, Set<string>>();
+  for (const row of (mappingResult.data || []) as Array<{ branch_id: string; location_id: string }>) {
+    if (!mappedByBranch.has(row.branch_id)) mappedByBranch.set(row.branch_id, new Set());
+    mappedByBranch.get(row.branch_id)!.add(row.location_id);
+  }
+  return (locationResult.data || [])
+    .filter((row: any) => activeBranches.has(row.branch_id))
+    .filter((row: any) => {
+      const mapped = mappedByBranch.get(row.branch_id);
+      return !mapped || mapped.size === 0 || mapped.has(row.id);
+    })
+    .map((row: any) => ({
+      id: row.id,
+      label: row.label,
+      latitude: Number(row.latitude),
+      longitude: Number(row.longitude),
+      radiusMeters: Number(row.radius_meters),
+      maxAccuracyMeters: Number(row.max_accuracy_meters),
+      branchId: row.branch_id,
+      branchName: String(activeBranches.get(row.branch_id) || ''),
+    }));
+}
+
+/**
+ * Pilih titik untuk sebuah absen: titik yang diminta (bila milik cabang
+ * anggota), atau titik terdekat yang masuk radius. Mengembalikan null bila
+ * tidak ada titik yang cocok — validasi jarak biasa yang akan menolak.
+ */
+export function pickAttendancePoint(
+  points: MemberAttendancePoint[],
+  latitude: number,
+  longitude: number,
+  accuracy: number,
+  requestedId?: string,
+): MemberAttendancePoint | null {
+  if (requestedId) {
+    const requested = points.find((point) => point.id === requestedId);
+    if (requested) return requested;
+  }
+  let best: MemberAttendancePoint | null = null;
+  let bestEffective = Number.POSITIVE_INFINITY;
+  for (const point of points) {
+    const distance = distanceMeters(point.latitude, point.longitude, latitude, longitude);
+    const effective = Math.max(0, distance - Math.min(Math.max(0, accuracy), point.maxAccuracyMeters || 80));
+    if (effective <= point.radiusMeters && effective < bestEffective) {
+      best = point;
+      bestEffective = effective;
+    }
+  }
+  return best;
+}
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -55,6 +139,29 @@ export async function handleAttendanceRequest(
   if (method !== 'POST' && method !== 'GET') return fail(405, 'Method not allowed');
   if (!accessToken) return fail(401, 'Sesi absensi tidak tersedia');
   if (!payload.branchId || !UUID_PATTERN.test(payload.branchId)) return fail(400, 'Outlet tidak valid');
+
+  // Karyawan rolling: absen dicatat di cabang tempat titik GPS-nya berada,
+  // bukan cabang yang kebetulan dipilih saat login (selama ia anggota cabang itu).
+  if (method === 'POST' && Number.isFinite(Number(payload.latitude)) && Number.isFinite(Number(payload.longitude))) {
+    const tenantActor = await resolveTenantActor(admin, accessToken, 0);
+    if (tenantActor) {
+      const memberBranchIds = tenantActor.memberships.filter((item) => item.is_active).map((item) => item.branch_id);
+      const points = await loadMemberAttendancePoints(admin, tenantActor.userId, memberBranchIds);
+      const picked = pickAttendancePoint(
+        points,
+        Number(payload.latitude),
+        Number(payload.longitude),
+        Number(payload.accuracyMeters) || 0,
+        payload.locationId,
+      );
+      if (picked && picked.branchId !== payload.branchId) {
+        payload = { ...payload, branchId: picked.branchId, locationId: picked.id };
+      } else if (payload.locationId && !points.some((point) => point.id === payload.locationId)) {
+        // Titik dari cabang yang bukan cabang anggota: abaikan, biarkan server memilih.
+        payload = { ...payload, locationId: undefined };
+      }
+    }
+  }
 
   const actor = await resolveBranchActor(
     admin,
@@ -184,6 +291,13 @@ export async function handleAttendanceRequest(
           context: {
             workDate,
             locations,
+            memberLocations: await loadMemberAttendancePoints(
+              admin,
+              userId,
+              ((await resolveTenantActor(admin, accessToken))?.memberships || [])
+                .filter((item) => item.is_active)
+                .map((item) => item.branch_id),
+            ),
             locationsReady: !locationResult.error,
             openSession,
             assignment: assignmentResult.error ? null : (assignmentResult.data || null),

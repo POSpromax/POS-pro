@@ -208,9 +208,18 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     ? 'CLOCK_OUT'
     : lastAttendance?.type === 'CLOCK_IN' ? 'CLOCK_OUT' : 'CLOCK_IN';
   const hasEligibleIdentity = terminalMode ? activeUser.isActive !== false : eligibleStaff.length > 0;
-  const activeLocation = attendanceContext?.locations.find((item) => item.id === selectedLocationId)
-    || attendanceContext?.locations[0]
+  // Semua titik yang boleh dipakai karyawan ini, lintas cabang anggota.
+  // Pilihan kosong = otomatis: titik terdekat yang masuk radius.
+  const attendancePoints = useMemo(() => {
+    if (attendanceContext?.memberLocations?.length) return attendanceContext.memberLocations;
+    return (attendanceContext?.locations || []).map((item) => ({ ...item, branchId: currentBranch.id, branchName: currentBranch.name }));
+  }, [attendanceContext, currentBranch.id, currentBranch.name]);
+  const [detectedPointId, setDetectedPointId] = useState('');
+  const activeLocation = attendancePoints.find((item) => item.id === (selectedLocationId || detectedPointId))
+    || (attendancePoints.length === 1 ? attendancePoints[0] : null)
     || null;
+  const recordBranchId = activeLocation?.branchId || currentBranch.id;
+  const recordBranchName = activeLocation?.branchName || currentBranch.name;
   const scheduledAssignment = attendanceContext?.assignment || null;
   const dayPlans = attendanceContext?.dayPlans || [];
   const todaySessions = attendanceContext?.todaySessions || [];
@@ -227,7 +236,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       .then((context) => {
         if (cancelled) return;
         setAttendanceContext(context);
-        setSelectedLocationId((current) => current || context?.locations?.[0]?.id || '');
+        // Tetap otomatis (titik terdekat) kecuali karyawan memilih titik sendiri.
+        setSelectedLocationId((current) => (current && (context?.memberLocations || context?.locations || []).some((item) => item.id === current) ? current : ''));
       })
       .catch(() => undefined);
     return () => { cancelled = true; };
@@ -250,6 +260,61 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     // Titik absen cabang menang bila server sudah menyediakannya (migrasi 068).
     // Bila belum ada, pakai konfigurasi lama (tenant default + override cabang)
     // agar browser dan server menilai titik yang sama.
+    const manualPoint = selectedLocationId ? attendancePoints.find((item) => item.id === selectedLocationId) || null : null;
+    const autoCandidates = manualPoint ? [manualPoint] : attendancePoints;
+    if (autoCandidates.length > 1) {
+      // Mode otomatis lintas cabang: nilai setiap titik, pilih yang paling dekat.
+      if (!navigator.geolocation) {
+        setGpsMessage('GPS tidak tersedia di perangkat ini');
+        setIsGpsValid(false);
+        return { valid: false };
+      }
+      if (useRecentValid && isGpsValid && gpsPosition && Date.now() - gpsPosition.capturedAt <= 60_000) {
+        return { valid: true, sample: gpsPosition };
+      }
+      const evaluateAll = (sample: GeoPositionSample) => {
+        let best: { point: typeof autoCandidates[number]; distance: number; effective: number } | null = null;
+        for (const point of autoCandidates) {
+          const distance = geoDistanceMeters(point.latitude, point.longitude, sample.latitude, sample.longitude);
+          const effective = Math.max(0, distance - Math.min(sample.accuracy, Math.max(5, point.maxAccuracyMeters || 80)));
+          const inside = effective <= point.radiusMeters;
+          const bestInside = best ? best.effective <= best.point.radiusMeters : false;
+          if (!best || (inside && !bestInside) || (inside === bestInside && effective < best.effective)) best = { point, distance, effective };
+        }
+        return best!;
+      };
+      setIsVerifyingGps(true);
+      setGpsMessage('Mencari titik GPS paling akurat…');
+      try {
+        const loosest = Math.max(...autoCandidates.map((point) => Math.max(5, point.maxAccuracyMeters || 80)));
+        const best = await acquireBestGeoPosition({
+          targetAccuracyMeters: loosest,
+          timeoutMs: 15_000,
+          onSample: (sample, sampleCount) => {
+            const progress = evaluateAll(sample);
+            setGpsPosition({ ...sample, distance: progress.distance, effectiveDistance: progress.effective });
+            setGpsMessage(`Meningkatkan akurasi GPS · sampel ${sampleCount} · terbaik ±${Math.round(sample.accuracy)} m`);
+          },
+        });
+        const match = evaluateAll(best);
+        const valid = match.effective <= match.point.radiusMeters;
+        const sample = { ...best, distance: match.distance, effectiveDistance: match.effective };
+        setGpsPosition(sample);
+        setIsGpsValid(valid);
+        setDetectedPointId(valid ? match.point.id : '');
+        const where = match.point.branchId !== currentBranch.id ? ` (${match.point.branchName})` : '';
+        setGpsMessage(valid
+          ? `GPS valid · ${Math.round(match.distance)} m dari ${match.point.label}${where} · akurasi ±${Math.round(best.accuracy)} m`
+          : `Di luar area · titik terdekat ${match.point.label}${where} ${Math.round(match.distance).toLocaleString('id-ID')} m (batas ${Math.round(match.point.radiusMeters)} m)`);
+        return { valid, sample };
+      } catch (error) {
+        setGpsMessage(error instanceof Error ? error.message : 'GPS gagal diverifikasi');
+        setIsGpsValid(false);
+        return { valid: false };
+      } finally {
+        setIsVerifyingGps(false);
+      }
+    }
     const outletLatitude = activeLocation?.latitude ?? profile.gpsLatitude ?? currentBranch.gpsLatitude;
     const outletLongitude = activeLocation?.longitude ?? profile.gpsLongitude ?? currentBranch.gpsLongitude;
     const outletRadius = activeLocation?.radiusMeters ?? profile.gpsRadiusMeters ?? currentBranch.gpsRadiusMeters ?? 50;
@@ -417,12 +482,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       role: selectedStaff.role,
       type: clockType,
       timestamp: new Date().toISOString(),
-      location: currentBranch.name,
+      location: recordBranchName,
       photoUrl,
       photoPublicId,
       status: minutesLate > tolerance ? 'LATE' : 'ON_TIME',
-      branchId: currentBranch.id,
-      branchName: currentBranch.name,
+      branchId: recordBranchId,
+      branchName: recordBranchName,
       scheduledStart,
       minutesLate,
       verificationMethod: profile.requireSelfiePhoto ? 'PIN_GPS_SELFIE' : profile.requireGpsActive ? 'PIN_GPS' : 'PIN',
@@ -639,11 +704,30 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                     </p>
                   )}
 
-                  {(attendanceContext?.locations?.length || 0) > 0 && (
+                  {attendancePoints.length > 0 && (
                     <>
-                      <p className="text-[10px] font-black uppercase tracking-wider text-[var(--text-tertiary)]">Pilih titik absen · {currentBranch.name}</p>
+                      <p className="text-[10px] font-black uppercase tracking-wider text-[var(--text-tertiary)]">Titik absen</p>
+                      {activeLocation && activeLocation.branchId !== currentBranch.id && (
+                        <p className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11.5px] font-bold text-sky-800">
+                          Absen akan dicatat di {activeLocation.branchName} · {activeLocation.label}
+                        </p>
+                      )}
                       <div className="flex flex-wrap gap-1.5">
-                        {(attendanceContext?.locations || []).map((location) => (
+                        {attendancePoints.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedLocationId('');
+                              setGpsPosition(null);
+                              setIsGpsValid(false);
+                              setGpsMessage('Mode otomatis — verifikasi GPS untuk mencari titik terdekat.');
+                            }}
+                            className={`min-h-10 rounded-full border px-3.5 py-2 text-[12px] font-bold transition active:scale-[.97] ${!selectedLocationId ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary-text)]' : 'border-[var(--panel-border)] bg-white text-[var(--text-secondary)]'}`}
+                          >
+                            Otomatis (terdekat)
+                          </button>
+                        )}
+                        {attendancePoints.map((location) => (
                           <button
                             key={location.id}
                             type="button"
@@ -655,7 +739,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             }}
                             className={`min-h-10 rounded-full border px-3.5 py-2 text-[12px] font-bold transition active:scale-[.97] ${selectedLocationId === location.id ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary-text)]' : 'border-[var(--panel-border)] bg-white text-[var(--text-secondary)]'}`}
                           >
-                            <MapPin className="mr-1 inline h-3 w-3" />{location.label} · {location.radiusMeters} m
+                            <MapPin className="mr-1 inline h-3 w-3" />{location.label}{location.branchId !== currentBranch.id ? ` · ${location.branchName}` : ''} · {location.radiusMeters} m
                           </button>
                         ))}
                       </div>
