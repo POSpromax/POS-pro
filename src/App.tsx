@@ -817,15 +817,30 @@ export default function App() {
     if (!['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(activeUser.role)) return;
     if (!['settings', 'attendance', 'payroll', 'shift'].includes(activeTab)) return;
     let cancelled = false;
-    void listCloudStaff()
+    let inFlight = false;
+    let firstLoad = true;
+    const loadStaff = (silent = false) => {
+      if (inFlight) return;
+      inFlight = true;
+      void listCloudStaff()
       .then((staff) => {
         if (!cancelled) setStaffAccounts(staff);
       })
       .catch((error) => {
-        if (!cancelled) showPushToast('Data Staff Belum Tersinkron', error instanceof Error ? error.message : 'Daftar staff cloud gagal dibaca.');
-      });
+        if (!cancelled && !silent) showPushToast('Data Staff Belum Tersinkron', error instanceof Error ? error.message : 'Daftar staff cloud gagal dibaca.');
+      })
+      .finally(() => { inFlight = false; firstLoad = false; });
+    };
+    const refreshWhenVisible = () => { if (document.visibilityState === 'visible') loadStaff(!firstLoad); };
+    loadStaff();
+    const timer = window.setInterval(() => loadStaff(true), 180_000);
+    window.addEventListener('focus', refreshWhenVisible);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshWhenVisible);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
     };
   }, [isAttendanceTerminal, isTerminalUnlocked, activeUser.id, activeUser.role, activeTab]);
 
@@ -833,15 +848,32 @@ export default function App() {
     if (!cloudReadiness.supabase || !isTerminalUnlocked || !currentBranch.id) return;
     if (!isAttendanceTerminal && !['attendance', 'payroll'].includes(activeTab)) return;
     let cancelled = false;
-    void listCloudAttendance(currentBranch.id)
+    let inFlight = false;
+    let firstLoad = true;
+    const loadAttendance = (silent = false) => {
+      if (inFlight) return;
+      inFlight = true;
+      void listCloudAttendance(currentBranch.id)
       .then((records) => {
         if (!cancelled) setAttendanceRecords(records);
       })
       .catch((error) => {
-        if (!cancelled) showPushToast('Riwayat Presensi Belum Tersinkron', error instanceof Error ? error.message : 'Riwayat cloud gagal dibaca.');
-      });
+        if (!cancelled && !silent) showPushToast('Riwayat Presensi Belum Tersinkron', error instanceof Error ? error.message : 'Riwayat cloud gagal dibaca.');
+      })
+      .finally(() => { inFlight = false; firstLoad = false; });
+    };
+    const refreshWhenVisible = () => { if (document.visibilityState === 'visible') loadAttendance(!firstLoad); };
+    loadAttendance();
+    const timer = isAttendanceTerminal ? null : window.setInterval(() => loadAttendance(true), 120_000);
+    if (!isAttendanceTerminal) {
+      window.addEventListener('focus', refreshWhenVisible);
+      document.addEventListener('visibilitychange', refreshWhenVisible);
+    }
     return () => {
       cancelled = true;
+      if (timer !== null) window.clearInterval(timer);
+      window.removeEventListener('focus', refreshWhenVisible);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
     };
   }, [isAttendanceTerminal, isTerminalUnlocked, currentBranch.id, activeUser.id, activeUser.role, activeTab]);
 

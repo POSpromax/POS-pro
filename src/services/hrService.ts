@@ -21,6 +21,8 @@ export interface LeaveRequest {
 export interface PayrollProfile {
   user_id: string;
   staffName: string;
+  branch_id?: string;
+  branchName?: string | null;
   // Gaji flat bulanan — nominal tetap per bulan, tidak bergantung jumlah hari
   base_salary: number;
   meal_allowance: number;
@@ -140,6 +142,7 @@ export interface PayrollSnapshotRecord {
 
 export interface HrData {
   consolidated?: boolean;
+  payrollProfileConflicts?: Array<{ userId: string; staffName: string; branches: string[] }>;
   canManage: boolean;
   leaveRequests: LeaveRequest[];
   payrollProfiles: PayrollProfile[];

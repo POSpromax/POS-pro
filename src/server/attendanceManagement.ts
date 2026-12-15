@@ -351,52 +351,59 @@ export async function handleAttendanceRequest(
     const { data: events, error: eventsError } = await query;
     if (eventsError) return fail(500, 'Riwayat presensi tidak dapat dimuat');
 
-    const timeZone = branch.timezone || 'Asia/Jakarta';
     const userIds = [...new Set((events || []).map((event) => event.user_id))];
-    const [{ data: profiles }, { data: memberships }, { data: schedules }, { data: assignments }, { data: hrConfig }, { data: scopeBranches }] = await Promise.all([
+    const [{ data: profiles }, { data: memberships }, { data: schedules }, { data: assignments }, { data: hrConfigs }, { data: scopeBranches }] = await Promise.all([
       userIds.length ? admin.from('user_profiles').select('user_id,display_name').in('user_id', userIds) : Promise.resolve({ data: [] }),
       userIds.length ? admin.from('branch_members').select('user_id,role,branch_id').in('branch_id', scopeBranchIds).in('user_id', userIds) : Promise.resolve({ data: [] }),
       admin.from('staff_schedules').select('id,starts_at,grace_minutes,spans_midnight').in('branch_id', scopeBranchIds),
       admin.from('staff_shift_assignments').select('id,starts_at,grace_minutes,spans_midnight').in('branch_id', scopeBranchIds),
-      admin.from('branch_hr_config').select('late_penalty_grace_minutes').eq('branch_id', payload.branchId).maybeSingle(),
-      admin.from('branches').select('id,name').in('id', scopeBranchIds),
+      admin.from('branch_hr_config').select('branch_id,late_penalty_grace_minutes').in('branch_id', scopeBranchIds),
+      admin.from('branches').select('id,name,timezone').in('id', scopeBranchIds),
     ]);
     const names = new Map((profiles || []).map((item) => [item.user_id, item.display_name]));
-    // Peran: utamakan peran di cabang aktif, lalu peran di cabang lain.
-    const roles = new Map<string, string>();
+    // Role harus berasal dari cabang tempat event terjadi. Menggunakan role
+    // cabang dashboard dapat menyamarkan owner yang harus dikecualikan.
+    const rolesByBranch = new Map<string, string>();
     for (const item of (memberships || []) as Array<{ user_id: string; role: string; branch_id: string }>) {
-      if (!roles.has(item.user_id) || item.branch_id === payload.branchId) roles.set(item.user_id, item.role);
+      rolesByBranch.set(`${item.user_id}:${item.branch_id}`, item.role);
     }
-    const branchNameById = new Map((scopeBranches || []).map((row: any) => [row.id, row.name]));
+    const branchById = new Map((scopeBranches || []).map((row: any) => [row.id, row]));
+    const graceByBranch = new Map((hrConfigs || []).map((row: any) => [row.branch_id, Number(row.late_penalty_grace_minutes || 0)]));
     const scheduleMap = new Map((schedules || []).map((item) => [item.id, item]));
     const assignmentMap = new Map((assignments || []).map((item) => [item.id, item]));
     // Toleransi telat = maksimum dari kebijakan HR outlet & toleransi jadwal.
     // IDENTIK dengan yang dipakai finalisasi payroll -> angka telat konsisten.
-    const policyGrace = Number((hrConfig as any)?.late_penalty_grace_minutes || 0);
     const records = (events || []).map((event) => {
+      const eventBranchId = (event as any).branch_id || payload.branchId;
+      const eventBranch = branchById.get(eventBranchId) as { id: string; name: string; timezone?: string } | undefined;
+      const eventTimeZone = eventBranch?.timezone || branch.timezone || 'Asia/Jakarta';
+      const eventRole = rolesByBranch.get(`${event.user_id}:${eventBranchId}`)
+        || rolesByBranch.get(`${event.user_id}:${payload.branchId}`)
+        || 'KASIR';
       // Jadwal bertanggal (assignment) menang atas pola mingguan lama.
       const assignment = event.assignment_id ? assignmentMap.get(event.assignment_id) : undefined;
       const schedule = assignment || (event.schedule_id ? scheduleMap.get(event.schedule_id) : undefined);
       let minutesLate = 0;
       if (event.event_type === 'CLOCK_IN' && schedule?.starts_at) {
-        const eventMinutes = localMinuteOfDay(event.occurred_at, timeZone);
+        const eventMinutes = localMinuteOfDay(event.occurred_at, eventTimeZone);
         const [hours, minutes] = String(schedule.starts_at).split(':').map(Number);
         const startMinutes = hours * 60 + minutes;
         let delta = eventMinutes - startMinutes;
         if (schedule.spans_midnight && delta < -720) delta += 1440;
-        const grace = Math.max(policyGrace, Number(schedule.grace_minutes || 0));
+        const grace = Math.max(graceByBranch.get(eventBranchId) || 0, Number(schedule.grace_minutes || 0));
         minutesLate = Math.max(0, delta - grace);
       }
       return {
         id: event.id,
         staffId: event.user_id,
         staffName: names.get(event.user_id) || 'Staff',
-        role: roles.get(event.user_id) || 'KASIR',
+        role: eventRole,
         type: event.event_type,
         timestamp: event.occurred_at,
-        location: branchNameById.get((event as any).branch_id) || branch.name,
-        branchId: (event as any).branch_id || payload.branchId,
-        branchName: branchNameById.get((event as any).branch_id) || branch.name,
+        timeZone: eventTimeZone,
+        location: eventBranch?.name || branch.name,
+        branchId: eventBranchId,
+        branchName: eventBranch?.name || branch.name,
         latitude: event.latitude,
         longitude: event.longitude,
         accuracyMeters: event.accuracy_meters,
@@ -798,6 +805,7 @@ export async function handleAttendanceRequest(
       staffName: profile.display_name,
       role: membership.role,
       branchName: branch.name,
+      timeZone: branch.timezone || 'Asia/Jakarta',
       locationId: chosenLocation?.id || null,
       locationName: chosenLocation?.label || null,
       sessionId,

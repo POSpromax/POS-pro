@@ -137,6 +137,13 @@ async function hrManagedBranchIds(actorId: string, tenantId: string, admin: Supa
   const { data: memberships } = await admin
     .from('branch_members').select('branch_id,role,is_active')
     .eq('user_id', actorId).eq('is_active', true);
+  // Owner mengelola SDM satu tenant. Keanggotaan owner bisa hanya tercatat
+  // pada satu cabang, jadi jangan jadikan daftar membership sebagai batas HR.
+  if ((memberships || []).some((r: any) => ['OWNER', 'SUPER_OWNER'].includes(r.role))) {
+    const { data: tenantBranches } = await admin
+      .from('branches').select('id').eq('tenant_id', tenantId).eq('is_active', true);
+    return (tenantBranches || []).map((b: any) => b.id);
+  }
   const ids = (memberships || []).filter((r: any) => MANAGEMENT_ROLES.has(r.role)).map((r: any) => r.branch_id);
   if (!ids.length) return [];
   const { data: branches } = await admin
@@ -254,15 +261,31 @@ export async function handleHrRequest(
     const [{ data: users }, { data: payrollMemberships }] = userIds.length
       ? await Promise.all([
           admin.from('user_profiles').select('user_id,display_name').in('user_id', userIds),
-          admin.from('branch_members').select('user_id,role').eq('branch_id', payload.branchId).in('user_id', userIds).eq('is_active', true),
+          admin.from('branch_members').select('user_id,role,branch_id').in('branch_id', [...new Set([...branchScope, ...requestScope])]).in('user_id', userIds).eq('is_active', true),
         ])
       : [{ data: [] }, { data: [] }];
     const names = new Map((users || []).map((row: any) => [row.user_id, row.display_name]));
-    const roles = new Map((payrollMemberships || []).map((row: any) => [row.user_id, row.role]));
+    const roles = new Map((payrollMemberships || []).map((row: any) => [`${row.user_id}:${row.branch_id}`, row.role]));
     const { data: requestBranches } = await admin.from('branches').select('id,name').in('id', requestScope);
     const requestBranchNames = new Map((requestBranches || []).map((row: any) => [row.id, row.name]));
-    const isOperationalPayrollUser = (userId: string) => !NON_PAYROLL_ROLES.has(roles.get(userId) || '');
+    const isOperationalPayrollUser = (userId: string, branchId: string) => !NON_PAYROLL_ROLES.has(roles.get(`${userId}:${branchId}`) || '');
     const hrConfig = hrConfigResult.data;
+    const visiblePayrollProfiles = payrollProfiles
+      .filter((row: any) => isOperationalPayrollUser(row.user_id, row.branch_id))
+      .map((row: any) => ({ ...row, staffName: names.get(row.user_id) || 'Staff', branchName: requestBranchNames.get(row.branch_id) || null }));
+    const profileRowsByUser = new Map<string, any[]>();
+    for (const row of visiblePayrollProfiles) {
+      const rows = profileRowsByUser.get(row.user_id) || [];
+      rows.push(row);
+      profileRowsByUser.set(row.user_id, rows);
+    }
+    const payrollProfileConflicts = [...profileRowsByUser.entries()]
+      .filter(([, rows]) => rows.length > 1)
+      .map(([userId, rows]) => ({
+        userId,
+        staffName: names.get(userId) || 'Staff',
+        branches: rows.map((row) => row.branchName || row.branch_id),
+      }));
 
     return {
       status: 200,
@@ -270,11 +293,12 @@ export async function handleHrRequest(
         canManage: isManagement,
         consolidated,
         leaveRequests: leaveRequests.map((row: any) => ({ ...row, staffName: names.get(row.user_id) || 'Staff', branchName: requestBranchNames.get(row.branch_id) || null })),
-        payrollProfiles: payrollProfiles.filter((row: any) => isOperationalPayrollUser(row.user_id)).map((row: any) => ({ ...row, staffName: names.get(row.user_id) || 'Staff' })),
-        kasbonRecords: advances.filter((row: any) => isOperationalPayrollUser(row.user_id)).map((row: any) => ({ ...mapAdvance(row, names.get(row.user_id) || 'Staff'), branchName: requestBranchNames.get(row.branch_id) || null })),
+        payrollProfiles: visiblePayrollProfiles,
+        payrollProfileConflicts,
+        kasbonRecords: advances.filter((row: any) => isOperationalPayrollUser(row.user_id, row.branch_id)).map((row: any) => ({ ...mapAdvance(row, names.get(row.user_id) || 'Staff'), branchName: requestBranchNames.get(row.branch_id) || null })),
         payrollPeriods: periodResult.data || [],
-        payrollSnapshots: snapshots.filter((row: any) => isOperationalPayrollUser(row.user_id)),
-        payrollAdjustments: (adjustmentResult.data || []).filter((row: any) => isOperationalPayrollUser(row.user_id)),
+        payrollSnapshots: snapshots.filter((row: any) => isOperationalPayrollUser(row.user_id, row.branch_id)),
+        payrollAdjustments: (adjustmentResult.data || []).filter((row: any) => isOperationalPayrollUser(row.user_id, row.branch_id)),
         hrConfig: {
           leaveReasons: hrConfig?.leave_reasons || [
             { code: 'SICK', label: 'Sakit', enabled: true, paid: true },
@@ -772,9 +796,38 @@ export async function handleHrRequest(
       status: 'PAID', paid_by: actorId, paid_at: now, updated_at: now,
     }).eq('branch_id', payload.branchId).eq('period', payload.period).eq('status', 'FINALIZED').select('*').maybeSingle();
     if (error || !periodRow) return fail(409, 'Payroll harus FINALIZED sebelum ditandai dibayar');
-    await admin.from('staff_advances').update({ status: 'PAID', deducted_at: now })
-      .eq('branch_id', payload.branchId).eq('deduct_month', payload.period).eq('status', 'APPROVED');
-    return { status: 200, data: periodRow };
+    const [{ data: snapshots }, { data: advances, error: advancesError }] = await Promise.all([
+      admin.from('payroll_snapshots').select('user_id,kasbon_deduction').eq('payroll_period_id', periodRow.id),
+      admin.from('staff_advances').select('id,user_id,amount').eq('tenant_id', profile.tenant_id)
+        .eq('branch_id', payload.branchId).eq('deduct_month', payload.period).eq('status', 'APPROVED'),
+    ]);
+    if (advancesError) return fail(500, 'Kasbon periode ini tidak dapat dicocokkan ke snapshot payroll');
+    const snapshotDeductions = new Map((snapshots || []).map((row: any) => [row.user_id, Number(row.kasbon_deduction || 0)]));
+    const advancesByUser = new Map<string, Array<{ id: string; amount: number }>>();
+    for (const row of (advances || []) as Array<{ id: string; user_id: string; amount: number }>) {
+      const list = advancesByUser.get(row.user_id) || [];
+      list.push({ id: row.id, amount: Number(row.amount || 0) });
+      advancesByUser.set(row.user_id, list);
+    }
+    const matchedAdvanceIds: string[] = [];
+    let unmatchedKasbonStaffCount = 0;
+    for (const [userId, rows] of advancesByUser) {
+      const totalApproved = rows.reduce((sum, row) => sum + row.amount, 0);
+      const snapshotAmount = snapshotDeductions.get(userId);
+      if (snapshotAmount !== undefined && Math.abs(snapshotAmount - totalApproved) < 0.5) {
+        matchedAdvanceIds.push(...rows.map((row) => row.id));
+      } else {
+        unmatchedKasbonStaffCount += 1;
+      }
+    }
+    if (matchedAdvanceIds.length) {
+      const { error: advanceUpdateError } = await admin.from('staff_advances').update({ status: 'PAID', deducted_at: now })
+        .in('id', matchedAdvanceIds).eq('tenant_id', profile.tenant_id).eq('status', 'APPROVED');
+      if (advanceUpdateError) {
+        return { status: 200, data: { ...periodRow, matchedKasbonCount: 0, unmatchedKasbonStaffCount, kasbonUpdateFailed: true } };
+      }
+    }
+    return { status: 200, data: { ...periodRow, matchedKasbonCount: matchedAdvanceIds.length, unmatchedKasbonStaffCount, kasbonUpdateFailed: false } };
   }
 
   if (method === 'PATCH' && payload.action === 'LOCK_PAYROLL_PERIOD') {

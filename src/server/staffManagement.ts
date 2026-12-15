@@ -41,10 +41,16 @@ async function authorize(admin: SupabaseClient, accessToken: string, cacheTtlMs:
   if (!actor) return null;
   const managementMemberships = actor.memberships.filter((item) => MANAGEMENT_ROLES.has(item.role));
   if (!managementMemberships.length) return null;
+  const isTenantOwner = managementMemberships.some((item) => item.role === 'OWNER' || item.role === 'SUPER_OWNER');
+  const authorizedMemberships = isTenantOwner
+    ? await admin.from('branches').select('id').eq('tenant_id', actor.tenantId).eq('is_active', true)
+    : null;
   return {
     userId: actor.userId,
     tenantId: actor.tenantId,
-    memberships: managementMemberships as Array<{ branch_id: string; role: string; is_active: boolean }>,
+    memberships: (isTenantOwner
+      ? (authorizedMemberships?.data || []).map((branch: any) => ({ branch_id: branch.id, role: 'OWNER', is_active: true }))
+      : managementMemberships) as Array<{ branch_id: string; role: string; is_active: boolean }>,
   };
 }
 

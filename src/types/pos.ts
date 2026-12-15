@@ -291,6 +291,8 @@ export interface AttendanceRecord {
   role: UserRole;
   type: 'CLOCK_IN' | 'CLOCK_OUT';
   timestamp: string;
+  /** Zona waktu cabang asal event; dipakai untuk matriks tanggal lintas cabang. */
+  timeZone?: string;
   photoUrl?: string;
   photoPublicId?: string;
   requestId?: string;

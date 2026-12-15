@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, CalendarDays, ChevronRight, Clock3, FileCheck2, History, MessageCircle, Minus,
   Paperclip, Plus, Save, Send, Settings2, UserRoundSearch, Users, WalletCards, X,
@@ -40,6 +40,23 @@ interface Props {
 
 const MANAGEMENT = ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'];
 const money = (value: number) => `Rp ${Number(value || 0).toLocaleString('id-ID')}`;
+const ATTENDANCE_FALLBACK_TIME_ZONE = 'Asia/Jakarta';
+const dateKeyInTimeZone = (timestamp: string, timeZone = ATTENDANCE_FALLBACK_TIME_ZONE) => {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date(timestamp));
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+};
+const dateKeyForRecord = (record: AttendanceRecord) => dateKeyInTimeZone(record.timestamp, record.timeZone);
+const clockMinuteInTimeZone = (timestamp: string, timeZone = ATTENDANCE_FALLBACK_TIME_ZONE) => {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(timestamp));
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return Number(values.hour) * 60 + Number(values.minute);
+};
+const currentJakartaDate = () => dateKeyInTimeZone(new Date().toISOString());
 
 // Status kinerja (reward otomatis) dari KPI kehadiran. Dipakai badge di report.
 const performanceStatus = (present: number, attendanceRate: number, punctuality: number, absent: number): { label: string; tone: string } => {
@@ -72,14 +89,15 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
   const [data, setData] = useState<HrData>({ canManage, leaveRequests: [], payrollProfiles: [] });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const refreshInFlight = useRef(false);
   const [detailStaff, setDetailStaff] = useState<UserAccount | null>(null);
   const [leave, setLeave] = useState({ leaveType: 'SICK', startDate: '', endDate: '', reason: '' });
   const [attachment, setAttachment] = useState<File | null>(null);
   const [payrollStaff, setPayrollStaff] = useState<UserAccount | null>(null);
   const [payroll, setPayroll] = useState({ baseSalary: 0, mealAllowance: 0, transportAllowance: 0, overtimeHourlyRate: 0, lateDeductionPerMinute: 0 });
   const [attendanceRange, setAttendanceRange] = useState<'MONTH' | 'WEEK' | 'DATE'>('MONTH');
-  const [attendanceMonth, setAttendanceMonth] = useState(() => new Date().toISOString().slice(0, 7));
-  const [attendanceDate, setAttendanceDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [attendanceMonth, setAttendanceMonth] = useState(() => currentJakartaDate().slice(0, 7));
+  const [attendanceDate, setAttendanceDate] = useState(() => currentJakartaDate());
   const [hrConfigDraft, setHrConfigDraft] = useState<HrConfig>(DEFAULT_HR_CONFIG);
 
   // ── Kasbon state ────────────────────────────────────────────────────────────
@@ -100,18 +118,44 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   });
 
-  const refresh = async () => {
+  const refresh = useCallback(async (silent = false) => {
     if (!cloudReadiness.supabase) return;
-    setLoading(true);
-    setError('');
+    if (refreshInFlight.current) return;
+    refreshInFlight.current = true;
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     // Tanpa filter periode: memuat SELURUH snapshot payroll agar histori gaji
     // lintas bulan tersedia (jumlahnya kecil: beberapa staff × beberapa bulan).
-    try { setData(await loadHrData(currentBranch.id, undefined, scopeAll ? 'ALL' : undefined)); }
-    catch (err) { setError(err instanceof Error ? err.message : 'Data HR gagal dimuat'); }
-    finally { setLoading(false); }
-  };
+    try {
+      setData(await loadHrData(currentBranch.id, undefined, scopeAll ? 'ALL' : undefined));
+      setError('');
+    }
+    catch (err) {
+      if (!silent) setError(err instanceof Error ? err.message : 'Data HR gagal dimuat');
+    } finally {
+      refreshInFlight.current = false;
+      if (!silent) setLoading(false);
+    }
+  }, [currentBranch.id, scopeAll]);
 
-  useEffect(() => { void refresh(); }, [currentBranch.id, activeUser.id, scopeAll]);
+  useEffect(() => { void refresh(); }, [refresh, activeUser.id]);
+  // HR memakai polling ringan + refresh saat tab kembali aktif. Satu snapshot
+  // bersama menjaga semua izin/kasbon terlihat tanpa subscription per baris.
+  useEffect(() => {
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') void refresh(true);
+    };
+    const timer = window.setInterval(refreshWhenVisible, 90_000);
+    window.addEventListener('focus', refreshWhenVisible);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshWhenVisible);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
+  }, [refresh]);
   // Notifikasi HR (lonceng header): buka tab yang relevan & muat ulang antrean.
   useEffect(() => {
     const onOpen = (event: Event) => {
@@ -127,7 +171,7 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
       window.removeEventListener('hr:open-tab', onOpen);
       window.removeEventListener('hr:refresh', onRefresh);
     };
-  }, [currentBranch.id, scopeAll, canManage]);
+  }, [currentBranch.id, scopeAll, canManage, refresh]);
   useEffect(() => { setHrConfigDraft(data.hrConfig || DEFAULT_HR_CONFIG); }, [data.hrConfig]);
   useEffect(() => {
     if (!slipStaff) return;
@@ -165,20 +209,31 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
 
   // Pemantauan absensi gabungan: semua karyawan aktif, tanpa saring cabang.
   const branchStaff = useMemo(() => staffAccounts.filter((staff) => staff.isActive !== false && staff.role !== 'OWNER' && staff.role !== 'SUPER_OWNER'), [staffAccounts]);
-  const recordsByStaff = useMemo(() => new Map(branchStaff.map((staff) => [staff.id, attendanceRecords.filter((record) => record.staffId === staff.id)])), [branchStaff, attendanceRecords]);
+  const recordsByStaff = useMemo(() => {
+    const grouped = new Map<string, AttendanceRecord[]>();
+    for (const record of attendanceRecords) {
+      const rows = grouped.get(record.staffId);
+      if (rows) rows.push(record);
+      else grouped.set(record.staffId, [record]);
+    }
+    return new Map(branchStaff.map((staff) => [staff.id, grouped.get(staff.id) || []]));
+  }, [branchStaff, attendanceRecords]);
 
   const visibleStaff = canManage ? branchStaff : branchStaff.filter((staff) => staff.id === activeUser.id);
   const rangeRecords = useMemo(() => {
-    const selected = new Date(`${attendanceDate}T00:00:00`);
+    // Gunakan tanggal kalender (bukan UTC timestamp) saat menentukan rentang.
+    const selected = new Date(`${attendanceDate}T00:00:00Z`);
     const weekStart = new Date(selected);
-    weekStart.setDate(selected.getDate() - ((selected.getDay() + 6) % 7));
+    weekStart.setUTCDate(selected.getUTCDate() - ((selected.getUTCDay() + 6) % 7));
     const weekEnd = new Date(weekStart);
-    weekEnd.setDate(weekStart.getDate() + 7);
+    weekEnd.setUTCDate(weekStart.getUTCDate() + 7);
+    const weekStartKey = weekStart.toISOString().slice(0, 10);
+    const weekEndKey = weekEnd.toISOString().slice(0, 10);
     return attendanceRecords.filter((record) => {
-      const date = new Date(record.timestamp);
-      if (attendanceRange === 'MONTH') return record.timestamp.slice(0, 7) === attendanceMonth;
-      if (attendanceRange === 'DATE') return record.timestamp.slice(0, 10) === attendanceDate;
-      return date >= weekStart && date < weekEnd;
+      const recordDate = dateKeyForRecord(record);
+      if (attendanceRange === 'MONTH') return recordDate.slice(0, 7) === attendanceMonth;
+      if (attendanceRange === 'DATE') return recordDate === attendanceDate;
+      return recordDate >= weekStartKey && recordDate < weekEndKey;
     });
   }, [attendanceDate, attendanceMonth, attendanceRange, attendanceRecords]);
 
@@ -196,12 +251,15 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
   }, [attendanceMonth]);
 
   // ── Status harian & KPI ──────────────────────────────────────────────────────
-  const todayKey = new Date().toISOString().slice(0, 10);
+  const todayKey = currentJakartaDate();
   // Tanggal sistem mulai melacak presensi di outlet ini (record paling awal).
   // Hari sebelum ini tidak boleh dihitung Alpha — sistem belum dipakai.
   const trackingStart = useMemo(
     () => (attendanceRecords.length
-      ? attendanceRecords.reduce((min, r) => (r.timestamp.slice(0, 10) < min ? r.timestamp.slice(0, 10) : min), '9999-12-31')
+      ? attendanceRecords.reduce((min, record) => {
+        const key = dateKeyForRecord(record);
+        return key < min ? key : min;
+      }, '9999-12-31')
       : todayKey),
     [attendanceRecords, todayKey],
   );
@@ -216,15 +274,28 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
   const dayStatus = (staff: UserAccount, dateKey: string): {
     code: DayCode; minutesLate: number; workMinutes: number; clockInMin: number | null; leaveType?: string;
   } => {
-    const records = (recordsByStaff.get(staff.id) || []).filter((r) => r.timestamp.slice(0, 10) === dateKey);
-    const clockIn = records.find((r) => r.type === 'CLOCK_IN');
-    const clockOut = records.slice().reverse().find((r) => r.type === 'CLOCK_OUT');
-    if (clockIn) {
-      const inDate = new Date(clockIn.timestamp);
-      const clockInMin = inDate.getHours() * 60 + inDate.getMinutes();
-      const workMinutes = clockOut ? Math.max(0, Math.round((+new Date(clockOut.timestamp) - +new Date(clockIn.timestamp)) / 60000)) : 0;
-      if (clockIn.status === 'LATE') return { code: 'LATE', minutesLate: clockIn.minutesLate || 0, workMinutes, clockInMin };
-      if (!clockOut) return { code: 'OPEN', minutesLate: 0, workMinutes: 0, clockInMin };
+    const records = (recordsByStaff.get(staff.id) || [])
+      .filter((record) => dateKeyForRecord(record) === dateKey)
+      .slice()
+      .sort((a, b) => +new Date(a.timestamp) - +new Date(b.timestamp));
+    const clockIns = records.filter((record) => record.type === 'CLOCK_IN');
+    if (clockIns.length) {
+      let openClockIn: AttendanceRecord | null = null;
+      let workMinutes = 0;
+      for (const record of records) {
+        if (record.type === 'CLOCK_IN') {
+          openClockIn = record;
+        } else if (openClockIn) {
+          workMinutes += Math.max(0, Math.round((+new Date(record.timestamp) - +new Date(openClockIn.timestamp)) / 60000));
+          openClockIn = null;
+        }
+      }
+      const firstClockIn = clockIns[0];
+      const lateClockIns = clockIns.filter((record) => record.status === 'LATE');
+      const minutesLate = lateClockIns.reduce((sum, record) => sum + Math.max(0, record.minutesLate || 0), 0);
+      const clockInMin = clockMinuteInTimeZone(firstClockIn.timestamp, firstClockIn.timeZone);
+      if (lateClockIns.length) return { code: 'LATE', minutesLate, workMinutes, clockInMin };
+      if (openClockIn) return { code: 'OPEN', minutesLate: 0, workMinutes, clockInMin };
       return { code: 'PRESENT', minutesLate: 0, workMinutes, clockInMin };
     }
     const leave = leaveOn(staff.id, dateKey);
@@ -431,16 +502,15 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
     if (!profile) return null;
 
     // Hitung menit terlambat dari attendance bulan terpilih
-    const [yr, mo] = period.split('-').map(Number);
     const staffRecords = (recordsByStaff.get(staff.id) || []).filter((r) => {
-      const d = new Date(r.timestamp);
-      return d.getFullYear() === yr && d.getMonth() + 1 === mo;
+      return dateKeyForRecord(r).slice(0, 7) === period;
     });
-    const grace = data.hrConfig?.latePenaltyGraceMinutes || 0;
     const lateMinutes = staffRecords
       .filter((r) => r.type === 'CLOCK_IN' && r.status === 'LATE')
-      .reduce((s, r) => s + Math.max(0, (r.minutesLate || 0) - grace), 0);
-    const attendanceCount = staffRecords.filter((r) => r.type === 'CLOCK_IN').length;
+      .reduce((sum, record) => sum + Math.max(0, record.minutesLate || 0), 0);
+    const attendanceCount = new Set(staffRecords
+      .filter((record) => record.type === 'CLOCK_IN')
+      .map(dateKeyForRecord)).size;
 
     // Kasbon yang dipotong bulan ini
     const kasbonDeduction = (data.kasbonRecords || [])
@@ -483,12 +553,16 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
   };
 
   const markPeriodPaid = async () => {
-    if (!window.confirm(`Tandai payroll ${slipPeriod} sudah dibayar? Kasbon periode ini akan ditandai sudah dipotong.`)) return;
+    if (!window.confirm(`Tandai payroll ${slipPeriod} sudah dibayar? Kasbon hanya ditandai terpotong jika nominalnya cocok dengan snapshot final.`)) return;
     setLoading(true);
     try {
-      await markPayrollPaid({ branchId: currentBranch.id, period: slipPeriod });
+      const result = await markPayrollPaid({ branchId: currentBranch.id, period: slipPeriod });
       await refresh();
-      onShowToast('Payroll Dibayar', `Periode ${slipPeriod} ditandai PAID.`);
+      if (result.kasbonUpdateFailed || result.unmatchedKasbonStaffCount > 0) {
+        onShowToast('Payroll Dibayar · Periksa Kasbon', `Periode ${slipPeriod} sudah PAID. ${result.unmatchedKasbonStaffCount || 0} karyawan memiliki kasbon yang tidak cocok dengan snapshot; status kasbon tidak otomatis diubah.`);
+      } else {
+        onShowToast('Payroll Dibayar', `Periode ${slipPeriod} ditandai PAID.`);
+      }
     } catch (err) { onShowToast('Update Gagal', err instanceof Error ? err.message : 'Status payroll tidak dapat diperbarui.'); }
     finally { setLoading(false); }
   };
@@ -656,6 +730,14 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
 
       {tab === 'PAYROLL' && canManage && (
         <div className="space-y-6">
+
+          {scopeAll && <div role="status" className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+            <div className="flex items-start gap-2"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><div>
+              <p className="font-black">Rekap cabang belum menjadi satu periode payroll tenant</p>
+              <p className="mt-1 leading-relaxed">Profil gaji, kebijakan HR, dan finalisasi masih tersimpan per outlet. Gunakan mode ini untuk memantau data gabungan; jangan anggap tombol finalisasi per outlet sebagai payroll perusahaan gabungan.</p>
+              {(data.payrollProfileConflicts || []).length > 0 && <p className="mt-2 font-bold">Ada profil gaji ganda: {data.payrollProfileConflicts.map((item) => `${item.staffName} (${item.branches.join(', ')})`).join(' · ')}</p>}
+            </div></div>
+          </div>}
 
           <div className="rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-card)] p-4 md:p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
