@@ -2773,8 +2773,10 @@ export default function App() {
   // Attendance kiosks intentionally run outside the administrative/POS shell.
   if (isAttendanceTerminal) {
     return (
-      <div className="flex min-h-screen flex-col bg-[var(--canvas-bg)] text-[var(--text-primary)]">
-        <div className="flex h-16 items-center justify-between border-b border-[#E2E2E2] bg-white px-5">
+      // Tinggi dikunci ke layar supaya AttendanceView menjadi area scroll yang
+      // sebenarnya; tanpa ini wadah overscroll-contain menelan gesture scroll HP.
+      <div className="flex h-[100dvh] flex-col overflow-hidden bg-[var(--canvas-bg)] text-[var(--text-primary)]">
+        <div className="flex h-16 shrink-0 items-center justify-between border-b border-[#E2E2E2] bg-white px-5">
           <div>
             <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[var(--primary-hover)]">Terminal absensi</p>
             <p className="text-sm font-bold">{currentBranch.name}</p>

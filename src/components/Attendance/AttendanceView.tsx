@@ -533,7 +533,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   };
 
   return (
-    <div className="ui-surface flex flex-1 flex-col overflow-y-auto overscroll-contain px-4 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] font-sans select-none md:p-6 text-[var(--text-primary)]">
+    <div className="ui-surface flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] font-sans select-none md:p-6 text-[var(--text-primary)]">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 md:mb-6 md:gap-4">
         <div>
           <h1 className="flex items-center gap-2 text-xl font-extrabold tracking-tight text-[var(--text-primary)] md:text-2xl">
