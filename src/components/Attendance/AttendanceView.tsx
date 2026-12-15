@@ -927,7 +927,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         <div className="rounded-2xl border border-[var(--panel-border)] bg-white p-6 shadow-sm lg:col-span-2">
           <h2 className="mb-4 text-base font-bold text-[var(--text-primary)]">
             {['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(activeUser.role) && !terminalMode
-              ? 'Presensi Staff Hari Ini'
+              ? 'Presensi Staff Hari Ini · Semua Cabang'
               : 'Presensi Saya Hari Ini'}
           </h2>
           <div className="max-h-[500px] space-y-2 overflow-y-auto pr-1">

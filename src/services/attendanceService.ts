@@ -20,9 +20,14 @@ async function getAccessToken() {
   throw new AttendanceSessionError();
 }
 
-export async function listCloudAttendance(branchId: string, userId?: string): Promise<AttendanceRecord[]> {
+/**
+ * Riwayat presensi. Bawaan: GABUNGAN semua cabang (absensi dipantau satu,
+ * di mana pun karyawan absen). branchId hanya konteks otorisasi.
+ */
+export async function listCloudAttendance(branchId: string, userId?: string, scope: 'ALL' | 'BRANCH' = 'ALL'): Promise<AttendanceRecord[]> {
   const token = await getAccessToken();
   const params = new URLSearchParams({ branchId });
+  if (scope === 'ALL') params.set('scope', 'ALL');
   if (userId) params.set('userId', userId);
   const response = await fetch(`/api/attendance?${params.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },

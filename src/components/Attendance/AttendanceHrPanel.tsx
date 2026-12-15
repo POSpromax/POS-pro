@@ -163,7 +163,8 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
       return { ...c, latePenaltyTiers: base.length > 1 ? base.filter((_, idx) => idx !== i) : base };
     });
 
-  const branchStaff = useMemo(() => staffAccounts.filter((staff) => staff.isActive !== false && staff.role !== 'OWNER' && staff.role !== 'SUPER_OWNER' && (!staff.branchIds?.length || staff.branchIds.includes(currentBranch.id))), [staffAccounts, currentBranch.id]);
+  // Pemantauan absensi gabungan: semua karyawan aktif, tanpa saring cabang.
+  const branchStaff = useMemo(() => staffAccounts.filter((staff) => staff.isActive !== false && staff.role !== 'OWNER' && staff.role !== 'SUPER_OWNER'), [staffAccounts]);
   const recordsByStaff = useMemo(() => new Map(branchStaff.map((staff) => [staff.id, attendanceRecords.filter((record) => record.staffId === staff.id)])), [branchStaff, attendanceRecords]);
 
   const visibleStaff = canManage ? branchStaff : branchStaff.filter((staff) => staff.id === activeUser.id);
@@ -544,7 +545,7 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
 
       {tab === 'HISTORY' && <div className="space-y-5">
         <div className="flex flex-wrap items-end justify-between gap-3 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-card)] p-4">
-          <div><p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Periode monitoring</p><h3 className="mt-1 text-sm font-bold">Matriks Kehadiran Outlet</h3></div>
+          <div><p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Periode monitoring</p><h3 className="mt-1 text-sm font-bold">Matriks Kehadiran · Semua Cabang</h3></div>
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex rounded-xl bg-slate-100 p-1 text-[10px] font-bold">
               {(['MONTH', 'WEEK', 'DATE'] as const).map((range) => <button key={range} type="button" onClick={() => setAttendanceRange(range)} className={`rounded-lg px-3 py-2 ${attendanceRange === range ? 'bg-white text-[var(--primary-hover)] shadow-sm' : 'text-slate-400'}`}>{range === 'MONTH' ? 'Bulan' : range === 'WEEK' ? 'Minggu' : 'Tanggal'}</button>)}

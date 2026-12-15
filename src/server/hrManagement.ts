@@ -537,17 +537,30 @@ export async function handleHrRequest(
 
     const staffIds = payableProfiles.map((row: any) => row.user_id);
     const bounds = periodQueryBounds(period);
+    // Absensi dipantau SATU lintas cabang: hari kerja karyawan rolling dihitung
+    // di mana pun ia absen. Pengaman: hanya berlaku bila profil gaji aktifnya
+    // ada di satu cabang; bila ada di beberapa cabang, tiap cabang menghitung
+    // absen di cabangnya sendiri agar gaji tidak terhitung dua kali.
+    const { data: otherProfiles } = await admin
+      .from('payroll_profiles')
+      .select('user_id')
+      .in('user_id', staffIds)
+      .neq('branch_id', payload.branchId)
+      .eq('is_active', true);
+    const multiBranchPayroll = new Set((otherProfiles || []).map((row: any) => row.user_id));
+    const { data: tenantBranchRows } = await admin.from('branches').select('id').eq('tenant_id', profile.tenant_id);
+    const tenantBranchIds = (tenantBranchRows || []).map((row: any) => row.id);
     const [usersResult, attendanceResult, schedulesResult, advancesResult, adjustmentsResult] = await Promise.all([
       admin.from('user_profiles').select('user_id,display_name').in('user_id', staffIds),
       admin.from('attendance_events')
-        .select('user_id,event_type,occurred_at,schedule_id')
-        .eq('branch_id', payload.branchId)
+        .select('user_id,branch_id,event_type,occurred_at,schedule_id')
+        .eq('tenant_id', profile.tenant_id)
         .in('user_id', staffIds)
         .in('event_type', ['CLOCK_IN', 'CLOCK_OUT'])
         .gte('occurred_at', bounds.from)
         .lt('occurred_at', bounds.to)
         .order('occurred_at', { ascending: true }),
-      admin.from('staff_schedules').select('id,starts_at,ends_at,grace_minutes,spans_midnight').eq('branch_id', payload.branchId),
+      admin.from('staff_schedules').select('id,starts_at,ends_at,grace_minutes,spans_midnight').in('branch_id', tenantBranchIds.length ? tenantBranchIds : [payload.branchId]),
       admin.from('staff_advances').select('user_id,amount').eq('branch_id', payload.branchId).eq('deduct_month', period).eq('status', 'APPROVED'),
       admin.from('payroll_adjustments').select('user_id,bonus').eq('branch_id', payload.branchId).eq('period', period),
     ]);
@@ -571,7 +584,10 @@ export async function handleHrRequest(
       return duration > 0 && duration <= 24 * 60 ? duration : 0;
     };
 
-    for (const event of attendanceResult.data || []) {
+    const payrollEvents = (attendanceResult.data || []).filter((event: any) => (
+      event.branch_id === payload.branchId || !multiBranchPayroll.has(event.user_id)
+    ));
+    for (const event of payrollEvents) {
       const stats = attendanceByStaff.get(event.user_id) || { dates: new Set<string>(), lateMinutes: 0, overtimeMinutes: 0, lateDayMinutes: [] as number[] };
 
       if (event.event_type === 'CLOCK_IN') {

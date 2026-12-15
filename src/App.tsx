@@ -2617,9 +2617,9 @@ export default function App() {
   const branchTargetTableNumbers = parseConfiguredTableNumbers(profile.allowedSelfOrderTables);
   const canManageTableInventory = ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(activeUser.role);
   const branchRawMaterials = rawMaterials.filter((material) => material.branchId === currentBranch.id);
-  const branchAttendanceRecords = attendanceRecords.filter(
-    (record) => !record.branchId || record.branchId === currentBranch.id
-  );
+  // Absensi TIDAK dipisah per cabang: satu pemantauan untuk seluruh usaha,
+  // di mana pun karyawan absen. (Yang dipisah per cabang: inventori, menu, penjualan.)
+  const branchAttendanceRecords = attendanceRecords;
 
   if (isSelfOrderUrlParam && cloudReadiness.supabase && (selfOrderCatalogState.loading || selfOrderCatalogState.error)) {
     return (

@@ -103,6 +103,8 @@ interface AttendancePayload {
   locationId?: string;
   /** '1' = hanya minta konteks absensi (titik + sesi terbuka lintas cabang). */
   context?: string | boolean;
+  /** 'ALL' = riwayat gabungan semua cabang (absensi dipantau satu, bukan per cabang). */
+  scope?: string;
 }
 
 export interface AttendanceRequestResult {
@@ -317,30 +319,55 @@ export async function handleAttendanceRequest(
       : canViewBranch ? undefined : userId;
     const now = new Date();
     const defaultFrom = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    // Absensi dipantau SATU untuk seluruh usaha: karyawan rolling bisa absen di
+    // cabang mana pun. scope=ALL menggabungkan cabang yang boleh dilihat aktor:
+    // owner = semua cabang tenant; manajemen = cabang yang ia kelola; staf = dirinya.
+    const unified = String(payload.scope || '').toUpperCase() === 'ALL';
+    let scopeBranchIds = [payload.branchId];
+    if (unified) {
+      const tenantActor = await resolveTenantActor(admin, accessToken);
+      const memberships = (tenantActor?.memberships || []).filter((item) => item.is_active);
+      const isOwner = memberships.some((item) => item.role === 'OWNER' || item.role === 'SUPER_OWNER');
+      if (isOwner) {
+        const { data: tenantBranches } = await admin.from('branches').select('id').eq('tenant_id', profile.tenant_id);
+        scopeBranchIds = (tenantBranches || []).map((row: any) => row.id);
+      } else if (canViewBranch) {
+        scopeBranchIds = memberships.filter((item) => managementRoles.includes(item.role)).map((item) => item.branch_id);
+      } else {
+        scopeBranchIds = memberships.map((item) => item.branch_id);
+      }
+      if (!scopeBranchIds.includes(payload.branchId)) scopeBranchIds.push(payload.branchId);
+    }
     let query = admin
       .from('attendance_events')
-      .select('id,user_id,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,selfie_public_id,verification_method,schedule_id,assignment_id')
+      .select('id,user_id,branch_id,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,selfie_public_id,verification_method,schedule_id,assignment_id')
       .eq('tenant_id', profile.tenant_id)
-      .eq('branch_id', payload.branchId)
+      .in('branch_id', scopeBranchIds)
       .gte('occurred_at', payload.from || defaultFrom)
       .lte('occurred_at', payload.to || now.toISOString())
       .order('occurred_at', { ascending: false })
-      .limit(500);
+      .limit(unified ? 2000 : 500);
     if (targetUserId) query = query.eq('user_id', targetUserId);
     const { data: events, error: eventsError } = await query;
     if (eventsError) return fail(500, 'Riwayat presensi tidak dapat dimuat');
 
     const timeZone = branch.timezone || 'Asia/Jakarta';
     const userIds = [...new Set((events || []).map((event) => event.user_id))];
-    const [{ data: profiles }, { data: memberships }, { data: schedules }, { data: assignments }, { data: hrConfig }] = await Promise.all([
+    const [{ data: profiles }, { data: memberships }, { data: schedules }, { data: assignments }, { data: hrConfig }, { data: scopeBranches }] = await Promise.all([
       userIds.length ? admin.from('user_profiles').select('user_id,display_name').in('user_id', userIds) : Promise.resolve({ data: [] }),
-      userIds.length ? admin.from('branch_members').select('user_id,role').eq('branch_id', payload.branchId).in('user_id', userIds) : Promise.resolve({ data: [] }),
-      admin.from('staff_schedules').select('id,starts_at,grace_minutes,spans_midnight').eq('branch_id', payload.branchId),
-      admin.from('staff_shift_assignments').select('id,starts_at,grace_minutes,spans_midnight').eq('branch_id', payload.branchId),
+      userIds.length ? admin.from('branch_members').select('user_id,role,branch_id').in('branch_id', scopeBranchIds).in('user_id', userIds) : Promise.resolve({ data: [] }),
+      admin.from('staff_schedules').select('id,starts_at,grace_minutes,spans_midnight').in('branch_id', scopeBranchIds),
+      admin.from('staff_shift_assignments').select('id,starts_at,grace_minutes,spans_midnight').in('branch_id', scopeBranchIds),
       admin.from('branch_hr_config').select('late_penalty_grace_minutes').eq('branch_id', payload.branchId).maybeSingle(),
+      admin.from('branches').select('id,name').in('id', scopeBranchIds),
     ]);
     const names = new Map((profiles || []).map((item) => [item.user_id, item.display_name]));
-    const roles = new Map((memberships || []).map((item) => [item.user_id, item.role]));
+    // Peran: utamakan peran di cabang aktif, lalu peran di cabang lain.
+    const roles = new Map<string, string>();
+    for (const item of (memberships || []) as Array<{ user_id: string; role: string; branch_id: string }>) {
+      if (!roles.has(item.user_id) || item.branch_id === payload.branchId) roles.set(item.user_id, item.role);
+    }
+    const branchNameById = new Map((scopeBranches || []).map((row: any) => [row.id, row.name]));
     const scheduleMap = new Map((schedules || []).map((item) => [item.id, item]));
     const assignmentMap = new Map((assignments || []).map((item) => [item.id, item]));
     // Toleransi telat = maksimum dari kebijakan HR outlet & toleransi jadwal.
@@ -367,9 +394,9 @@ export async function handleAttendanceRequest(
         role: roles.get(event.user_id) || 'KASIR',
         type: event.event_type,
         timestamp: event.occurred_at,
-        location: branch.name,
-        branchId: payload.branchId,
-        branchName: branch.name,
+        location: branchNameById.get((event as any).branch_id) || branch.name,
+        branchId: (event as any).branch_id || payload.branchId,
+        branchName: branchNameById.get((event as any).branch_id) || branch.name,
         latitude: event.latitude,
         longitude: event.longitude,
         accuracyMeters: event.accuracy_meters,
@@ -383,7 +410,7 @@ export async function handleAttendanceRequest(
         status: minutesLate > 0 ? 'LATE' : 'ON_TIME',
       };
     }).filter((record) => record.role !== 'OWNER' && record.role !== 'SUPER_OWNER');
-    return { status: 200, data: { records, scope: canViewBranch ? 'BRANCH' : 'SELF' } };
+    return { status: 200, data: { records, scope: unified ? (canViewBranch ? 'ALL' : 'SELF') : (canViewBranch ? 'BRANCH' : 'SELF') } };
   }
 
   if (membership.role === 'OWNER' || membership.role === 'SUPER_OWNER') {
