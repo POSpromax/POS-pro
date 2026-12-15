@@ -158,11 +158,19 @@ const resolveSelfOrderRole = (group: CondimentGroup): 'NONE' | 'BROTH' | 'FILLIN
   return 'NONE';
 };
 
+const SELF_ORDER_STEP_LABELS = ['Data', 'Menu', 'Cek'] as const;
+
 const SelfOrderStepProgress = ({step}: {step: 1 | 2 | 3}) => (
-  <div className="so-step-progress" aria-label={`Langkah ${step} dari 3`}>
-    {[1, 2, 3].map((item) => (
-      <span key={item} data-active={item <= step ? 'true' : 'false'} />
-    ))}
+  <div className="so-step-progress" role="img" aria-label={`Langkah ${step} dari 3: ${SELF_ORDER_STEP_LABELS[step - 1]}`}>
+    {SELF_ORDER_STEP_LABELS.map((label, index) => {
+      const item = index + 1;
+      return (
+        <span key={label} className="so-step-progress-item" data-current={item === step ? 'true' : 'false'}>
+          <span className="so-step-progress-track"><span data-active={item <= step ? 'true' : 'false'} /></span>
+          <span className="so-step-progress-label">{label}</span>
+        </span>
+      );
+    })}
   </div>
 );
 
@@ -321,9 +329,8 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     };
 
     refreshSubmittedOrder();
-    // Polling 10 detik: progres dapur terlihat responsif & token perangkat
-    // langsung terhapus begitu kasir menandai LUNAS / VOID.
-    const timer = window.setInterval(refreshSubmittedOrder, 10_000);
+    // Sinkron tiap 30 detik; tab yang kembali aktif langsung menyegarkan status.
+    const timer = window.setInterval(refreshSubmittedOrder, 30_000);
     const refreshWhenVisible = () => {
       if (document.visibilityState === 'visible') refreshSubmittedOrder();
     };
@@ -915,43 +922,42 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         </div>
       )}
 
-      <div className="relative mx-auto min-h-[100dvh] w-full max-w-[540px] overflow-hidden bg-[var(--so-canvas)] shadow-[0_0_70px_rgba(15,23,42,.08)]">
+      <div className="so-app-frame relative mx-auto min-h-[100dvh] w-full max-w-[540px] overflow-hidden bg-[var(--so-canvas)] shadow-[0_0_70px_rgba(15,23,42,.08)]">
         {activeStep === 'LANDING' && (
-          <main className={`min-h-[100dvh] pb-10 ${stepMotion}`}>
-            <section className="relative min-h-[46dvh] overflow-hidden bg-[#0d0f12] px-5 pb-14 pt-5 text-white">
+          <main className={`so-home min-h-[100dvh] pb-10 ${stepMotion}`}>
+            <section className="so-home-hero relative min-h-[46dvh] overflow-hidden bg-[#0d0f12] px-5 pb-14 pt-5 text-white">
               {wallpaperUrl && (
                 <img src={wallpaperUrl} alt="" aria-hidden="true" decoding="async" fetchPriority="high"
-                  className="absolute inset-0 h-full w-full object-cover opacity-50 motion-safe:animate-[selfOrderHeroZoom_18s_ease-in-out_infinite_alternate]" />
+                  className="so-home-wallpaper absolute inset-0 h-full w-full object-cover opacity-50" />
               )}
-              {/* Glow brand beranimasi: hanya transform/opacity (GPU), mati saat reduced-motion. */}
               <div aria-hidden="true" className="so-hero-glow" />
-              <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(10,12,15,.28)_0%,rgba(10,12,15,.55)_50%,rgba(10,12,15,.95)_100%)]" />
+              <div aria-hidden="true" className="so-home-scrim absolute inset-0" />
 
-              <div className="relative z-10 flex items-center justify-between gap-3 so-reveal-1">
-                <span className="inline-flex items-center gap-2 rounded-full border border-white/12 bg-white/10 px-3 py-1.5 text-[12px] font-extrabold uppercase tracking-[.18em] text-white/85 backdrop-blur-md">
-                  <QrCode className="h-3.5 w-3.5 text-[var(--so-brand-weak)]" /> Self Order{selectedTable ? ` · Meja ${selectedTable}` : ''}
+              <div className="so-home-nav relative z-10 flex items-center justify-between gap-3 so-reveal-1">
+                <span className="so-home-mode inline-flex items-center gap-2 rounded-full border border-white/12 bg-white/10 px-3 py-1.5 text-[12px] font-extrabold uppercase tracking-[.18em] text-white/85 backdrop-blur-md">
+                  <QrCode className="h-3.5 w-3.5 text-[var(--so-brand-weak)]" /> Pesan di sini{selectedTable ? ` · Meja ${selectedTable}` : ''}
                 </span>
-                <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-extrabold uppercase tracking-wider backdrop-blur-md ${serviceOpen ? 'border-emerald-300/20 bg-emerald-400/12 text-emerald-200' : 'border-rose-300/20 bg-rose-400/12 text-rose-200'}`}>
+                <span className={`so-service-status inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-extrabold uppercase tracking-wider backdrop-blur-md ${serviceOpen ? 'border-emerald-300/20 bg-emerald-400/12 text-emerald-200' : 'border-rose-300/20 bg-rose-400/12 text-rose-200'}`}>
                   <span className={`h-1.5 w-1.5 rounded-full ${serviceOpen ? 'bg-emerald-400 so-live-dot' : 'bg-rose-400'}`} />
                   {serviceOpen ? 'Buka' : 'Tutup'}
                 </span>
               </div>
 
-              <div className="relative z-10 mx-auto mt-9 max-w-[380px] text-center">
-                <div className="mx-auto flex h-20 w-20 items-center justify-center overflow-hidden rounded-[1.65rem] border border-white/15 bg-white/10 shadow-[0_18px_45px_rgba(0,0,0,.25)] backdrop-blur-md so-reveal-2">
+              <div className="so-home-story relative z-10 mx-auto mt-9 max-w-[380px] text-center">
+                <div className="so-home-brandline mx-auto flex h-20 w-20 items-center justify-center overflow-hidden rounded-[1.65rem] border border-white/15 bg-white/10 shadow-[0_18px_45px_rgba(0,0,0,.25)] backdrop-blur-md so-reveal-2">
                   {profile.logoUrl
                     ? <img src={optimizeCloudinaryImage(profile.logoUrl, 220)} alt={profile.name} decoding="async" className="h-full w-full object-contain p-2" />
                     : <Store className="h-8 w-8 text-[var(--so-brand-weak)]" />}
+                  <span className="so-home-greeting">{landingCopy.greeting} 👋</span>
                 </div>
-                <p className="mt-5 text-[12px] font-extrabold text-[var(--so-brand-weak)] so-reveal-3">{landingCopy.greeting} 👋</p>
-                <h1 className="mt-2 text-[32px] font-extrabold leading-[1.02] tracking-[-.04em] so-reveal-3">{profile.landingHeadline || profile.name || 'Selamat datang'}</h1>
-                <p className="mx-auto mt-3 max-w-[320px] text-[13px] font-semibold leading-relaxed text-white/70 so-reveal-4">
+                <h1 className="so-home-title mt-2 text-[32px] font-extrabold leading-[1.02] tracking-[-.04em] so-reveal-3">{profile.landingHeadline || profile.name || 'Selamat datang'}</h1>
+                <p className="so-home-subtitle mx-auto mt-3 max-w-[320px] text-[13px] font-semibold leading-relaxed text-white/70 so-reveal-4">
                   {profile.landingSubheadline || 'Pesan langsung dari meja kamu. Cepat, praktis, langsung masuk ke kasir & dapur.'}
                 </p>
               </div>
             </section>
 
-            <section className="relative z-20 -mt-8 space-y-4 px-[18px] sm:px-5">
+            <section className="so-home-content relative z-20 -mt-8 space-y-4 px-[18px] sm:px-5">
               <button type="button" onClick={handleStartOrder} disabled={!serviceOpen} className="so-primary-cta group so-reveal-3">
                 <span className="text-left">
                   <span className="block text-[11px] font-extrabold text-white/72">{availableTables.length ? `${availableTables.length} meja siap` : 'Menu tersedia'}</span>
@@ -1092,7 +1098,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         )}
 
         {activeStep === 'TABLE_INPUT' && (
-          <main className={`min-h-[100dvh] bg-[var(--so-canvas)] px-[18px] pb-8 pt-5 sm:px-5 ${stepMotion}`}>
+          <main className={`so-screen so-identity min-h-[100dvh] bg-[var(--so-canvas)] px-[18px] pb-8 pt-5 sm:px-5 ${stepMotion}`}>
             <header className="flex items-center justify-between">
               <button type="button" onClick={() => setActiveStep('LANDING')} aria-label="Kembali ke halaman awal" className="so-icon-button"><ArrowLeft className="h-4 w-4" /></button>
               <span className="text-[12px] font-extrabold text-[var(--so-brand)]">Identitas Pesanan</span>
@@ -1104,6 +1110,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
               <span className="mx-auto flex h-[52px] w-13 items-center justify-center rounded-[1.1rem] bg-[var(--so-brand)] text-white so-brand-shadow"><UserRound className="h-5 w-5" /></span>
               <h2 className="mt-5 text-[25px] font-extrabold leading-tight tracking-[-.04em]">Siap pesan dari meja kamu?</h2>
               <p className="mx-auto mt-2 max-w-[310px] text-[13px] font-semibold leading-relaxed text-[var(--so-text-muted)]">Isi nama dan nomor meja sesuai QR atau nomor yang diberikan kasir.</p>
+              {initialTableNumber && <p className="mx-auto mt-3 inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-extrabold text-emerald-800"><QrCode className="h-3.5 w-3.5" /> Meja {initialTableNumber} terdeteksi dari QR</p>}
             </section>
 
             <section className="so-card so-tint-card space-y-4 p-5">
@@ -1133,8 +1140,8 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         )}
 
         {activeStep === 'MENU' && (
-          <main className={`flex h-[100dvh] flex-col overflow-hidden bg-[var(--so-canvas)] ${stepMotion}`}>
-            <header className="z-20 shrink-0 bg-[var(--so-surface)] px-4 pb-3 pt-[max(.9rem,env(safe-area-inset-top))] backdrop-blur-xl">
+          <main className={`so-screen so-menu flex h-[100dvh] flex-col overflow-hidden bg-[var(--so-canvas)] ${stepMotion}`}>
+            <header className="so-menu-header z-20 shrink-0 bg-[var(--so-surface)] px-4 pb-3 pt-[max(.9rem,env(safe-area-inset-top))] backdrop-blur-xl">
               <div className="flex items-center gap-3">
                 <button type="button" onClick={() => { if (isAddonMode && submittedOrderId) { setIsAddonMode(false); setCartItems([]); setActiveStep('ORDER_SUCCESS'); } else if (isAddonMode) { setIsAddonMode(false); setCartItems([]); setActiveStep('LANDING'); } else { setActiveStep('TABLE_INPUT'); } }} aria-label="Kembali" className="so-icon-button"><ArrowLeft className="h-4 w-4" /></button>
                 <div className="min-w-0 flex-1">
@@ -1153,9 +1160,10 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                   <button key={category.key} type="button" data-active={selectedCategory === category.key} onClick={() => setSelectedCategory(category.key)} className="so-chip shrink-0 snap-start">{category.label}</button>
                 ))}
               </div>
+              {!isAddonMode && <SelfOrderStepProgress step={2} />}
             </header>
 
-            <div className="flex-1 overflow-y-auto overscroll-contain px-4 pb-32 pt-4">
+            <div className="so-menu-list flex-1 overflow-y-auto overscroll-contain px-4 pb-32 pt-4">
               <div className="mb-3 flex items-baseline justify-between">
                 <h3 className="text-[15px] font-extrabold tracking-[-.01em]">{categoryOptions.find((category) => category.key === selectedCategory)?.label || 'Semua menu'}</h3>
                 <span className="text-[12px] font-semibold text-[var(--so-text-muted)]">{filteredAvailableCount} tersedia</span>
@@ -1170,7 +1178,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                       <button type="button" onClick={() => handleItemClick(item)} disabled={soldOut} className="flex h-full flex-col text-left disabled:cursor-not-allowed">
                         <div className="so-photo-stage">
                           {item.image
-                            ? <img src={optimizeCloudinaryImage(item.image, 480)} alt={item.name} loading={index < 4 ? 'eager' : 'lazy'} decoding="async" data-fade onLoad={(event) => { event.currentTarget.dataset.loaded = '1'; }} />
+                            ? <img src={optimizeCloudinaryImage(item.image, 480)} alt={item.name} loading={index < 2 ? 'eager' : 'lazy'} decoding="async" fetchPriority={index === 0 ? 'high' : 'auto'} data-fade onLoad={(event) => { event.currentTarget.dataset.loaded = '1'; }} />
                             : <div className="flex h-full items-center justify-center"><Utensils className="h-8 w-8 text-[var(--so-text-faint)]" /></div>}
                           {soldOut
                             ? <span className="absolute left-2.5 top-2.5 rounded-full bg-[var(--so-ink)] px-2.5 py-1 text-[11px] font-bold text-white">Habis</span>
@@ -1187,7 +1195,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                 })}
               </div>
 
-              {filteredMenu.length === 0 && <div className="py-16 text-center"><span className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[var(--so-surface-soft)]"><Search className="h-6 w-6 text-[var(--so-text-faint)]" /></span><p className="mt-3 text-[14px] font-bold">Menu tidak ditemukan</p><p className="mt-1 text-[12px] font-medium text-[var(--so-text-muted)]">Coba kata kunci atau kategori lain.</p></div>}
+              {filteredMenu.length === 0 && <div className="py-16 text-center"><span className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[var(--so-surface-soft)]"><Search className="h-6 w-6 text-[var(--so-text-faint)]" /></span><p className="mt-3 text-[14px] font-bold">Menu tidak ditemukan</p><p className="mt-1 text-[12px] font-medium text-[var(--so-text-muted)]">Coba kata kunci atau kategori lain.</p><button type="button" onClick={() => {setSearchQuery(''); setSelectedCategory('ALL');}} className="mt-4 rounded-full bg-[var(--so-brand-soft)] px-4 py-2 text-[12px] font-extrabold text-[var(--so-brand-strong)]">Tampilkan semua menu</button></div>}
             </div>
 
             {totalCartQty > 0 && (
@@ -1203,8 +1211,8 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         )}
 
         {activeStep === 'CART' && (
-          <main className={`flex h-[100dvh] flex-col overflow-hidden bg-[var(--so-canvas)] ${stepMotion}`}>
-            <header className="z-20 shrink-0 border-b border-[var(--so-border)] bg-[var(--so-surface)] px-4 pb-3 pt-[max(.9rem,env(safe-area-inset-top))]">
+          <main className={`so-screen so-cart flex h-[100dvh] flex-col overflow-hidden bg-[var(--so-canvas)] ${stepMotion}`}>
+            <header className="so-cart-header z-20 shrink-0 border-b border-[var(--so-border)] bg-[var(--so-surface)] px-4 pb-3 pt-[max(.9rem,env(safe-area-inset-top))]">
               <div className="flex items-center gap-3">
                 <button type="button" onClick={() => setActiveStep('MENU')} aria-label="Kembali ke daftar menu" className="so-icon-button"><ArrowLeft className="h-4 w-4" /></button>
                 <div className="min-w-0 flex-1"><p className="truncate text-[11px] font-bold text-[var(--so-text-muted)]">{customerName} · Meja {selectedTable} · {currentBranch.code || currentBranch.name}</p><h2 className="text-[17px] font-extrabold tracking-[-.02em]">Cek pesanan kamu</h2></div>
@@ -1213,7 +1221,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
               <SelfOrderStepProgress step={3} />
             </header>
 
-            <div className="flex-1 space-y-4 overflow-y-auto p-4 pb-36">
+            <div className="so-cart-list flex-1 space-y-4 overflow-y-auto p-4 pb-36">
 
               <section className="space-y-3">
                 <div className="flex items-baseline justify-between gap-3"><h3 className="text-[15px] font-extrabold tracking-[-.01em]">{totalCartQty} item</h3><button type="button" onClick={() => setActiveStep('MENU')} className="inline-flex items-center gap-1 rounded-full bg-[var(--so-brand-soft)] px-3 py-1.5 text-[12px] font-bold text-[var(--so-brand-strong)]"><Plus className="h-3.5 w-3.5" /> Tambah menu</button></div>
@@ -1250,12 +1258,12 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
               <div className="flex gap-3 rounded-2xl border border-emerald-100 bg-emerald-50/70 p-3.5 text-emerald-900"><Wifi className="mt-0.5 h-4 w-4 shrink-0" /><div><p className="text-[12px] font-extrabold">Langsung masuk ke kasir &amp; dapur</p><p className="mt-1 text-[11px] font-medium leading-relaxed text-emerald-800/70">Self-order khusus dine-in. Pembayaran dilakukan kepada kasir.</p></div></div>
             </div>
 
-            <footer className="fixed inset-x-0 bottom-0 z-30 mx-auto max-w-[540px] border-t border-[var(--so-border)] bg-[var(--so-surface)] p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"><div className="mb-3 flex items-end justify-between"><span className="text-[13px] font-semibold text-[var(--so-text-muted)]">Total · bayar di kasir</span><span data-price className="text-[20px] font-extrabold tracking-tight text-[var(--so-text)]">{formatMoney(totalAmount)}</span></div><button type="button" onClick={() => void handleSubmitOrder()} disabled={isSubmitting || !cartItems.length} className="so-primary-button disabled:cursor-wait disabled:opacity-55">Ya, kirim pesanan <ArrowRight className="h-4 w-4" /></button></footer>
+            <footer className="so-cart-footer fixed inset-x-0 bottom-0 z-30 mx-auto max-w-[540px] border-t border-[var(--so-border)] bg-[var(--so-surface)] p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"><div className="mb-3 flex items-end justify-between"><span className="text-[13px] font-semibold text-[var(--so-text-muted)]">Total · bayar di kasir</span><span data-price className="text-[20px] font-extrabold tracking-tight text-[var(--so-text)]">{formatMoney(totalAmount)}</span></div><button type="button" onClick={() => void handleSubmitOrder()} disabled={isSubmitting || !cartItems.length} className="so-primary-button disabled:cursor-wait disabled:opacity-55">Ya, kirim pesanan <ArrowRight className="h-4 w-4" /></button></footer>
           </main>
         )}
 
         {activeStep === 'SENDING' && (
-          <main className={`relative flex min-h-[100dvh] flex-col items-center justify-center overflow-hidden bg-[var(--so-canvas)] px-6 text-center ${stepMotion}`} aria-live="polite">
+          <main className={`so-screen so-sending relative flex min-h-[100dvh] flex-col items-center justify-center overflow-hidden bg-[var(--so-canvas)] px-6 text-center ${stepMotion}`} aria-live="polite">
             <div className="absolute left-1/2 top-1/2 h-72 w-72 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--so-brand-soft)]/60 blur-3xl" />
             <div className="relative"><div className="absolute inset-[-22px] rounded-full border border-[var(--so-border)] motion-safe:animate-[selfOrderOrbit_6s_linear_infinite]" /><span className="relative flex h-20 w-20 items-center justify-center rounded-[1.6rem] bg-[var(--so-brand)] text-white so-brand-shadow"><ChefHat className="h-8 w-8" /></span></div>
             <p className="mt-12 text-[12px] font-extrabold text-[var(--so-brand)]">Menghubungkan ke outlet</p><h2 className="mt-2 text-[22px] font-extrabold tracking-[-.04em]">Mengirim pesanan...</h2><p className="mt-2 max-w-[280px] text-[12px] font-semibold leading-relaxed text-[var(--so-text-muted)]">Mohon tunggu sebentar. Jangan tutup halaman sampai pesanan berhasil diterima.</p><div className="mt-7 flex items-center gap-2">{[0, 1, 2].map((index) => <span key={index} className="h-2.5 w-2.5 rounded-full bg-[var(--so-brand)] motion-safe:animate-[selfOrderDot_1.2s_ease-in-out_infinite]" style={{animationDelay: `${index * 150}ms`}} />)}</div><div className="mt-9 flex items-center gap-2 rounded-full border border-[var(--so-border)] bg-white px-4 py-2.5 text-[11px] font-bold text-[var(--so-text-muted)] shadow-sm"><ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> Proteksi duplikasi aktif</div>
@@ -1263,7 +1271,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         )}
 
         {activeStep === 'ORDER_SUCCESS' && (
-          <main className={`min-h-[100dvh] bg-[var(--so-canvas)] px-[18px] pb-8 pt-5 sm:px-5 ${stepMotion}`}>
+          <main className={`so-screen so-success min-h-[100dvh] bg-[var(--so-canvas)] px-[18px] pb-8 pt-5 sm:px-5 ${stepMotion}`}>
             <section className="relative overflow-hidden rounded-[1.8rem] bg-[var(--so-ink)] p-5 text-white shadow-[0_20px_55px_rgba(28,28,30,.18)]"><span className="absolute inset-x-0 top-0 h-1 bg-[var(--so-brand)]" />
               <div className="flex items-start justify-between gap-4"><span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-400 text-[#173020] so-success-pop"><Check className="h-7 w-7 stroke-[3]" /></span><span className="rounded-full border border-white/10 bg-white/[.08] px-3 py-1.5 text-[11px] font-extrabold text-white/65">{liveSubmittedOrder?.orderNumber}</span></div>
               <p className="mt-5 text-[11px] font-extrabold text-emerald-300">Pesanan diterima</p><h2 className="mt-1 text-[25px] font-extrabold tracking-[-.04em]">Pesanan berhasil!</h2><p className="mt-2 text-[12px] font-medium leading-relaxed text-white/58">Pesanan sudah masuk ke {currentBranch.name}. Silakan tetap di meja dan pantau statusnya.</p>
@@ -1271,7 +1279,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
             </section>
 
             <section className="so-card mt-4 p-4">
-              <div className="flex items-center justify-between"><div><p className="so-meta-label">Status pesanan · Live</p><p className="mt-1 text-[13px] font-extrabold">{statusIndex === 0 ? 'Pesanan diterima' : statusIndex === 1 ? 'Sedang disiapkan' : 'Siap disajikan'}</p></div><span className={`flex h-10 w-10 items-center justify-center rounded-2xl ${statusIndex === 2 ? 'bg-emerald-50 text-emerald-600' : 'bg-[var(--so-brand-soft)] text-[var(--so-brand)]'}`}><ChefHat className="h-5 w-5" /></span></div>
+              <div className="flex items-center justify-between"><div aria-live="polite" aria-atomic="true"><p className="so-meta-label">Status pesanan · Live</p><p className="mt-1 text-[13px] font-extrabold">{statusIndex === 0 ? 'Pesanan diterima' : statusIndex === 1 ? 'Sedang disiapkan' : 'Siap disajikan'}</p></div><span className={`flex h-10 w-10 items-center justify-center rounded-2xl ${statusIndex === 2 ? 'bg-emerald-50 text-emerald-600' : 'bg-[var(--so-brand-soft)] text-[var(--so-brand)]'}`}><ChefHat className="h-5 w-5" /></span></div>
               <div className="mt-5 grid grid-cols-3 gap-2">{['Diterima', 'Disiapkan', 'Siap'].map((label, index) => <div key={label} className="text-center"><span className={`mx-auto flex h-8 w-8 items-center justify-center rounded-full text-[12px] font-extrabold transition ${index <= statusIndex ? 'bg-[var(--so-brand)] text-white' : 'bg-[var(--so-surface-soft)] text-[var(--so-text-faint)]'}`}>{index < statusIndex ? <Check className="h-3.5 w-3.5" /> : index + 1}</span><p className={`mt-2 text-[11px] font-extrabold ${index <= statusIndex ? 'text-[var(--so-text)]' : 'text-[var(--so-text-faint)]'}`}>{label}</p></div>)}</div>
               <div className="mt-4 flex items-center gap-2 rounded-xl border border-[var(--so-border)] bg-[var(--so-surface-soft)] px-3 py-2.5 text-[11px] font-bold text-[var(--so-text-soft)]"><Clock3 className="h-3.5 w-3.5 shrink-0" /> Pembayaran dilakukan langsung kepada kasir.</div>
             </section>
