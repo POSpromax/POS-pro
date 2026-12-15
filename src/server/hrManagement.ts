@@ -171,6 +171,26 @@ export async function handleHrRequest(
   const isManagement = MANAGEMENT_ROLES.has(membership.role);
   const timeZone = branch.timezone || 'Asia/Jakarta';
 
+  // Izin & kasbon dipantau SATU lintas cabang. Persetujuan boleh dilakukan dari
+  // cabang mana pun selama penyetuju juga manajemen di cabang asal pengajuan:
+  // aksi lalu dijalankan dalam konteks cabang asal (validasi lain tetap sama).
+  if (method === 'PATCH' && isManagement && ['REVIEW_LEAVE', 'REVIEW_KASBON', 'DEDUCT_KASBON'].includes(String(payload.action))) {
+    const isLeave = payload.action === 'REVIEW_LEAVE';
+    const rowId = isLeave ? payload.requestId : payload.kasbonId;
+    if (rowId && UUID_PATTERN.test(rowId)) {
+      const { data: origin } = await admin
+        .from(isLeave ? 'leave_requests' : 'staff_advances')
+        .select('branch_id')
+        .eq('id', rowId)
+        .maybeSingle();
+      if (origin?.branch_id && origin.branch_id !== payload.branchId) {
+        const managed = await hrManagedBranchIds(actorId, profile.tenant_id, admin);
+        if (!managed.includes(origin.branch_id)) return fail(403, 'Anda bukan manajemen di cabang asal pengajuan ini');
+        payload = { ...payload, branchId: origin.branch_id };
+      }
+    }
+  }
+
   if (method === 'GET') {
     // KONSOLIDASI (baca saja): manajemen dapat melihat rekap seluruh cabang
     // yang dikelolanya. Aksi tulis payroll tetap terikat satu cabang.
@@ -179,10 +199,22 @@ export async function handleHrRequest(
       ? await hrManagedBranchIds(actorId, profile.tenant_id, admin)
       : [payload.branchId as string];
     const branchScope = scopeBranchIds.length ? scopeBranchIds : [payload.branchId as string];
+    // Izin & kasbon SELALU gabungan lintas cabang (manajemen: cabang yang
+    // dikelola; staf: pengajuannya sendiri di cabang mana pun). Payroll tetap
+    // per cabang kecuali mode konsolidasi.
+    let requestScope: string[];
+    if (isManagement) {
+      const managed = await hrManagedBranchIds(actorId, profile.tenant_id, admin);
+      requestScope = managed.length ? managed : [payload.branchId as string];
+    } else {
+      const { data: ownBranches } = await admin.from('branches').select('id').eq('tenant_id', profile.tenant_id);
+      requestScope = (ownBranches || []).map((row: any) => row.id);
+    }
+    if (!requestScope.includes(payload.branchId as string)) requestScope.push(payload.branchId as string);
 
-    let leaveQuery = admin.from('leave_requests').select('*').in('branch_id', branchScope).order('created_at', { ascending: false }).limit(250);
+    let leaveQuery = admin.from('leave_requests').select('*').in('branch_id', requestScope).order('created_at', { ascending: false }).limit(250);
     let payrollQuery = admin.from('payroll_profiles').select('*').in('branch_id', branchScope).order('updated_at', { ascending: false });
-    let advanceQuery = admin.from('staff_advances').select('*').in('branch_id', branchScope).order('created_at', { ascending: false }).limit(500);
+    let advanceQuery = admin.from('staff_advances').select('*').in('branch_id', requestScope).order('created_at', { ascending: false }).limit(500);
     if (!isManagement) {
       leaveQuery = leaveQuery.eq('user_id', actorId);
       payrollQuery = payrollQuery.eq('user_id', actorId);
@@ -227,6 +259,8 @@ export async function handleHrRequest(
       : [{ data: [] }, { data: [] }];
     const names = new Map((users || []).map((row: any) => [row.user_id, row.display_name]));
     const roles = new Map((payrollMemberships || []).map((row: any) => [row.user_id, row.role]));
+    const { data: requestBranches } = await admin.from('branches').select('id,name').in('id', requestScope);
+    const requestBranchNames = new Map((requestBranches || []).map((row: any) => [row.id, row.name]));
     const isOperationalPayrollUser = (userId: string) => !NON_PAYROLL_ROLES.has(roles.get(userId) || '');
     const hrConfig = hrConfigResult.data;
 
@@ -235,9 +269,9 @@ export async function handleHrRequest(
       data: {
         canManage: isManagement,
         consolidated,
-        leaveRequests: leaveRequests.map((row: any) => ({ ...row, staffName: names.get(row.user_id) || 'Staff' })),
+        leaveRequests: leaveRequests.map((row: any) => ({ ...row, staffName: names.get(row.user_id) || 'Staff', branchName: requestBranchNames.get(row.branch_id) || null })),
         payrollProfiles: payrollProfiles.filter((row: any) => isOperationalPayrollUser(row.user_id)).map((row: any) => ({ ...row, staffName: names.get(row.user_id) || 'Staff' })),
-        kasbonRecords: advances.filter((row: any) => isOperationalPayrollUser(row.user_id)).map((row: any) => mapAdvance(row, names.get(row.user_id) || 'Staff')),
+        kasbonRecords: advances.filter((row: any) => isOperationalPayrollUser(row.user_id)).map((row: any) => ({ ...mapAdvance(row, names.get(row.user_id) || 'Staff'), branchName: requestBranchNames.get(row.branch_id) || null })),
         payrollPeriods: periodResult.data || [],
         payrollSnapshots: snapshots.filter((row: any) => isOperationalPayrollUser(row.user_id)),
         payrollAdjustments: (adjustmentResult.data || []).filter((row: any) => isOperationalPayrollUser(row.user_id)),
@@ -296,13 +330,23 @@ export async function handleHrRequest(
     if (!Number.isFinite(amount) || amount <= 0) return fail(400, 'Nominal kasbon tidak valid');
     if (!payload.reason || payload.reason.trim().length < 3) return fail(400, 'Keterangan kasbon minimal 3 karakter');
     const deductMonth = safePeriod(payload.deductMonth) ? payload.deductMonth! : new Date().toISOString().slice(0, 7);
+    // Kasbon dicatat di cabang tempat PROFIL GAJI karyawan berada, dari cabang
+    // mana pun ia mengajukan — supaya batas 50%, periode, dan potongan payroll
+    // memakai cabang yang benar. Tanpa profil (atau >1 profil): cabang pengajuan.
+    const { data: payrollHomes } = await admin
+      .from('payroll_profiles')
+      .select('branch_id')
+      .eq('user_id', targetUserId)
+      .eq('is_active', true);
+    const homeIds = (payrollHomes || []).map((row: any) => row.branch_id);
+    const kasbonBranchId = homeIds.includes(payload.branchId) || homeIds.length !== 1 ? payload.branchId : homeIds[0];
     // Kasbon yang menunjuk periode yang sudah dibayar/dikunci tidak akan pernah
     // dipotong otomatis dan menyisakan piutang yang tak terlihat di payroll.
     const { data: deductPeriod } = await admin
       .from('payroll_periods')
       .select('status')
       .eq('tenant_id', profile.tenant_id)
-      .eq('branch_id', payload.branchId)
+      .eq('branch_id', kasbonBranchId)
       .eq('period', deductMonth)
       .maybeSingle();
     if (deductPeriod && ['PAID', 'LOCKED'].includes(String(deductPeriod.status))) {
@@ -310,7 +354,7 @@ export async function handleHrRequest(
     }
     const [{ data: targetMembership }, { data: payrollProfile }] = await Promise.all([
       admin.from('branch_members').select('user_id').eq('branch_id', payload.branchId).eq('user_id', targetUserId).eq('is_active', true).maybeSingle(),
-      admin.from('payroll_profiles').select('base_salary').eq('branch_id', payload.branchId).eq('user_id', targetUserId).maybeSingle(),
+      admin.from('payroll_profiles').select('base_salary').eq('branch_id', kasbonBranchId).eq('user_id', targetUserId).maybeSingle(),
     ]);
     if (!targetMembership) return fail(404, 'Staff tidak aktif pada outlet ini');
     if (payrollProfile?.base_salary && amount > Number(payrollProfile.base_salary) * 0.5) {
@@ -318,7 +362,7 @@ export async function handleHrRequest(
     }
     const { data, error } = await admin.from('staff_advances').insert({
       tenant_id: profile.tenant_id,
-      branch_id: payload.branchId,
+      branch_id: kasbonBranchId,
       user_id: targetUserId,
       amount,
       note: payload.reason.trim(),

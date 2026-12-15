@@ -32,10 +32,12 @@ interface NotifyBase {
 }
 
 const APPROVER_ROLES = ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'];
-const TENANT_WIDE_ROLES = new Set(['SUPER_OWNER', 'OWNER']);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-/** Penyetuju: manajemen cabang itu + owner di cabang mana pun dalam tenant yang sama. */
+/**
+ * Penyetuju: owner & manajemen di SEMUA cabang tenant. Izin/kasbon dipantau
+ * satu lintas cabang, jadi pengajuan dari cabang mana pun sampai ke semuanya.
+ */
 export async function resolveApproverIds(
   admin: SupabaseClient,
   tenantId: string,
@@ -54,7 +56,7 @@ export async function resolveApproverIds(
   const ids = new Set<string>();
   for (const row of (members || []) as Array<{ user_id: string; branch_id: string; role: string }>) {
     if (row.user_id === excludeUserId) continue;
-    if (row.branch_id === branchId || TENANT_WIDE_ROLES.has(row.role)) ids.add(row.user_id);
+    ids.add(row.user_id);
   }
   return [...ids];
 }

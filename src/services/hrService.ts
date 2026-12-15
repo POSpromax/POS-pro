@@ -14,6 +14,8 @@ export interface LeaveRequest {
   status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
   review_note?: string;
   created_at: string;
+  /** Cabang asal pengajuan (daftar izin digabung lintas cabang). */
+  branchName?: string | null;
 }
 
 export interface PayrollProfile {
@@ -63,6 +65,7 @@ export interface KasbonRecord {
   user_id: string;
   staffName: string;
   branch_id: string;
+  branchName?: string | null;
   amount: number;                  // Nominal kasbon
   reason: string;                  // Keterangan pengajuan
   status: KasbonStatus;

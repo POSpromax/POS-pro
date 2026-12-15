@@ -33,11 +33,11 @@ const tables = {
   ],
 };
 
-test('penyetuju = manajemen cabang itu + owner lintas cabang, tanpa pemohon', async () => {
+test('penyetuju = owner & manajemen semua cabang (gabungan), tanpa pemohon/nonaktif/kasir', async () => {
   const ids = await resolveApproverIds(fakeAdmin(tables), 't1', BRANCH_A, 'manager-a');
-  assert.deepEqual(ids.sort(), ['owner']);
+  assert.deepEqual(ids.sort(), ['manager-b', 'owner']);
   const forStaff = await resolveApproverIds(fakeAdmin(tables), 't1', BRANCH_A, 'kasir-a');
-  assert.deepEqual(forStaff.sort(), ['manager-a', 'owner']);
+  assert.deepEqual(forStaff.sort(), ['manager-a', 'manager-b', 'owner']);
 });
 
 test('notifyApprovers menulis satu baris per penyetuju', async () => {
@@ -46,8 +46,8 @@ test('notifyApprovers menulis satu baris per penyetuju', async () => {
     tenantId: 't1', branchId: BRANCH_A, actorUserId: 'kasir-a', kind: 'KASBON_REQUEST',
     title: 'Kasbon Rp 100.000 · Ani', body: 'BGR-01', refTable: 'staff_advances', refId: 'x',
   });
-  assert.equal(count, 2);
-  assert.deepEqual(inserted.map((row) => row.recipient_user_id).sort(), ['manager-a', 'owner']);
+  assert.equal(count, 3);
+  assert.deepEqual(inserted.map((row) => row.recipient_user_id).sort(), ['manager-a', 'manager-b', 'owner']);
   assert.ok(inserted.every((row) => row.kind === 'KASBON_REQUEST' && row.actor_user_id === 'kasir-a'));
 });
 
