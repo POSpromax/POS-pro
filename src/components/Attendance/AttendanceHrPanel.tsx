@@ -91,6 +91,9 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
   const [error, setError] = useState('');
   const refreshInFlight = useRef(false);
   const [detailStaff, setDetailStaff] = useState<UserAccount | null>(null);
+  // Tanggal yang diklik di matriks; null = tampilkan riwayat 30 hari.
+  const [detailDateKey, setDetailDateKey] = useState<string | null>(null);
+  const openStaffDetail = (staff: UserAccount, dateKey: string | null = null) => { setDetailStaff(staff); setDetailDateKey(dateKey); };
   const [leave, setLeave] = useState({ leaveType: 'SICK', startDate: '', endDate: '', reason: '' });
   const [attachment, setAttachment] = useState<File | null>(null);
   const [payrollStaff, setPayrollStaff] = useState<UserAccount | null>(null);
@@ -580,7 +583,7 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
   };
 
   const visibleLeaves = canManage ? data.leaveRequests : data.leaveRequests.filter((item) => item.user_id === activeUser.id);
-  const detailRecords = detailStaff ? (recordsByStaff.get(detailStaff.id) || []).slice().sort((a, b) => +new Date(b.timestamp) - +new Date(a.timestamp)) : [];
+  const detailRecords = detailStaff ? (recordsByStaff.get(detailStaff.id) || []).filter((record) => !detailDateKey || dateKeyForRecord(record) === detailDateKey).slice().sort((a, b) => +new Date(b.timestamp) - +new Date(a.timestamp)) : [];
 
   return (
     <section className="mt-6 rounded-2xl border border-[var(--panel-border)] bg-white p-4 shadow-sm md:p-6">
@@ -643,7 +646,7 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
           <div className="overflow-x-auto">
             <table className="min-w-max border-collapse text-[10px]">
               <thead><tr className="bg-slate-50"><th className="sticky left-0 z-10 min-w-44 border-b border-r border-slate-200 bg-slate-50 px-3 py-2 text-left font-black">Karyawan</th>{matrixDays.map((day) => <th key={day} className="h-9 w-9 border-b border-slate-200 text-center font-black text-slate-400">{day}</th>)}</tr></thead>
-              <tbody>{visibleStaff.map((staff) => <tr key={staff.id} className="border-b border-slate-100 last:border-0"><td className="sticky left-0 z-10 border-r border-slate-200 bg-white px-3 py-2"><button type="button" onClick={() => setDetailStaff(staff)} className="text-left"><span className="block max-w-36 truncate font-black">{staff.name}</span><span className="text-[9px] font-bold text-slate-400">{staff.role}</span></button></td>{matrixDays.map((day) => { const cell = matrixCell(staff.id, day); return <td key={day} className="p-1 text-center"><span title={cell.title} className={`flex h-7 min-w-7 items-center justify-center rounded-lg font-black ${cell.tone}`}>{cell.label}</span></td>; })}</tr>)}</tbody>
+              <tbody>{visibleStaff.map((staff) => <tr key={staff.id} className="border-b border-slate-100 last:border-0"><td className="sticky left-0 z-10 border-r border-slate-200 bg-white px-3 py-2"><button type="button" onClick={() => openStaffDetail(staff)} className="text-left"><span className="block max-w-36 truncate font-black">{staff.name}</span><span className="text-[9px] font-bold text-slate-400">{staff.role}</span></button></td>{matrixDays.map((day) => { const cell = matrixCell(staff.id, day); const dateKey = `${attendanceMonth}-${String(day).padStart(2, '0')}`; return <td key={day} className="p-1 text-center"><button type="button" onClick={() => openStaffDetail(staff, dateKey)} title={`${cell.title} · klik untuk detail & selfie`} aria-label={`${staff.name} tanggal ${day}: ${cell.title}`} className={`flex h-7 w-full min-w-7 items-center justify-center rounded-lg font-black transition hover:ring-2 hover:ring-[var(--primary)] ${cell.tone}`}>{cell.label}</button></td>; })}</tr>)}</tbody>
             </table>
           </div>
         </div>}
@@ -1012,20 +1015,32 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
                 <UserRoundSearch className="h-5 w-5" style={{ color: 'var(--primary-hover)' }} />
                 <div>
                   <h3 className="font-bold" style={{ color: 'var(--text-primary)' }}>{detailStaff.name}</h3>
-                  <p className="text-[11px] font-medium" style={{ color: 'var(--text-tertiary)' }}>Riwayat 30 Hari — {detailStaff.role}</p>
+                  <p className="text-[11px] font-medium" style={{ color: 'var(--text-tertiary)' }}>{detailDateKey ? `${new Date(`${detailDateKey}T00:00:00`).toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}` : 'Riwayat 30 hari'} — {detailStaff.role}</p>{detailDateKey && <button type="button" onClick={() => setDetailDateKey(null)} className="mt-0.5 text-[11px] font-bold text-[var(--primary-hover)] underline">Lihat semua riwayat</button>}
                 </div>
               </div>
-              <button onClick={() => setDetailStaff(null)} className="ui-icon-button h-8 w-8"><X className="h-4 w-4" /></button>
+              <button onClick={() => { setDetailStaff(null); setDetailDateKey(null); }} className="ui-icon-button h-8 w-8" aria-label="Tutup"><X className="h-4 w-4" /></button>
             </div>
             {detailRecords.length === 0 ? (
               <p className="py-10 text-center text-[12px] font-medium" style={{ color: 'var(--text-tertiary)' }}>Belum ada catatan.</p>
             ) : (
               detailRecords.map((record) => (
-                <div key={record.id} className="mb-2 flex justify-between rounded-xl border p-3"
+                <div key={record.id} className="mb-2 flex items-center justify-between gap-3 rounded-xl border p-3"
                   style={{ borderColor: 'var(--panel-border)', background: 'var(--surface-card)' }}>
-                  <div>
-                    <p className="text-[12px] font-bold" style={{ color: 'var(--text-primary)' }}>{record.type.replace('_', ' ')}</p>
-                    <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>{new Date(record.timestamp).toLocaleString('id-ID')}</p>
+                  <div className="flex min-w-0 items-center gap-3">
+                    {record.photoUrl ? (
+                      <a href={record.photoUrl} target="_blank" rel="noopener noreferrer" title="Buka selfie ukuran penuh"
+                        className="block h-16 w-16 shrink-0 overflow-hidden rounded-xl border" style={{ borderColor: 'var(--panel-border)' }}>
+                        <img src={record.photoUrl} alt={`Selfie ${detailStaff.name}`} loading="lazy" className="h-full w-full object-cover" />
+                      </a>
+                    ) : (
+                      <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border text-center text-[9px] font-bold leading-tight"
+                        style={{ borderColor: 'var(--panel-border)', color: 'var(--text-tertiary)' }}>Tanpa selfie</div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-[12px] font-bold" style={{ color: 'var(--text-primary)' }}>{record.type === 'CLOCK_IN' ? 'Clock in' : 'Clock out'}</p>
+                      <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>{new Date(record.timestamp).toLocaleString('id-ID', { timeZone: record.timeZone || undefined })}</p>
+                      <p className="truncate text-[11px]" style={{ color: 'var(--text-tertiary)' }}>{record.branchName || record.location}{typeof record.distanceMeters === 'number' ? ` · ${Math.round(record.distanceMeters)} m dari titik` : ''}</p>
+                    </div>
                   </div>
                   <span className="text-[11px] font-bold"
                     style={{ color: record.status === 'LATE' ? 'var(--accent-red)' : 'var(--accent-green)' }}>

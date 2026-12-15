@@ -18,6 +18,20 @@ export interface MemberAttendancePoint {
  * memperhatikan pembatasan titik per karyawan di tiap cabang. Dipakai agar
  * karyawan rolling bisa absen di titik mana pun tanpa memilih cabang dulu.
  */
+// Selfie lama (s.d. 14-12-2026) ada di Cloudinary dengan ID berawalan "omnipos/";
+// selfie baru ada di bucket storage VPS "media". Keduanya publik.
+export function resolveSelfieUrl(publicId?: string | null): string | undefined {
+  const id = String(publicId || '').trim();
+  if (!id) return undefined;
+  if (/^https?:\/\//i.test(id)) return id;
+  if (id.startsWith('omnipos/')) {
+    const cloudName = process.env.CLOUDINARY_CLOUD_NAME || process.env.VITE_CLOUDINARY_CLOUD_NAME;
+    return cloudName ? `https://res.cloudinary.com/${cloudName}/image/upload/${id}` : undefined;
+  }
+  const base = String(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+  return base ? `${base}/storage/v1/object/public/media/${id.split('/').map(encodeURIComponent).join('/')}` : undefined;
+}
+
 export async function loadMemberAttendancePoints(
   admin: SupabaseClient,
   userId: string,
@@ -411,6 +425,7 @@ export async function handleAttendanceRequest(
         accuracyMeters: event.accuracy_meters,
         distanceMeters: event.distance_meters,
         photoPublicId: event.selfie_public_id,
+        photoUrl: resolveSelfieUrl(event.selfie_public_id),
         verificationMethod: event.verification_method,
         gpsValidated: event.distance_meters !== null,
         selfieValidated: Boolean(event.selfie_public_id),
