@@ -1,3 +1,4 @@
+import { resolveHrBranchId } from './hrHome';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { notifyApprovers, notifyUser } from './hrNotifications';
 import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor } from './requestAuthorization';
@@ -302,7 +303,7 @@ export async function handleScheduleRequest(
     // tetapi tidak boleh tumpang-tindih, harus ada jeda pindah tempat, dan
     // total jam/hari dibatasi kebijakan HR outlet.
     const [{ data: ruleRow }, { data: profileRows }] = await Promise.all([
-      admin.from('branch_hr_config').select('schedule_rules').eq('branch_id', payload.branchId).maybeSingle(),
+      admin.from('branch_hr_config').select('schedule_rules').eq('branch_id', await resolveHrBranchId(admin, actor.tenantId, payload.branchId)).maybeSingle(),
       admin.from('user_profiles').select('user_id,display_name').in('user_id', userIds),
     ]);
     const rules = parseRules(ruleRow?.schedule_rules);

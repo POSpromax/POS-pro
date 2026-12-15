@@ -1,3 +1,4 @@
+import { resolveHrBranchId } from './hrHome';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor, resolveTenantActor } from './requestAuthorization';
 
@@ -247,7 +248,7 @@ export async function handleAttendanceRequest(
           .eq('user_id', userId)
           .eq('work_date', workDate)
           .order('clock_in_at', { ascending: true }),
-        admin.from('branch_hr_config').select('schedule_rules').eq('branch_id', payload.branchId).maybeSingle(),
+        admin.from('branch_hr_config').select('schedule_rules').eq('branch_id', await resolveHrBranchId(admin, profile.tenant_id, payload.branchId)).maybeSingle(),
       ]);
       const involvedBranchIds = [...new Set([
         ...(planResult.data || []).map((row: any) => row.branch_id),
@@ -357,7 +358,7 @@ export async function handleAttendanceRequest(
       userIds.length ? admin.from('branch_members').select('user_id,role,branch_id').in('branch_id', scopeBranchIds).in('user_id', userIds) : Promise.resolve({ data: [] }),
       admin.from('staff_schedules').select('id,starts_at,grace_minutes,spans_midnight').in('branch_id', scopeBranchIds),
       admin.from('staff_shift_assignments').select('id,starts_at,grace_minutes,spans_midnight').in('branch_id', scopeBranchIds),
-      admin.from('branch_hr_config').select('branch_id,late_penalty_grace_minutes').in('branch_id', scopeBranchIds),
+      admin.from('branch_hr_config').select('branch_id,late_penalty_grace_minutes').eq('branch_id', await resolveHrBranchId(admin, profile.tenant_id, payload.branchId)),
       admin.from('branches').select('id,name,timezone').in('id', scopeBranchIds),
     ]);
     const names = new Map((profiles || []).map((item) => [item.user_id, item.display_name]));
@@ -368,7 +369,7 @@ export async function handleAttendanceRequest(
       rolesByBranch.set(`${item.user_id}:${item.branch_id}`, item.role);
     }
     const branchById = new Map((scopeBranches || []).map((row: any) => [row.id, row]));
-    const graceByBranch = new Map((hrConfigs || []).map((row: any) => [row.branch_id, Number(row.late_penalty_grace_minutes || 0)]));
+    const tenantPolicyGrace = Number((hrConfigs || [])[0]?.late_penalty_grace_minutes || 0);
     const scheduleMap = new Map((schedules || []).map((item) => [item.id, item]));
     const assignmentMap = new Map((assignments || []).map((item) => [item.id, item]));
     // Toleransi telat = maksimum dari kebijakan HR outlet & toleransi jadwal.
@@ -390,7 +391,8 @@ export async function handleAttendanceRequest(
         const startMinutes = hours * 60 + minutes;
         let delta = eventMinutes - startMinutes;
         if (schedule.spans_midnight && delta < -720) delta += 1440;
-        const grace = Math.max(graceByBranch.get(eventBranchId) || 0, Number(schedule.grace_minutes || 0));
+        // Kebijakan HR satu per tenant (cabang HR) berlaku untuk semua cabang.
+        const grace = Math.max(tenantPolicyGrace, Number(schedule.grace_minutes || 0));
         minutesLate = Math.max(0, delta - grace);
       }
       return {
@@ -454,7 +456,7 @@ export async function handleAttendanceRequest(
   const { data: hrRuleRow } = await admin
     .from('branch_hr_config')
     .select('schedule_rules')
-    .eq('branch_id', payload.branchId)
+    .eq('branch_id', await resolveHrBranchId(admin, profile.tenant_id, payload.branchId))
     .maybeSingle();
   const rawRules = (hrRuleRow?.schedule_rules || {}) as Record<string, unknown>;
   const scheduleRules = {

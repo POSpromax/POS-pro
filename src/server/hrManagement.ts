@@ -1,3 +1,4 @@
+import { resolveHrBranchId } from './hrHome';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor } from './requestAuthorization';
 import { dateRangeId, leaveLabel, notifyApprovers, notifyUser, rupiah } from './hrNotifications';
@@ -176,7 +177,23 @@ export async function handleHrRequest(
   const profile = { tenant_id: actor.tenantId, display_name: actor.displayName };
   const membership = { role: actor.role };
   const isManagement = MANAGEMENT_ROLES.has(membership.role);
-  const timeZone = branch.timezone || 'Asia/Jakarta';
+  let timeZone = branch.timezone || 'Asia/Jakarta';
+
+  // Penggajian & kebijakan HR SATU per tenant (migration 074): semuanya
+  // tersimpan di cabang HR, dari cabang mana pun aplikasi dibuka.
+  const hrBranchId = await resolveHrBranchId(admin, profile.tenant_id, payload.branchId as string);
+  const PAYROLL_ACTIONS = new Set([
+    'SAVE_PAYROLL_PROFILE', 'SAVE_HR_CONFIG', 'SAVE_PAYROLL_ADJUSTMENT',
+    'FINALIZE_PAYROLL_PERIOD', 'MARK_PAYROLL_PAID', 'LOCK_PAYROLL_PERIOD',
+  ]);
+  if (method === 'PATCH' && PAYROLL_ACTIONS.has(String(payload.action)) && hrBranchId !== payload.branchId) {
+    if (!isManagement) return fail(403, 'Hanya manajemen yang dapat mengatur payroll');
+    const managed = await hrManagedBranchIds(actorId, profile.tenant_id, admin);
+    if (!managed.includes(hrBranchId)) return fail(403, 'Penggajian dikelola dari cabang HR; akun Anda bukan manajemen di cabang tersebut');
+    payload = { ...payload, branchId: hrBranchId };
+    const { data: hrBranch } = await admin.from('branches').select('timezone').eq('id', hrBranchId).maybeSingle();
+    timeZone = hrBranch?.timezone || timeZone;
+  }
 
   // Izin & kasbon dipantau SATU lintas cabang. Persetujuan boleh dilakukan dari
   // cabang mana pun selama penyetuju juga manajemen di cabang asal pengajuan:
@@ -205,7 +222,9 @@ export async function handleHrRequest(
     const scopeBranchIds = consolidated
       ? await hrManagedBranchIds(actorId, profile.tenant_id, admin)
       : [payload.branchId as string];
-    const branchScope = scopeBranchIds.length ? scopeBranchIds : [payload.branchId as string];
+    // Payroll & kebijakan HR selalu dari cabang HR (satu per tenant).
+    void scopeBranchIds;
+    const branchScope = [hrBranchId];
     // Izin & kasbon SELALU gabungan lintas cabang (manajemen: cabang yang
     // dikelola; staf: pengajuannya sendiri di cabang mana pun). Payroll tetap
     // per cabang kecuali mode konsolidasi.
@@ -236,7 +255,7 @@ export async function handleHrRequest(
     const [leaveResult, payrollResult, hrConfigResult, advanceResult, periodResult, snapshotResult, adjustmentResult] = await Promise.all([
       leaveQuery,
       payrollQuery,
-      admin.from('branch_hr_config').select('leave_reasons,late_penalty_grace_minutes,working_days,late_penalty_tiers,overtime_min_minutes').eq('branch_id', payload.branchId).maybeSingle(),
+      admin.from('branch_hr_config').select('leave_reasons,late_penalty_grace_minutes,working_days,late_penalty_tiers,overtime_min_minutes').eq('branch_id', hrBranchId).maybeSingle(),
       advanceQuery,
       periodQuery,
       snapshotQuery,
@@ -266,7 +285,7 @@ export async function handleHrRequest(
       : [{ data: [] }, { data: [] }];
     const names = new Map((users || []).map((row: any) => [row.user_id, row.display_name]));
     const roles = new Map((payrollMemberships || []).map((row: any) => [`${row.user_id}:${row.branch_id}`, row.role]));
-    const { data: requestBranches } = await admin.from('branches').select('id,name').in('id', requestScope);
+    const { data: requestBranches } = await admin.from('branches').select('id,name').in('id', [...new Set([...requestScope, hrBranchId])]);
     const requestBranchNames = new Map((requestBranches || []).map((row: any) => [row.id, row.name]));
     const isOperationalPayrollUser = (userId: string, branchId: string) => !NON_PAYROLL_ROLES.has(roles.get(`${userId}:${branchId}`) || '');
     const hrConfig = hrConfigResult.data;
@@ -354,16 +373,9 @@ export async function handleHrRequest(
     if (!Number.isFinite(amount) || amount <= 0) return fail(400, 'Nominal kasbon tidak valid');
     if (!payload.reason || payload.reason.trim().length < 3) return fail(400, 'Keterangan kasbon minimal 3 karakter');
     const deductMonth = safePeriod(payload.deductMonth) ? payload.deductMonth! : new Date().toISOString().slice(0, 7);
-    // Kasbon dicatat di cabang tempat PROFIL GAJI karyawan berada, dari cabang
-    // mana pun ia mengajukan — supaya batas 50%, periode, dan potongan payroll
-    // memakai cabang yang benar. Tanpa profil (atau >1 profil): cabang pengajuan.
-    const { data: payrollHomes } = await admin
-      .from('payroll_profiles')
-      .select('branch_id')
-      .eq('user_id', targetUserId)
-      .eq('is_active', true);
-    const homeIds = (payrollHomes || []).map((row: any) => row.branch_id);
-    const kasbonBranchId = homeIds.includes(payload.branchId) || homeIds.length !== 1 ? payload.branchId : homeIds[0];
+    // Kasbon dicatat di cabang HR (rumah penggajian tenant), dari cabang mana
+    // pun karyawan mengajukan: batas 50%, periode, dan potongan payroll benar.
+    const kasbonBranchId = hrBranchId;
     // Kasbon yang menunjuk periode yang sudah dibayar/dikunci tidak akan pernah
     // dipotong otomatis dan menyisakan piutang yang tak terlihat di payroll.
     const { data: deductPeriod } = await admin
@@ -377,7 +389,7 @@ export async function handleHrRequest(
       return fail(409, `Periode potong ${deductMonth} sudah ${deductPeriod.status === 'PAID' ? 'dibayar' : 'dikunci'}; pilih bulan berikutnya`);
     }
     const [{ data: targetMembership }, { data: payrollProfile }] = await Promise.all([
-      admin.from('branch_members').select('user_id').eq('branch_id', payload.branchId).eq('user_id', targetUserId).eq('is_active', true).maybeSingle(),
+      admin.from('branch_members').select('user_id').eq('branch_id', payload.branchId).eq('user_id', targetUserId).eq('is_active', true).limit(1).maybeSingle(),
       admin.from('payroll_profiles').select('base_salary').eq('branch_id', kasbonBranchId).eq('user_id', targetUserId).maybeSingle(),
     ]);
     if (!targetMembership) return fail(404, 'Staff tidak aktif pada outlet ini');
@@ -494,9 +506,13 @@ export async function handleHrRequest(
     if (!payload.userId || !UUID_PATTERN.test(payload.userId)) return fail(400, 'Staff tidak valid');
     const amounts = [payload.baseSalary, payload.mealAllowance, payload.transportAllowance, payload.overtimeHourlyRate, payload.lateDeductionPerMinute];
     if (amounts.some((value) => !Number.isFinite(value) || Number(value) < 0)) return fail(400, 'Nilai payroll tidak valid');
-    const { data: targetMembership } = await admin.from('branch_members').select('user_id,role').eq('branch_id', payload.branchId).eq('user_id', payload.userId).eq('is_active', true).maybeSingle();
-    if (!targetMembership) return fail(404, 'Staff tidak aktif pada outlet ini');
-    if (NON_PAYROLL_ROLES.has(targetMembership.role)) return fail(400, 'Akun Owner tidak termasuk payroll staff operasional');
+    // Karyawan boleh tercatat di cabang mana pun dalam tenant (payroll satu).
+    const { data: tenantBranchRowsForProfile } = await admin.from('branches').select('id').eq('tenant_id', profile.tenant_id);
+    const { data: targetMemberships } = await admin.from('branch_members').select('user_id,role')
+      .in('branch_id', (tenantBranchRowsForProfile || []).map((row: any) => row.id))
+      .eq('user_id', payload.userId).eq('is_active', true);
+    if (!targetMemberships?.length) return fail(404, 'Staff tidak aktif pada cabang mana pun');
+    if (targetMemberships.some((row: any) => NON_PAYROLL_ROLES.has(row.role))) return fail(400, 'Akun Owner tidak termasuk payroll staff operasional');
     const { data, error } = await admin.from('payroll_profiles').upsert({
       tenant_id: profile.tenant_id,
       branch_id: payload.branchId,
@@ -596,11 +612,14 @@ export async function handleHrRequest(
     if (!payrollProfiles?.length) return fail(400, 'Belum ada profil payroll aktif untuk outlet ini');
 
     const profileUserIds = payrollProfiles.map((row: any) => row.user_id);
+    const { data: finalizeTenantBranches } = await admin.from('branches').select('id').eq('tenant_id', profile.tenant_id);
     const { data: payrollMemberships } = profileUserIds.length
-      ? await admin.from('branch_members').select('user_id,role').eq('branch_id', payload.branchId).in('user_id', profileUserIds).eq('is_active', true)
+      ? await admin.from('branch_members').select('user_id,role').in('branch_id', (finalizeTenantBranches || []).map((row: any) => row.id)).in('user_id', profileUserIds).eq('is_active', true)
       : { data: [] };
-    const payrollRoles = new Map((payrollMemberships || []).map((row: any) => [row.user_id, row.role]));
-    const payableProfiles = payrollProfiles.filter((row: any) => !NON_PAYROLL_ROLES.has(payrollRoles.get(row.user_id) || ''));
+    // Aktif di cabang mana pun; dikecualikan bila ia owner di salah satunya.
+    const activeStaff = new Set((payrollMemberships || []).map((row: any) => row.user_id));
+    const ownerStaff = new Set((payrollMemberships || []).filter((row: any) => NON_PAYROLL_ROLES.has(row.role)).map((row: any) => row.user_id));
+    const payableProfiles = payrollProfiles.filter((row: any) => activeStaff.has(row.user_id) && !ownerStaff.has(row.user_id));
     if (!payableProfiles.length) return fail(400, 'Belum ada staff operasional yang memiliki profil payroll aktif');
 
     const staffIds = payableProfiles.map((row: any) => row.user_id);

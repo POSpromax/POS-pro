@@ -110,7 +110,8 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
   const [slipStaff, setSlipStaff]       = useState<UserAccount | null>(null);
   const [historyStaff, setHistoryStaff] = useState<UserAccount | null>(null);
   // Konsolidasi kantor pusat: rekap seluruh cabang (BACA saja).
-  const [scopeAll, setScopeAll] = useState(false);
+  // Payroll & HR satu per tenant (cabang HR); mode konsolidasi tidak diperlukan lagi.
+  const [scopeAll] = useState(false);
   const [bonusDraft, setBonusDraft]     = useState<number | ''>('');
   const [savingBonus, setSavingBonus]   = useState(false);
   const [slipPeriod, setSlipPeriod]     = useState<string>(() => {
@@ -584,12 +585,9 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
   return (
     <section className="mt-6 rounded-2xl border border-[var(--panel-border)] bg-white p-4 shadow-sm md:p-6">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <div><h2 className="text-lg font-bold text-[var(--text-primary)]">Kehadiran & HR</h2><p className="text-xs font-semibold text-slate-500">Riwayat, izin, dan komponen payroll terhubung per outlet.</p></div>
+        <div><h2 className="text-lg font-bold text-[var(--text-primary)]">Kehadiran & HR</h2><p className="text-xs font-semibold text-slate-500">Riwayat, izin, kasbon, dan penggajian dikelola satu untuk semua cabang.</p></div>
                 {canManage && (
-          <div className="flex rounded-2xl bg-[var(--surface-secondary)] p-1 text-[11px] font-bold">
-            <button type="button" onClick={() => setScopeAll(false)} className={`rounded-xl px-3 py-2 ${!scopeAll ? 'bg-[var(--primary)] text-white' : 'text-slate-500'}`}>OUTLET INI</button>
-            <button type="button" onClick={() => setScopeAll(true)} className={`rounded-xl px-3 py-2 ${scopeAll ? 'bg-[var(--primary)] text-white' : 'text-slate-500'}`}>SEMUA CABANG</button>
-          </div>
+          <span className="rounded-2xl bg-[var(--surface-secondary)] px-3 py-2 text-[11px] font-bold text-slate-500">Semua cabang</span>
         )}
         <div className="flex rounded-2xl bg-[var(--surface-secondary)] p-1 text-[11px] font-bold">
           <button onClick={() => setTab('HISTORY')} className={`rounded-xl px-3 py-2 ${tab === 'HISTORY' ? 'bg-[var(--primary)] text-white' : 'text-slate-500'}`}>DETAIL ABSEN</button>
@@ -731,17 +729,10 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
       {tab === 'PAYROLL' && canManage && (
         <div className="space-y-6">
 
-          {scopeAll && <div role="status" className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-            <div className="flex items-start gap-2"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><div>
-              <p className="font-black">Rekap cabang belum menjadi satu periode payroll tenant</p>
-              <p className="mt-1 leading-relaxed">Profil gaji, kebijakan HR, dan finalisasi masih tersimpan per outlet. Gunakan mode ini untuk memantau data gabungan; jangan anggap tombol finalisasi per outlet sebagai payroll perusahaan gabungan.</p>
-              {(data.payrollProfileConflicts || []).length > 0 && <p className="mt-2 font-bold">Ada profil gaji ganda: {data.payrollProfileConflicts.map((item) => `${item.staffName} (${item.branches.join(', ')})`).join(' · ')}</p>}
-            </div></div>
-          </div>}
 
           <div className="rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-card)] p-4 md:p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--primary-soft)] text-[var(--primary-hover)]"><Settings2 className="h-4 w-4" /></span><div><h3 className="text-sm font-bold">Kebijakan HR Outlet</h3><p className="mt-1 text-[10px] font-semibold text-slate-400">Ditampilkan kepada karyawan dan dipakai untuk kalkulasi payroll.</p></div></div>
+              <div className="flex gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--primary-soft)] text-[var(--primary-hover)]"><Settings2 className="h-4 w-4" /></span><div><h3 className="text-sm font-bold">Kebijakan HR · Semua Cabang</h3><p className="mt-1 text-[10px] font-semibold text-slate-400">Ditampilkan kepada karyawan dan dipakai untuk kalkulasi payroll.</p></div></div>
               <button type="button" onClick={() => void saveHrPolicy()} disabled={loading} className="ui-button ui-button-primary gap-2"><Save className="h-3.5 w-3.5" /> Simpan kebijakan</button>
             </div>
             <div className="mt-5 grid gap-5 xl:grid-cols-[1fr_320px]">

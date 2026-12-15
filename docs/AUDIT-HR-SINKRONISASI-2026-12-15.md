@@ -34,7 +34,14 @@ Perbaikan lokal pada sesi ini:
 6. Mode “Semua Cabang” menandai payroll profil ganda dan menjelaskan batas mode
    konsolidasi agar operator tidak mengira finalisasi per outlet adalah payroll tenant.
 
-## Gap yang masih harus ditutup
+## Status lanjutan (sesi Claude, 15 Des)
+
+Gap di bawah ditutup dengan pendekatan **cabang HR per tenant** (migration 074,
+`tenants.hr_branch_id`), bukan memecah ulang kunci tabel: semua payroll & kebijakan HR
+dibaca/ditulis di cabang HR dari cabang mana pun. Lihat
+`docs/PANDUAN-MIGRASI-074-PAYROLL-SATU.md`.
+
+## Gap yang masih harus ditutup (catatan awal Codex)
 
 `payroll_profiles`, `payroll_periods`, `payroll_snapshots`, `payroll_adjustments`, dan
 `branch_hr_config` masih memakai `branch_id`. UI “Semua Cabang” untuk payroll masih
