@@ -1,90 +1,177 @@
 package app.pospro.terminal;
 
 import android.Manifest;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
+import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Build;
-
-import androidx.core.app.NotificationCompat;
-import androidx.core.app.NotificationManagerCompat;
-import androidx.core.content.ContextCompat;
+import android.os.PowerManager;
+import android.provider.Settings;
 
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.UUID;
 
 /**
  * Notifikasi sistem Android untuk web yang dimuat di WebView.
  *
- * WebView tidak mendukung Notification API web, jadi pengajuan izin/kasbon/
- * tukar shift yang diterima lewat realtime ditampilkan lewat plugin ini:
- * muncul di status bar, berbunyi, dan bergetar walau layar sedang di aplikasi
- * lain (selama proses aplikasi hidup — foreground service printer menjaganya).
+ * - show(): notifikasi saat WebView hidup (realtime web).
+ * - enableInbox()/disableInbox(): penerima native di latar belakang
+ *   (InboxService) dengan token perangkat dari /api/hr-notifications/device.
+ * - status(), requestPermission(), openBatterySettings(): kesiapan HP.
  *
- * JS: window.Capacitor.Plugins.PosNotify.show({ id, title, body })
+ * JS: window.Capacitor.Plugins.PosNotify
  */
-@CapacitorPlugin(name = "PosNotify")
+@CapacitorPlugin(
+    name = "PosNotify",
+    permissions = { @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS }) }
+)
 public class PosNotifyPlugin extends Plugin {
-
-    private static final String CHANNEL_ID = "hr_requests";
-
-    private void ensureChannel(Context context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
-        NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (manager == null || manager.getNotificationChannel(CHANNEL_ID) != null) return;
-        NotificationChannel channel = new NotificationChannel(
-            CHANNEL_ID, "Pengajuan karyawan", NotificationManager.IMPORTANCE_HIGH);
-        channel.setDescription("Izin, kasbon, dan tukar shift yang perlu ditinjau");
-        channel.enableVibration(true);
-        manager.createNotificationChannel(channel);
-    }
 
     @PluginMethod
     public void show(PluginCall call) {
-        Context context = getContext();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-            && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
+        String key = call.getString("id", String.valueOf(System.currentTimeMillis()));
+        boolean shown = HrNotifier.show(getContext(), key, call.getString("title", "POS-PRO"), call.getString("body", ""));
+        if (!shown) {
             call.reject("NOTIFICATION_PERMISSION_DENIED");
             return;
         }
-        ensureChannel(context);
+        JSObject result = new JSObject();
+        result.put("shown", true);
+        call.resolve(result);
+    }
 
-        String title = call.getString("title", "POS-PRO");
-        String body = call.getString("body", "");
-        String key = call.getString("id", String.valueOf(System.currentTimeMillis()));
-
-        Intent open = new Intent(context, MainActivity.class);
-        open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        open.putExtra("notificationId", key);
-        PendingIntent pending = PendingIntent.getActivity(
-            context, key.hashCode(), open,
-            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(context.getApplicationInfo().icon)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
-            .setAutoCancel(true)
-            .setContentIntent(pending);
-
-        try {
-            NotificationManagerCompat.from(context).notify(key.hashCode(), builder.build());
-            JSObject result = new JSObject();
-            result.put("shown", true);
-            call.resolve(result);
-        } catch (SecurityException error) {
-            call.reject("NOTIFICATION_PERMISSION_DENIED");
+    /** ID instalasi acak (bukan ID hardware), dipakai server untuk mengganti token lama. */
+    @PluginMethod
+    public void deviceId(PluginCall call) {
+        SharedPreferences prefs = InboxService.prefs(getContext());
+        String id = prefs.getString(InboxService.KEY_DEVICE, null);
+        if (id == null) {
+            id = UUID.randomUUID().toString().replace("-", "");
+            prefs.edit().putString(InboxService.KEY_DEVICE, id).apply();
         }
+        JSObject result = new JSObject();
+        result.put("deviceId", id);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void enableInbox(PluginCall call) {
+        String token = call.getString("token");
+        String baseUrl = call.getString("baseUrl");
+        if (token == null || !token.matches("^[0-9a-f]{64}$") || baseUrl == null || !baseUrl.startsWith("https://")) {
+            call.reject("INVALID_INBOX_CONFIG");
+            return;
+        }
+        Context context = getContext();
+        SharedPreferences prefs = InboxService.prefs(context);
+        String previous = prefs.getString(InboxService.KEY_TOKEN, null);
+        String previousBase = prefs.getString(InboxService.KEY_BASE, null);
+        prefs.edit()
+            .putString(InboxService.KEY_TOKEN, token)
+            .putString(InboxService.KEY_BASE, baseUrl)
+            .remove(InboxService.KEY_CURSOR)
+            .apply();
+        if (previous != null && !previous.equals(token) && previousBase != null) revokeAsync(previousBase, previous);
+        InboxService.start(context);
+        call.resolve(statusObject());
+    }
+
+    @PluginMethod
+    public void disableInbox(PluginCall call) {
+        Context context = getContext();
+        SharedPreferences prefs = InboxService.prefs(context);
+        String token = prefs.getString(InboxService.KEY_TOKEN, null);
+        String base = prefs.getString(InboxService.KEY_BASE, null);
+        prefs.edit().remove(InboxService.KEY_TOKEN).remove(InboxService.KEY_CURSOR).apply();
+        InboxService.stop(context);
+        if (token != null && base != null) revokeAsync(base, token);
+        call.resolve(statusObject());
+    }
+
+    @PluginMethod
+    public void status(PluginCall call) {
+        call.resolve(statusObject());
+    }
+
+    @PluginMethod
+    public void requestPermission(PluginCall call) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || getPermissionState("notifications") == PermissionState.GRANTED) {
+            call.resolve(statusObject());
+            return;
+        }
+        requestPermissionForAlias("notifications", call, "permissionCallback");
+    }
+
+    @PermissionCallback
+    private void permissionCallback(PluginCall call) {
+        call.resolve(statusObject());
+    }
+
+    /** Minta HP tidak membatasi aplikasi ini (Doze / penghemat baterai). */
+    @SuppressLint("BatteryLife")
+    @PluginMethod
+    public void openBatterySettings(PluginCall call) {
+        Context context = getContext();
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + context.getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+        } catch (RuntimeException error) {
+            Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(fallback);
+        }
+        call.resolve(statusObject());
+    }
+
+    @PluginMethod
+    public void openNotificationSettings(PluginCall call) {
+        Context context = getContext();
+        Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+        intent.putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName());
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        context.startActivity(intent);
+        call.resolve(statusObject());
+    }
+
+    private JSObject statusObject() {
+        Context context = getContext();
+        JSObject result = new JSObject();
+        result.put("notificationsAllowed", HrNotifier.canPost(context));
+        PowerManager power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        result.put("batteryUnrestricted", power != null && power.isIgnoringBatteryOptimizations(context.getPackageName()));
+        result.put("inboxEnabled", InboxService.isConfigured(context));
+        return result;
+    }
+
+    private static void revokeAsync(String baseUrl, String token) {
+        new Thread(() -> {
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) new URL(baseUrl.replaceAll("/+$", "") + "/api/hr-notifications/device").openConnection();
+                connection.setRequestMethod("DELETE");
+                connection.setConnectTimeout(10_000);
+                connection.setReadTimeout(10_000);
+                connection.setRequestProperty("X-Device-Token", token);
+                connection.getResponseCode();
+            } catch (Exception ignored) {
+                // Token yatim tetap tidak bisa dipakai tanpa perangkat ini.
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        }).start();
     }
 }

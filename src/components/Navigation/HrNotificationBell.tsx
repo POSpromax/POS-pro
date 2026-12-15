@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, CalendarClock, CheckCheck, ChevronRight, HandCoins, Repeat2, ShieldCheck, X } from 'lucide-react';
+import { BatteryWarning, Bell, BellOff, CalendarClock, CheckCheck, ChevronRight, HandCoins, Repeat2, ShieldCheck, Smartphone, X } from 'lucide-react';
 import { ensureRealtimeAuth, getSupabase } from '../../lib/supabase';
 import {
   type HrNotification,
   type HrNotificationKind,
+  enableNativeInbox,
+  getNativeNotify,
+  hasNativeInbox,
   isActionableKind,
   loadHrNotifications,
+  type NativeNotifyStatus,
   markAllHrNotificationsRead,
   markHrNotificationsRead,
   showSystemNotification,
@@ -16,6 +20,8 @@ import { playSelfOrderAlertSound, speakAnnouncement } from '../../utils/audioNot
 interface Props {
   userId: string;
   enabled: boolean;
+  /** Owner/manajer: penerima pengajuan, didaftarkan ke penerima latar belakang APK. */
+  receivesRequests?: boolean;
   /** Buka layar terkait (tab absensi/HR) untuk notifikasi yang diketuk. */
   onOpen: (target: 'LEAVE' | 'PAYROLL' | 'SCHEDULE') => void;
   tone?: 'light' | 'dark';
@@ -47,7 +53,9 @@ const POLL_MS = 60_000;
  * - Polling 60 dtk saat layar aktif + saat aplikasi kembali dibuka, sebagai
  *   cadangan bila websocket terputus.
  */
-export const HrNotificationBell: React.FC<Props> = ({ userId, enabled, onOpen, tone = 'light' }) => {
+const isNativeApp = () => Boolean((window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.());
+
+export const HrNotificationBell: React.FC<Props> = ({ userId, enabled, receivesRequests = false, onOpen, tone = 'light' }) => {
   const [items, setItems] = useState<HrNotification[]>([]);
   const [unread, setUnread] = useState(0);
   const [open, setOpen] = useState(false);
@@ -55,6 +63,23 @@ export const HrNotificationBell: React.FC<Props> = ({ userId, enabled, onOpen, t
   const seenRef = useRef<Set<string>>(new Set());
   const primedRef = useRef(false);
   const flashTimer = useRef<number | null>(null);
+  const [deviceStatus, setDeviceStatus] = useState<NativeNotifyStatus | null>(null);
+  const nativeApp = isNativeApp();
+  const showDeviceCard = nativeApp && receivesRequests;
+
+  const readDeviceStatus = useCallback(async () => {
+    try { setDeviceStatus((await getNativeNotify()?.status?.()) || null); } catch { /* APK lama */ }
+  }, []);
+
+  // HP owner/manajer: daftarkan penerima latar belakang (APK 1.2+).
+  useEffect(() => {
+    if (!enabled || !receivesRequests || !hasNativeInbox()) return undefined;
+    let cancelled = false;
+    void enableNativeInbox(userId).then((status) => { if (!cancelled && status) setDeviceStatus(status); });
+    const onVisible = () => { if (document.visibilityState === 'visible') void readDeviceStatus(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { cancelled = true; document.removeEventListener('visibilitychange', onVisible); };
+  }, [enabled, receivesRequests, userId, readDeviceStatus]);
 
   const announce = useCallback((item: HrNotification) => {
     if (seenRef.current.has(item.id)) return;
@@ -145,6 +170,29 @@ export const HrNotificationBell: React.FC<Props> = ({ userId, enabled, onOpen, t
 
   if (!enabled) return null;
 
+  const allowNotifications = async () => {
+    const native = getNativeNotify();
+    const status = await native?.requestPermission?.().catch(() => null);
+    if (status && !status.notificationsAllowed) await native?.openNotificationSettings?.().catch(() => null);
+    void readDeviceStatus();
+  };
+
+  const deviceCard = (() => {
+    if (!showDeviceCard) return null;
+    if (!hasNativeInbox()) {
+      return { tone: 'bg-amber-50 text-amber-800', icon: <Smartphone className="h-4 w-4" />, text: 'Perbarui aplikasi POS-PRO agar notifikasi tetap masuk saat aplikasi ditutup.', action: null };
+    }
+    if (!deviceStatus) return null;
+    if (!deviceStatus.notificationsAllowed) {
+      return { tone: 'bg-rose-50 text-rose-800', icon: <BellOff className="h-4 w-4" />, text: 'Notifikasi HP mati. Pengajuan baru tidak akan berbunyi.', action: { label: 'Izinkan', run: allowNotifications } };
+    }
+    if (!deviceStatus.batteryUnrestricted) {
+      return { tone: 'bg-amber-50 text-amber-800', icon: <BatteryWarning className="h-4 w-4" />, text: 'Penghemat baterai bisa menunda notifikasi.', action: { label: 'Atur baterai', run: async () => { await getNativeNotify()?.openBatterySettings?.().catch(() => null); } } };
+    }
+    if (!deviceStatus.inboxEnabled) return null;
+    return { tone: 'bg-emerald-50 text-emerald-800', icon: <ShieldCheck className="h-4 w-4" />, text: 'Notifikasi HP aktif, juga saat aplikasi ditutup.', action: null };
+  })();
+
   const renderItem = (item: HrNotification) => {
     const meta = KIND_META[item.kind];
     return (
@@ -167,7 +215,7 @@ export const HrNotificationBell: React.FC<Props> = ({ userId, enabled, onOpen, t
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => { setOpen(true); if (showDeviceCard) void readDeviceStatus(); }}
         aria-label={unread ? `${unread} notifikasi belum dibaca` : 'Notifikasi'}
         className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 ${tone === 'dark' ? 'border-white/15 bg-white/10 text-white' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}
       >
@@ -209,6 +257,15 @@ export const HrNotificationBell: React.FC<Props> = ({ userId, enabled, onOpen, t
               <button type="button" onClick={() => setOpen(false)} aria-label="Tutup" className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-700"><X className="h-4 w-4" /></button>
             </header>
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 pb-[max(.75rem,env(safe-area-inset-bottom))]">
+              {deviceCard && (
+                <div className={`mx-1 mb-2 flex items-center gap-2.5 rounded-2xl px-3 py-2.5 ${deviceCard.tone}`}>
+                  <span className="shrink-0">{deviceCard.icon}</span>
+                  <p className="min-w-0 flex-1 text-[12.5px] font-semibold leading-snug">{deviceCard.text}</p>
+                  {deviceCard.action && (
+                    <button type="button" onClick={() => void deviceCard.action?.run()} className="shrink-0 rounded-full bg-white px-3 py-1.5 text-[12px] font-bold shadow-sm">{deviceCard.action.label}</button>
+                  )}
+                </div>
+              )}
               {items.length === 0 && (
                 <div className="px-6 py-12 text-center">
                   <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-50 text-emerald-600"><ShieldCheck className="h-6 w-6" /></span>

@@ -41,14 +41,80 @@ export const markAllHrNotificationsRead = () => request('PATCH', { all: true });
 /** Pengajuan yang menunggu tindakan (bukan sekadar kabar keputusan). */
 export const isActionableKind = (kind: HrNotificationKind) => kind.endsWith('_REQUEST');
 
-type NativeNotify = { show: (options: { id: string; title: string; body: string }) => Promise<unknown> };
+export interface NativeNotifyStatus { notificationsAllowed: boolean; batteryUnrestricted: boolean; inboxEnabled: boolean }
+
+type NativeNotify = {
+  show: (options: { id: string; title: string; body: string }) => Promise<unknown>;
+  // Ada sejak APK 1.2 (penerima latar belakang). APK lama hanya punya show().
+  deviceId?: () => Promise<{ deviceId: string }>;
+  enableInbox?: (options: { token: string; baseUrl: string }) => Promise<NativeNotifyStatus>;
+  disableInbox?: () => Promise<NativeNotifyStatus>;
+  status?: () => Promise<NativeNotifyStatus>;
+  requestPermission?: () => Promise<NativeNotifyStatus>;
+  openBatterySettings?: () => Promise<NativeNotifyStatus>;
+  openNotificationSettings?: () => Promise<NativeNotifyStatus>;
+};
+
+export const getNativeNotify = (): NativeNotify | undefined =>
+  (window as unknown as { Capacitor?: { Plugins?: Record<string, unknown> } }).Capacitor?.Plugins?.PosNotify as NativeNotify | undefined;
+
+/** APK dengan penerima notifikasi latar belakang (1.2+). */
+export const hasNativeInbox = () => Boolean(getNativeNotify()?.enableInbox);
+
+let nativeInboxActive = false;
+const INBOX_SESSION_KEY = 'pospro_native_inbox_user';
+
+/**
+ * Daftarkan HP ini sebagai penerima notifikasi latar belakang untuk akun yang
+ * login (owner/manajer). Sekali per sesi aplikasi; token perangkat lama di HP
+ * ini dicabut server. Gagal diam-diam: lonceng in-app tetap jalan.
+ */
+export async function enableNativeInbox(userId: string): Promise<NativeNotifyStatus | null> {
+  const native = getNativeNotify();
+  if (!native?.enableInbox || !native.deviceId || !native.status) return null;
+  if (!window.location.origin.startsWith('https://')) return null;
+  try {
+    const current = await native.status();
+    if (current.inboxEnabled && sessionStorage.getItem(INBOX_SESSION_KEY) === userId) {
+      nativeInboxActive = true;
+      return current;
+    }
+    const { deviceId } = await native.deviceId();
+    const { data } = await getSupabase().auth.getSession();
+    const token = data.session?.access_token;
+    if (!token) return null;
+    const response = await fetch('/api/hr-notifications/device', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || typeof payload.token !== 'string') return current;
+    const status = await native.enableInbox({ token: payload.token, baseUrl: window.location.origin });
+    sessionStorage.setItem(INBOX_SESSION_KEY, userId);
+    nativeInboxActive = status.inboxEnabled;
+    return status;
+  } catch {
+    return null;
+  }
+}
+
+/** Cabut penerima latar belakang (logout / ganti akun di HP bersama). */
+export async function disableNativeInbox(): Promise<void> {
+  nativeInboxActive = false;
+  try { sessionStorage.removeItem(INBOX_SESSION_KEY); } catch { /* ignore */ }
+  try { await getNativeNotify()?.disableInbox?.(); } catch { /* APK lama */ }
+}
 
 /**
  * Tampilkan notifikasi sistem: plugin native di APK, Notification API di
  * browser/PWA. Diam-diam gagal bila izin tidak ada (bunyi & kartu in-app tetap muncul).
  */
 export async function showSystemNotification(item: Pick<HrNotification, 'id' | 'title' | 'body'>) {
-  const native = (window as unknown as { Capacitor?: { Plugins?: Record<string, unknown> } }).Capacitor?.Plugins?.PosNotify as NativeNotify | undefined;
+  const native = getNativeNotify();
+  // Penerima latar belakang sudah memunculkan notifikasi yang sama (ID sama,
+  // tanpa bunyi ganda); jangan kirim dari WebView juga.
+  if (nativeInboxActive) return true;
   if (native?.show) {
     try { await native.show({ id: item.id, title: item.title, body: item.body }); return true; } catch { return false; }
   }

@@ -174,3 +174,104 @@ export async function handleHrNotificationRequest(
 
   return { status: 405, data: { error: 'Method not allowed' } };
 }
+
+// ---------------------------------------------------------------------------
+// Token perangkat (migration 077): penerima notifikasi native di APK.
+// POST   + Bearer sesi        → daftarkan perangkat, balas token sekali.
+// GET    + X-Device-Token     → notifikasi belum dibaca setelah `after`.
+// DELETE + X-Device-Token     → cabut token (logout / ganti akun).
+// ---------------------------------------------------------------------------
+
+const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+const DEVICE_TOKEN_PATTERN = /^[0-9a-f]{64}$/;
+const ISO_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/;
+
+export async function hashDeviceToken(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function newDeviceToken(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function handleHrNotificationDeviceRequest(
+  method: string,
+  payload: Record<string, unknown>,
+  credentials: { accessToken: string; deviceToken: string },
+  admin: SupabaseClient,
+): Promise<InboxResult> {
+  if (method === 'POST') {
+    if (!credentials.accessToken) return { status: 401, data: { error: 'Sesi telah berakhir' } };
+    const actor = await resolveTenantActor(admin, credentials.accessToken, 0);
+    if (!actor) return { status: 401, data: { error: 'Sesi telah berakhir' } };
+    const deviceId = String(payload.deviceId || '');
+    if (!DEVICE_ID_PATTERN.test(deviceId)) return { status: 400, data: { error: 'Perangkat tidak valid' } };
+    const now = new Date().toISOString();
+    // Satu perangkat = satu penerima aktif: token lama di perangkat ini dicabut.
+    await admin.from('hr_notification_devices').update({ revoked_at: now }).eq('device_id', deviceId).is('revoked_at', null);
+    const token = newDeviceToken();
+    const { error } = await admin.from('hr_notification_devices').insert({
+      tenant_id: actor.tenantId,
+      user_id: actor.userId,
+      device_id: deviceId,
+      token_hash: await hashDeviceToken(token),
+      platform: 'android',
+      last_seen_at: now,
+    });
+    if (error) {
+      if (error.code === '42P01') return { status: 503, data: { error: 'Notifikasi perangkat belum diaktifkan' } };
+      return { status: 500, data: { error: 'Perangkat tidak dapat didaftarkan' } };
+    }
+    return { status: 200, data: { token } };
+  }
+
+  if (!DEVICE_TOKEN_PATTERN.test(credentials.deviceToken)) return { status: 401, data: { error: 'Token perangkat tidak valid' } };
+  const tokenHash = await hashDeviceToken(credentials.deviceToken);
+  const { data: device, error: deviceError } = await admin.from('hr_notification_devices')
+    .select('id,user_id,last_seen_at')
+    .eq('token_hash', tokenHash)
+    .is('revoked_at', null)
+    .maybeSingle();
+  if (deviceError) return { status: 500, data: { error: 'Perangkat tidak dapat diperiksa' } };
+  if (!device) return { status: 401, data: { error: 'Token perangkat tidak berlaku' } };
+
+  if (method === 'DELETE') {
+    await admin.from('hr_notification_devices').update({ revoked_at: new Date().toISOString() }).eq('id', device.id);
+    return { status: 200, data: { ok: true } };
+  }
+
+  if (method !== 'GET') return { status: 405, data: { error: 'Method not allowed' } };
+
+  // Akun yang dinonaktifkan berhenti menerima notifikasi di perangkatnya.
+  const { data: profile } = await admin.from('user_profiles').select('is_active').eq('user_id', device.user_id).maybeSingle();
+  if (!profile?.is_active) {
+    await admin.from('hr_notification_devices').update({ revoked_at: new Date().toISOString() }).eq('id', device.id);
+    return { status: 401, data: { error: 'Akun tidak aktif' } };
+  }
+
+  const now = Date.now();
+  if (!device.last_seen_at || now - new Date(device.last_seen_at).getTime() > 10 * 60_000) {
+    await admin.from('hr_notification_devices').update({ last_seen_at: new Date(now).toISOString() }).eq('id', device.id);
+  }
+
+  // Kursor = created_at baris terakhir yang sudah tampil, dipakai APA ADANYA
+  // (presisi mikrodetik Postgres; dibulatkan ke milidetik akan memunculkan
+  // baris yang sama berulang). Tanpa kursor: 15 menit terakhir saja.
+  const rawAfter = String(payload.after || '');
+  const afterMs = ISO_TIMESTAMP_PATTERN.test(rawAfter) ? Date.parse(rawAfter) : NaN;
+  const after = Number.isFinite(afterMs) && afterMs > now - 7 * 86_400_000
+    ? rawAfter
+    : new Date(now - (Number.isFinite(afterMs) ? 7 * 86_400_000 : 15 * 60_000)).toISOString();
+  const { data: rows, error } = await admin.from('hr_notifications')
+    .select('id,kind,title,body,created_at')
+    .eq('recipient_user_id', device.user_id)
+    .is('read_at', null)
+    .gt('created_at', after)
+    .order('created_at', { ascending: true })
+    .limit(10);
+  if (error) return { status: 500, data: { error: 'Notifikasi tidak dapat dimuat' } };
+  return { status: 200, data: { items: rows || [] } };
+}

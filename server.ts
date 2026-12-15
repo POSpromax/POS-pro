@@ -10,7 +10,7 @@ import { handleStaffRequest } from './src/server/staffManagement';
 import { handleAttendanceRequest } from './src/server/attendanceManagement';
 import { handleHrRequest } from './src/server/hrManagement';
 import { handleScheduleRequest } from './src/server/scheduleManagement';
-import { handleHrNotificationRequest } from './src/server/hrNotifications';
+import { handleHrNotificationDeviceRequest, handleHrNotificationRequest } from './src/server/hrNotifications';
 import { handleAttendanceLocationRequest } from './src/server/attendanceLocations';
 import { handleOrderRequest } from './src/server/orderManagement';
 import { handleAccountingRequest } from './src/server/accountingManagement';
@@ -150,6 +150,23 @@ async function startServer() {
       res.status(result.status).json(result.data);
     } catch {
       res.status(503).json({ error: 'Server absensi belum dikonfigurasi' });
+    }
+  });
+
+  app.all('/api/hr-notifications/device', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const admin = getSupabaseAdmin();
+      const authorization = req.header('Authorization') || '';
+      const result = await handleHrNotificationDeviceRequest(
+        req.method,
+        req.method === 'GET' ? req.query as Record<string, unknown> : (req.body || {}),
+        { accessToken: authorization.startsWith('Bearer ') ? authorization.slice(7) : '', deviceToken: String(req.header('X-Device-Token') || '') },
+        admin,
+      );
+      res.status(result.status).json(result.data);
+    } catch {
+      res.status(503).json({ error: 'Server notifikasi belum dikonfigurasi' });
     }
   });
 

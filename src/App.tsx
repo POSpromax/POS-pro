@@ -43,6 +43,7 @@ import { getTerminalPrinterConfig, saveTerminalPrinterConfig } from './lib/termi
 import { watchSessionExpiry } from './lib/sessionGuard';
 import { PWAUpdatePrompt } from './components/System/PWAUpdatePrompt';
 import { HrNotificationBell } from './components/Navigation/HrNotificationBell';
+import { disableNativeInbox } from './services/hrNotificationService';
 import { cloudSignOut } from './services/authService';
 import {
   createCloudStaff,
@@ -487,6 +488,9 @@ export default function App() {
 
   const logoutTerminal = async () => {
     clearTerminalSessionState();
+    // HP bersama: penerima notifikasi latar belakang tidak boleh terus
+    // menampilkan pengajuan untuk akun yang sudah logout.
+    await disableNativeInbox();
     if (cloudReadiness.supabase) {
       try {
         await cloudSignOut();
@@ -2864,6 +2868,7 @@ export default function App() {
     <HrNotificationBell
       userId={activeUser.id}
       enabled={cloudReadiness.supabase && isCloudUuid(activeUser.id)}
+      receivesRequests={['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(activeUser.role)}
       onOpen={(target) => {
         setActiveTab(target === 'PAYROLL' && ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(activeUser.role) ? 'payroll' : 'attendance');
         window.setTimeout(() => window.dispatchEvent(new CustomEvent('hr:open-tab', { detail: target })), 350);

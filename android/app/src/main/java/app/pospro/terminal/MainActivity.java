@@ -36,6 +36,9 @@ public class MainActivity extends BridgeActivity {
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         requestStartupPermissions();
+        // Penerima notifikasi latar belakang hidup lagi tiap aplikasi dibuka
+        // (mis. setelah dihentikan paksa atau dibatasi penghemat baterai).
+        InboxService.start(this);
     }
 
     private void requestStartupPermissions() {
