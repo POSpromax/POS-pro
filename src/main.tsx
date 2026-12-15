@@ -8,6 +8,13 @@ import './index.css';
 
 installAssetVersionRecovery();
 
+// Deployment Vercel (pos-pro-eight.vercel.app) masih memakai Supabase cloud
+// lama; absen dan pesanan yang dibuat di sana tidak masuk ke data produksi.
+// Tab yang sudah terbuka dipindahkan ke alamat produksi (VPS).
+if (typeof window !== 'undefined' && /\.vercel\.app$/i.test(window.location.hostname)) {
+  window.location.replace(`https://pos.ggsupply.id${window.location.pathname}${window.location.search}${window.location.hash}`);
+}
+
 const root = createRoot(document.getElementById('root')!);
 
 // Gagal TERTUTUP. Build produksi tanpa konfigurasi Supabase akan berjalan dalam

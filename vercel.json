@@ -4,6 +4,13 @@
   "buildCommand": "npm run build:web",
   "outputDirectory": "dist",
   "regions": ["sin1"],
+  "redirects": [
+    {
+      "source": "/((?!assets/|sw\\.js$|workbox-[^/]*\\.js$|manifest\\.webmanifest$).*)",
+      "destination": "https://pos.ggsupply.id/$1",
+      "permanent": false
+    }
+  ],
   "rewrites": [
     {
       "source": "/((?!api/|assets/|sw\\.js$|manifest\\.webmanifest$|omnipos-icon\\.svg$).*)",

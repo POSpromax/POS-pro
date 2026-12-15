@@ -75,6 +75,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [selfieFile, setSelfieFile] = useState<File | null>(null);
   const [gpsMessage, setGpsMessage] = useState('GPS belum diverifikasi');
   const [uploadMessage, setUploadMessage] = useState('');
+  const [submitError, setSubmitError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [gpsPosition, setGpsPosition] = useState<VerifiedGpsPosition | null>(null);
   const [isGpsValid, setIsGpsValid] = useState(!profile.requireGpsActive);
@@ -370,6 +371,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       return;
     }
     setIsSubmitting(true);
+    setSubmitError('');
     setUploadMessage('');
     if (profile.requireSelfiePhoto && !selfiePreview) {
       onShowToast('Selfie Diperlukan', 'Ambil foto selfie terbaru sebelum menyimpan absensi.');
@@ -399,7 +401,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         photoUrl = uploaded.secureUrl;
         photoPublicId = uploaded.publicId;
       } catch (error) {
-        onShowToast('Upload Gagal', error instanceof Error ? error.message : 'Upload selfie gagal.');
+        const message = error instanceof Error ? error.message : 'Upload selfie gagal.';
+        onShowToast('Upload Gagal', message);
+        setSubmitError(`Upload selfie gagal: ${message}`);
+        setUploadMessage('');
         setIsSubmitting(false);
         return;
       }
@@ -432,7 +437,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     try {
       await onSaveAttendance(record);
     } catch (error) {
-      onShowToast('Absensi Gagal', error instanceof Error ? error.message : 'Absensi tidak dapat disimpan.');
+      const message = error instanceof Error ? error.message : 'Absensi tidak dapat disimpan.';
+      onShowToast('Absensi Gagal', message);
+      setSubmitError(message);
+      setUploadMessage('');
       setIsSubmitting(false);
       return;
     }
@@ -771,6 +779,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 {uploadMessage && <p className="text-[11px] font-extrabold text-[var(--primary-text)]">{uploadMessage}</p>}
               </div>
 
+              {submitError && !isSubmitting && (
+                <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 p-3 text-[12.5px] font-semibold leading-relaxed text-rose-700">
+                  <p className="font-extrabold">Absensi belum tersimpan</p>
+                  <p className="mt-0.5">{submitError}</p>
+                  <p className="mt-1 text-[11.5px] text-rose-600">Selfie & lokasi tetap tersimpan di layar — ketuk tombol lagi untuk mencoba ulang.</p>
+                </div>
+              )}
               <div className="sticky bottom-[max(.5rem,env(safe-area-inset-bottom))] z-10 -mx-1 rounded-full bg-white/80 p-1 backdrop-blur lg:static lg:mx-0 lg:bg-transparent lg:p-0 lg:backdrop-blur-none">
                 <button onClick={handleClockAction} disabled={!configReady || profile.isAttendanceEnabled === false || !hasEligibleIdentity || isSubmitting || isVerifyingGps || (profile.requireSelfiePhoto && !selfieFile) || (profile.requireGpsActive && !isGpsValid)}
                   className={`min-h-14 w-full rounded-full py-3.5 text-[15px] font-extrabold text-white transition-all shadow-[var(--shadow-md)] active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer sm:min-h-12 sm:text-sm ${clockType === 'CLOCK_IN' ? 'bg-gradient-to-r from-[var(--primary)] to-[var(--primary-light)] hover:from-[var(--primary-solid)]' : 'bg-gradient-to-r from-slate-800 to-slate-700 hover:from-slate-900'}`}>
