@@ -1,5 +1,15 @@
 import {getSupabase} from '../lib/supabase';
 
+/**
+ * Unggah media ke storage server sendiri (Supabase Storage di VPS, bucket
+ * `media`, migration 075) — tidak lagi lewat Cloudinary.
+ *
+ * Path: <branchId>/<folder>/<uuid>.<ext>. Izin tulis diperiksa database
+ * (public.can_upload_media): anggota aktif cabang; branding khusus manajemen;
+ * menu manajemen + kasir. Objek tidak bisa ditimpa.
+ *
+ * Nama file modul dipertahankan agar semua pemanggil lama tetap berfungsi.
+ */
 export type MediaFolder = 'branding' | 'menus' | 'avatars' | 'attendance' | 'leave';
 
 export interface UploadedMedia {
@@ -11,70 +21,96 @@ export interface UploadedMedia {
   format: string;
 }
 
-interface UploadSignature {
-  timestamp: number;
-  signature: string;
-  apiKey: string;
-  cloudName: string;
-  folder: string;
-  uploadPreset: string;
-  overwrite: string;
-  uniqueFilename: string;
+const BUCKET = 'media';
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+// Foto kamera HP bisa 3–8 MB; selfie/lampiran/menu cukup 1600 px.
+const COMPRESS_FOLDERS: ReadonlySet<MediaFolder> = new Set(['attendance', 'leave', 'menus', 'avatars']);
+const MAX_DIMENSION = 1600;
+
+const EXT_BY_TYPE: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/heic': 'heic',
+  'image/heif': 'heif',
+};
+
+interface PreparedImage {
+  blob: Blob;
+  type: string;
+  width: number;
+  height: number;
 }
 
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+async function readDimensions(file: Blob): Promise<{ width: number; height: number; bitmap: ImageBitmap | null }> {
+  if (typeof createImageBitmap !== 'function') return { width: 0, height: 0, bitmap: null };
+  try {
+    const bitmap = await createImageBitmap(file);
+    return { width: bitmap.width, height: bitmap.height, bitmap };
+  } catch {
+    return { width: 0, height: 0, bitmap: null };
+  }
+}
+
+async function prepareImage(file: File, folder: MediaFolder): Promise<PreparedImage> {
+  const { width, height, bitmap } = await readDimensions(file);
+  const shouldCompress = COMPRESS_FOLDERS.has(folder)
+    && bitmap
+    && file.type !== 'image/gif'
+    && (file.size > 900 * 1024 || Math.max(width, height) > MAX_DIMENSION);
+  if (!shouldCompress || !bitmap) {
+    bitmap?.close();
+    return { blob: file, type: file.type, width, height };
+  }
+  const scale = Math.min(1, MAX_DIMENSION / Math.max(width, height));
+  const targetW = Math.max(1, Math.round(width * scale));
+  const targetH = Math.max(1, Math.round(height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    bitmap.close();
+    return { blob: file, type: file.type, width, height };
+  }
+  ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+  if (!blob || blob.size >= file.size) return { blob: file, type: file.type, width, height };
+  return { blob, type: 'image/jpeg', width: targetW, height: targetH };
+}
 
 export async function uploadImage(file: File, folder: MediaFolder, branchId: string): Promise<UploadedMedia> {
   if (!file.type.startsWith('image/')) throw new Error('File harus berupa gambar.');
-  if (file.size > MAX_IMAGE_BYTES) throw new Error('Ukuran gambar maksimal 5 MB.');
+  if (!branchId) throw new Error('Outlet belum dipilih.');
   const supabase = getSupabase();
   const {data: {session}} = await supabase.auth.getSession();
   if (!session?.access_token) throw new Error('Sesi telah berakhir. Silakan masuk kembali.');
 
-  const signatureResponse = await fetch('/api/cloudinary-sign', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${session.access_token}`,
-    },
-    body: JSON.stringify({folder, branchId}),
+  const prepared = await prepareImage(file, folder);
+  if (prepared.blob.size > MAX_IMAGE_BYTES) throw new Error('Ukuran gambar maksimal 5 MB.');
+  const ext = EXT_BY_TYPE[prepared.type] || 'jpg';
+  const path = `${branchId}/${folder}/${crypto.randomUUID()}.${ext}`;
+
+  const { error } = await supabase.storage.from(BUCKET).upload(path, prepared.blob, {
+    contentType: prepared.type || 'image/jpeg',
+    cacheControl: '31536000',
+    upsert: false,
   });
-
-  if (!signatureResponse.ok) {
-    // Tampilkan sebab asli dari server (mis. "Konfigurasi Cloudinary tidak valid",
-    // "Role tidak diizinkan…", "Unauthorized") agar mudah didiagnosis, bukan pesan
-    // generik yang menyembunyikan masalah sebenarnya.
-    const detail = await signatureResponse.json().catch(() => ({} as { error?: string }));
-    throw new Error(detail?.error ? `Gagal upload foto: ${detail.error}` : 'Gagal memperoleh izin upload media.');
+  if (error) {
+    const message = /row-level security|not authorized|unauthorized|403/i.test(error.message)
+      ? 'Akun ini tidak diizinkan mengunggah foto ke outlet ini.'
+      : error.message;
+    throw new Error(`Gagal upload foto: ${message}`);
   }
-  const signed = await signatureResponse.json() as UploadSignature;
-
-  const body = new FormData();
-  body.append('file', file);
-  body.append('api_key', signed.apiKey);
-  body.append('timestamp', String(signed.timestamp));
-  body.append('signature', signed.signature);
-  body.append('folder', signed.folder);
-  body.append('upload_preset', signed.uploadPreset);
-  body.append('overwrite', signed.overwrite);
-  body.append('unique_filename', signed.uniqueFilename);
-
-  const uploadResponse = await fetch(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(signed.cloudName)}/image/upload`,
-    {method: 'POST', body},
-  );
-
-  if (!uploadResponse.ok) {
-    const detail = await uploadResponse.json().catch(() => ({} as { error?: { message?: string } }));
-    throw new Error(detail?.error?.message ? `Upload media gagal: ${detail.error.message}` : 'Upload media gagal.');
-  }
-  const result = await uploadResponse.json();
+  const { data } = supabase.storage.from(BUCKET).getPublicUrl(path);
   return {
-    publicId: result.public_id,
-    secureUrl: result.secure_url,
-    width: result.width,
-    height: result.height,
-    bytes: result.bytes,
-    format: result.format,
+    publicId: path,
+    secureUrl: data.publicUrl,
+    width: prepared.width,
+    height: prepared.height,
+    bytes: prepared.blob.size,
+    format: ext,
   };
 }
