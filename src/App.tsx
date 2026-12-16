@@ -43,6 +43,7 @@ import { getTerminalPrinterConfig, saveTerminalPrinterConfig } from './lib/termi
 import { watchSessionExpiry } from './lib/sessionGuard';
 import { PWAUpdatePrompt } from './components/System/PWAUpdatePrompt';
 import { HrNotificationBell } from './components/Navigation/HrNotificationBell';
+import { IncomingOrderBell, type IncomingOrderEntry } from './components/Navigation/IncomingOrderBell';
 import { disableNativeInbox } from './services/hrNotificationService';
 import { cloudSignOut } from './services/authService';
 import {
@@ -1113,6 +1114,125 @@ export default function App() {
   // refresh supaya tidak menghabiskan connection, broadcast, dan log quota.
   // Boolean turunan juga mencegah reconnect ketika berpindah POS <-> KDS.
   const needsLiveOrders = !isAttendanceTerminal && systemPortal === 'KASIR' && ['pos', 'kds'].includes(activeTab);
+
+  // ── Pesanan pelanggan masuk (self-order HP & merchant online) ─────────────
+  // Daftar untuk lonceng "Pesanan masuk" kasir. Diisi oleh deteksi pesanan di
+  // POS/KDS maupun oleh pemantau ringan di bawah saat kasir berada di tab lain.
+  const [incomingOrders, setIncomingOrders] = useState<IncomingOrderEntry[]>([]);
+  const [incomingFlash, setIncomingFlash] = useState<IncomingOrderEntry | null>(null);
+  const incomingFlashTimerRef = useRef<number | null>(null);
+  const incomingReminderCountRef = useRef(0);
+  const registerIncomingOrdersRef = useRef<(list: Order[]) => void>(() => undefined);
+  registerIncomingOrdersRef.current = (list: Order[]) => {
+    if (!list.length) return;
+    const entries: IncomingOrderEntry[] = list.map((order) => {
+      const merchant = resolveOrderMerchantChannel(order);
+      return {
+        id: order.id,
+        orderNumber: order.orderNumber,
+        tableNumber: order.tableNumber,
+        customerName: order.customerName,
+        itemCount: order.items.reduce((sum, item) => sum + item.quantity, 0),
+        total: order.total,
+        createdAt: order.createdAt,
+        channelLabel: merchant ? ONLINE_MERCHANT_META[merchant].fullLabel : 'Self-order',
+        seen: false,
+      };
+    });
+    setIncomingOrders((current) => {
+      const map = new Map(current.map((entry) => [entry.id, entry] as [string, IncomingOrderEntry]));
+      entries.forEach((entry) => map.set(entry.id, entry));
+      return [...map.values()].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 30);
+    });
+    setIncomingFlash(entries[0]);
+    if (incomingFlashTimerRef.current) window.clearTimeout(incomingFlashTimerRef.current);
+    incomingFlashTimerRef.current = window.setTimeout(() => setIncomingFlash(null), 12_000);
+    incomingReminderCountRef.current = 0;
+  };
+  const incomingUnseen = incomingOrders.filter((entry) => !entry.seen).length;
+
+  // Pengingat: selama ada pesanan baru yang belum dilihat, chime diulang tiap
+  // 45 detik (maks. 6 kali) supaya tidak tertelan ramainya resto.
+  useEffect(() => {
+    if (!incomingUnseen) return undefined;
+    const timer = window.setInterval(() => {
+      if (incomingReminderCountRef.current >= 6) return;
+      if (profileRef.current.soundNotificationsEnabled === false || activeTabRef.current === 'kds') return;
+      incomingReminderCountRef.current += 1;
+      try { playSelfOrderAlertSound(profileRef.current.soundCustomerOrder || 'Customer Order', false); } catch { /* audio terkunci */ }
+    }, 45_000);
+    return () => window.clearInterval(timer);
+  }, [incomingUnseen]);
+
+  // Pesanan yang sudah diproses (bukan NEW lagi) atau lebih dari 3 jam keluar dari daftar.
+  useEffect(() => {
+    if (!incomingOrders.length) return;
+    const statusById = new Map(orders.map((order) => [order.id, order.status] as [string, OrderStatus]));
+    const cutoff = Date.now() - 3 * 60 * 60 * 1000;
+    const next = incomingOrders.filter((entry) => {
+      const status = statusById.get(entry.id);
+      if (status && status !== 'NEW') return false;
+      return new Date(entry.createdAt).getTime() > cutoff;
+    });
+    if (next.length !== incomingOrders.length) setIncomingOrders(next);
+  }, [orders, incomingOrders]);
+
+  // Pemantau pesanan pelanggan saat kasir TIDAK di tab POS/Dapur. Dulu seluruh
+  // deteksi pesanan hanya hidup di POS/KDS: kasir yang membuka Meja, Shift,
+  // Laporan, Pengaturan, atau portal owner tidak mendengar pesanan self-order
+  // sama sekali. Pemantau ini hanya mengambil pesanan yang BERUBAH (bertarget id
+  // atau sejak kursor), lalu membunyikan & mencatatnya di lonceng.
+  useEffect(() => {
+    if (!cloudReadiness.supabase || !isTerminalUnlocked || isAttendanceTerminal || !currentBranch.id || needsLiveOrders) return undefined;
+    let active = true;
+    const branchId = currentBranch.id;
+    const known = new Map<string, number>(orders
+      .filter((order) => !order.branchId || order.branchId === branchId)
+      .map((order) => [order.id, order.items.reduce((sum, item) => sum + item.quantity, 0)] as [string, number]));
+    const startedAt = Date.now() - 90_000;
+    let cursor = new Date(startedAt).toISOString();
+    const handle = (rows: Order[]) => {
+      if (!active) return;
+      const fresh: Order[] = [];
+      rows.forEach((order) => {
+        if (order.branchId && order.branchId !== branchId) return;
+        const stamp = order.updatedAt || order.createdAt;
+        if (stamp && stamp > cursor) cursor = stamp;
+        const qty = order.items.reduce((sum, item) => sum + item.quantity, 0);
+        const before = known.get(order.id);
+        known.set(order.id, qty);
+        const isCustomer = order.source === 'SELF_ORDER' || order.source === 'MERCHANT_API';
+        if (!isCustomer || order.status === 'CANCELLED') return;
+        const isNewOrder = before === undefined && new Date(order.createdAt).getTime() >= startedAt;
+        if (isNewOrder || (before !== undefined && qty > before)) fresh.push(order);
+      });
+      if (!fresh.length) return;
+      registerIncomingOrdersRef.current(fresh);
+      if (profileRef.current.soundNotificationsEnabled !== false) {
+        announceCustomerOrder(buildCustomerOrderAnnouncement(fresh), profileRef.current.soundCustomerOrder, profileRef.current.voiceAnnouncementEnabled !== false);
+      }
+    };
+    const poll = () => { void listCloudOrdersSince(branchId, cursor).then(handle).catch(() => undefined); };
+    const unsubscribe = subscribeCloudOrders(branchId, (changedIds) => {
+      if (!active) return;
+      if (changedIds && changedIds.length > 0 && changedIds.length <= 8) {
+        void getCloudOrdersByIds(branchId, changedIds).then(handle).catch(poll);
+      } else {
+        poll();
+      }
+    });
+    poll();
+    const timer = window.setInterval(poll, 30_000);
+    const onVisible = () => { if (document.visibilityState === 'visible') poll(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      unsubscribe();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudReadiness.supabase, isTerminalUnlocked, isAttendanceTerminal, currentBranch.id, needsLiveOrders]);
   const needsLiveOperations = !isAttendanceTerminal && (systemPortal === 'KASIR' || ['tables', 'inventory', 'settings', 'selforder'].includes(activeTab));
   const needsShiftSnapshot = !isAttendanceTerminal && systemPortal === 'KASIR' && ['pos', 'kds', 'shift'].includes(activeTab);
 
@@ -1178,6 +1298,7 @@ export default function App() {
           // Mendeteksi order baru dan tambahan item pada bill yang sama.
           if (!isFirstLoad && changedOrders.length > 0) {
             const selfOrders = changedOrders.filter((order) => order.source === 'SELF_ORDER' || order.source === 'MERCHANT_API');
+            registerIncomingOrdersRef.current(selfOrders);
 
             if (selfOrders.length > 0) {
               if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') {
@@ -1289,6 +1410,7 @@ export default function App() {
           });
           if (!isFirstLoad && changedForNotify.length > 0) {
             const selfOrders = changedForNotify.filter((order) => order.source === 'SELF_ORDER' || order.source === 'MERCHANT_API');
+            registerIncomingOrdersRef.current(selfOrders);
             if (selfOrders.length > 0) {
               if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') announceCustomerOrder(buildCustomerOrderAnnouncement(selfOrders), profileRef.current.soundCustomerOrder, profileRef.current.voiceAnnouncementEnabled !== false);
               selfOrders.forEach((order) => {
@@ -1343,6 +1465,7 @@ export default function App() {
 
         if (changedForNotify.length > 0) {
           const selfOrders = changedForNotify.filter((order) => order.source === 'SELF_ORDER' || order.source === 'MERCHANT_API');
+          registerIncomingOrdersRef.current(selfOrders);
           if (selfOrders.length > 0) {
             if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') announceCustomerOrder(buildCustomerOrderAnnouncement(selfOrders), profileRef.current.soundCustomerOrder, profileRef.current.voiceAnnouncementEnabled !== false);
             selfOrders.forEach((order) => {
@@ -2862,18 +2985,42 @@ export default function App() {
     ? branches.filter((branch) => activeUser.branchIds?.includes(branch.id))
     : [currentBranch];
 
-  // Lonceng notifikasi HR: owner/manajer menerima pengajuan izin, kasbon, dan
-  // tukar shift seketika; karyawan menerima kabar keputusan.
-  const hrNotificationBell = (
+  // Lonceng HR (izin, kasbon, tukar shift) hanya untuk peninjau HR. Karyawan
+  // biasa melihat kabar keputusan pengajuannya di tab Absensi saja, supaya
+  // lonceng di layar kasir khusus untuk pesanan pelanggan.
+  const isHrReviewer = ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(activeUser.role);
+  const showHrBell = isHrReviewer || activeTab === 'attendance';
+  const hrBellNode = showHrBell ? (
     <HrNotificationBell
       userId={activeUser.id}
       enabled={cloudReadiness.supabase && isCloudUuid(activeUser.id)}
-      receivesRequests={['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(activeUser.role)}
+      receivesRequests={isHrReviewer}
       onOpen={(target) => {
-        setActiveTab(target === 'PAYROLL' && ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(activeUser.role) ? 'payroll' : 'attendance');
+        setActiveTab(target === 'PAYROLL' && isHrReviewer ? 'payroll' : 'attendance');
         window.setTimeout(() => window.dispatchEvent(new CustomEvent('hr:open-tab', { detail: target })), 350);
       }}
     />
+  ) : null;
+  const openIncomingOrder = (entry: IncomingOrderEntry) => {
+    setIncomingOrders((current) => current.map((row) => (row.id === entry.id ? { ...row, seen: true } : row)));
+    setIncomingFlash(null);
+    setSystemPortal('KASIR');
+    setActiveTab('pos');
+    window.setTimeout(() => window.dispatchEvent(new CustomEvent('pos:open-order', { detail: entry.id })), 300);
+  };
+  const hrNotificationBell = (
+    <div className="flex items-center gap-2">
+      {!isAttendanceTerminal && (
+        <IncomingOrderBell
+          entries={incomingOrders}
+          flash={incomingFlash}
+          onOpenOrder={openIncomingOrder}
+          onMarkAllSeen={() => { setIncomingOrders((current) => current.map((row) => ({ ...row, seen: true }))); setIncomingFlash(null); }}
+          onDismissFlash={() => setIncomingFlash(null)}
+        />
+      )}
+      {hrBellNode}
+    </div>
   );
 
   return (

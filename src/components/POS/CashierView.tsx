@@ -464,6 +464,26 @@ export const CashierView: React.FC<CashierViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paymentSuccessSignal]);
 
+  // Dibuka dari lonceng "Pesanan masuk": muat pesanan itu ke kasir begitu
+  // datanya tersedia (setelah pindah tab, daftar pesanan bisa baru termuat).
+  const [pendingOpenOrderId, setPendingOpenOrderId] = useState<string | null>(null);
+  useEffect(() => {
+    const onOpen = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      if (typeof id === 'string' && id) setPendingOpenOrderId(id);
+    };
+    window.addEventListener('pos:open-order', onOpen);
+    return () => window.removeEventListener('pos:open-order', onOpen);
+  }, []);
+  useEffect(() => {
+    if (!pendingOpenOrderId) return;
+    const target = orders.find((order) => order.id === pendingOpenOrderId);
+    if (!target) return;
+    setPendingOpenOrderId(null);
+    handleLoadExistingOrder(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingOpenOrderId, orders]);
+
   const handleLoadExistingOrder = (order: Order) => {
     setCurrentEditingOrderId(order.id);
     setCartItems(consolidateCartItems(order.items || []));

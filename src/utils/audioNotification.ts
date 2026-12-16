@@ -212,26 +212,42 @@ export const announceCustomerOrder = (text: string, preset = 'Customer Order', v
   withRunningContext(() => run(), run);
 };
 
-// Global click / keydown / touchstart listener to unlock Web Audio API seamlessly on first user interaction
+// Pembuka audio PERMANEN. Dulu listener ini sekali pakai (`once`): setelah
+// sentuhan pertama ia dilepas, sehingga bila browser/WebView menangguhkan
+// AudioContext (layar terkunci, aplikasi ke latar belakang, tab tersembunyi)
+// tidak ada lagi yang menyalakannya kembali — pesanan berikutnya masuk antrean
+// diam-diam dan kasir tidak mendengar apa pun. Sekarang setiap sentuhan dan
+// setiap kali layar kembali terlihat mencoba menyalakan ulang audio serta
+// memutar pesanan yang tertunda.
 if (typeof window !== 'undefined') {
-  const unlockAudio = () => {
-    audioUnlockedByGesture = true;
+  let watchedCtx: AudioContext | null = null;
+  const watchState = () => {
+    if (!sharedAudioCtx || watchedCtx === sharedAudioCtx) return;
+    watchedCtx = sharedAudioCtx;
+    sharedAudioCtx.addEventListener('statechange', () => {
+      emitAudioReady();
+      if (sharedAudioCtx?.state === 'running') flushPendingSounds();
+    });
+  };
+  const wakeAudio = (fromGesture: boolean) => {
+    if (fromGesture) audioUnlockedByGesture = true;
     const ctx = getAudioContext();
-    const done = () => { emitAudioReady(); flushPendingSounds(); };
-    if (ctx && ctx.state === 'suspended') {
-      ctx.resume().then(done).catch(() => {});
-    } else {
+    watchState();
+    const done = () => { emitAudioReady(); if (ctx?.state === 'running') flushPendingSounds(); };
+    if (ctx && ctx.state !== 'running') {
+      ctx.resume().then(done).catch(() => emitAudioReady());
+    } else if (ctx) {
       done();
     }
-    window.removeEventListener('pointerdown', unlockAudio, true);
-    window.removeEventListener('keydown', unlockAudio);
-    window.removeEventListener('touchstart', unlockAudio);
   };
-  // Capture pointerdown berjalan sebelum React onClick (termasuk tombol tes
-  // suara), sehingga bunyi pertama dapat dimainkan tanpa warning autoplay.
-  window.addEventListener('pointerdown', unlockAudio, { passive: true, once: true, capture: true });
-  window.addEventListener('keydown', unlockAudio, { passive: true, once: true });
-  window.addEventListener('touchstart', unlockAudio, { passive: true, once: true });
+  const onGesture = () => wakeAudio(true);
+  window.addEventListener('pointerdown', onGesture, { passive: true, capture: true });
+  window.addEventListener('keydown', onGesture, { passive: true });
+  window.addEventListener('touchstart', onGesture, { passive: true });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && hasUserGesture()) wakeAudio(false);
+  });
+  window.addEventListener('focus', () => { if (hasUserGesture()) wakeAudio(false); });
 }
 
 /**
