@@ -64,3 +64,34 @@ export function flyToCart(from: DOMRect | null, imageSrc?: string) {
   };
   animation.oncancel = () => ghost.remove();
 }
+
+/**
+ * Umpan balik di kartu menu saat ditambah: kartu memantul, tombol + berputar,
+ * dan label "+1" naik lalu hilang. Satu elemen sementara, dihapus otomatis.
+ */
+export function bumpCard(stage: HTMLElement | null) {
+  if (!stage || reducedMotion()) return;
+  const card = stage.closest('.so-product-card') as HTMLElement | null;
+  card?.animate(
+    [{ transform: 'scale(1)' }, { transform: 'scale(.95)' }, { transform: 'scale(1.03)' }, { transform: 'scale(1)' }],
+    { duration: 460, easing: 'cubic-bezier(.34,1.56,.64,1)' },
+  );
+  stage.querySelector('.so-add-fab')?.animate(
+    [{ transform: 'rotate(0) scale(1)' }, { transform: 'rotate(180deg) scale(1.25)' }, { transform: 'rotate(360deg) scale(1)' }],
+    { duration: 520, easing: 'cubic-bezier(.34,1.56,.64,1)' },
+  );
+  const plus = document.createElement('span');
+  plus.className = 'so5-plus-one';
+  plus.textContent = '+1';
+  stage.appendChild(plus);
+  const animation = plus.animate(
+    [
+      { transform: 'translate3d(-50%, 0, 0) scale(.6)', opacity: 0 },
+      { transform: 'translate3d(-50%, -26px, 0) scale(1.1)', opacity: 1, offset: 0.35 },
+      { transform: 'translate3d(-50%, -54px, 0) scale(1)', opacity: 0 },
+    ],
+    { duration: 820, easing: 'cubic-bezier(.2,.7,.3,1)' },
+  );
+  animation.onfinish = () => plus.remove();
+  animation.oncancel = () => plus.remove();
+}

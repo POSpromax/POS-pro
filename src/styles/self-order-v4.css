@@ -645,12 +645,29 @@
 
 /* Bilah keranjang mengambang */
 .theme-self-order.so4 .so-floating-island {
+  position: relative;
+  overflow: hidden;
   border-radius: 999px;
-  background: var(--so-ink);
-  box-shadow: 0 18px 40px rgb(38 22 14 / 32%);
+  background: linear-gradient(120deg, #ff7a3d 0%, var(--so-brand) 48%, var(--so-brand-strong) 100%);
+  box-shadow: 0 16px 32px -10px rgb(255 90 31 / 60%), inset 0 1px 0 rgb(255 255 255 / 28%);
   animation: so4Island 560ms var(--so4-spring) both;
 }
-.theme-self-order.so4 .so-floating-island > span:last-child { background: var(--so-brand-gradient); color: #fff; }
+/* kilau yang lewat pelan di bilah keranjang */
+.theme-self-order.so4 .so-floating-island::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 35%, rgb(255 255 255 / 30%) 50%, transparent 65%);
+  transform: translateX(-120%);
+  animation: so5IslandShine 3.6s ease-in-out 1s infinite;
+  pointer-events: none;
+}
+@keyframes so5IslandShine { 0%, 55% { transform: translateX(-120%); } 100% { transform: translateX(120%); } }
+.theme-self-order.so4 .so-floating-island > span:first-child { background: #fff !important; color: var(--so-brand-strong) !important; box-shadow: 0 4px 10px rgb(0 0 0 / 12%); }
+.theme-self-order.so4 .so-floating-island > span:nth-child(2) > span:first-child { color: rgb(255 255 255 / 85%) !important; }
+.theme-self-order.so4 .so-floating-island > span:last-child { background: #fff !important; color: var(--so-brand-strong) !important; }
+.theme-self-order.so4.so-dark .so-floating-island > span:last-child,
+.theme-self-order.so4.so-dark .so-floating-island > span:first-child { background: #fff !important; }
 @keyframes so4Island {
   from { opacity: 0; transform: translate3d(0, 120%, 0) scale(.9); }
   to { opacity: 1; transform: none; }
@@ -1076,3 +1093,85 @@ html[data-so-dir="backward"]::view-transition-new(root) { animation-name: so5VtI
   .theme-self-order.so4 .so-app-frame { transition: none; }
   ::view-transition-old(root), ::view-transition-new(root) { animation: none !important; }
 }
+
+/* ================= Ukuran huruf lebih nyaman dibaca di HP ================= */
+/* Teks kecil dinaikkan satu tingkat; judul tetap. Berlaku di semua layar self-order & lembar pilihan. */
+.theme-self-order.so4 .text-\[10px\] { font-size: 11.5px; }
+.theme-self-order.so4 .text-\[11px\] { font-size: 12.5px; line-height: 1.45; }
+.theme-self-order.so4 .text-\[11\.5px\] { font-size: 13px; }
+.theme-self-order.so4 .text-\[12px\] { font-size: 13.5px; line-height: 1.45; }
+.theme-self-order.so4 .text-\[12\.5px\] { font-size: 14px; }
+.theme-self-order.so4 .text-\[13px\] { font-size: 14.5px; }
+.theme-self-order.so4 .text-\[14px\] { font-size: 15.5px; }
+.theme-self-order.so4 .text-\[15px\] { font-size: 16.5px; }
+.theme-self-order.so4 .text-\[16px\] { font-size: 17px; }
+.theme-self-order.so4 .text-\[17px\] { font-size: 18.5px; }
+.theme-self-order.so4 .so-meta-label { font-size: 12px; }
+.theme-self-order.so4 .so-chip { font-size: 14px; }
+
+/* ================= Gerak pesan & kirim (v6) ================= */
+.so5-plus-one {
+  position: absolute; left: 50%; top: 38%; z-index: 5;
+  padding: .2rem .55rem; border-radius: 999px;
+  background: var(--so-brand, #ff5a1f); color: #fff;
+  font-size: 13px; font-weight: 800;
+  box-shadow: 0 8px 18px rgb(255 90 31 / 40%);
+  pointer-events: none;
+}
+
+/* Tombol kirim: panah melesat, label menyingkir, tombol menyusut ke kapsul */
+.theme-self-order.so4 .so5-send-button { position: relative; overflow: hidden; transition: transform 380ms var(--so4-spring), box-shadow 380ms ease; }
+.theme-self-order.so4 .so5-send-label, .theme-self-order.so4 .so5-send-arrow { display: inline-flex; transition: transform 380ms cubic-bezier(.6,0,.4,1), opacity 300ms ease; }
+.theme-self-order.so4 .so5-send-button[data-launching] { transform: scale(.97); box-shadow: 0 0 0 6px rgb(255 90 31 / 18%); opacity: 1 !important; }
+.theme-self-order.so4 .so5-send-button[data-launching] .so5-send-label { transform: translate3d(-18px, 0, 0); opacity: 0; }
+.theme-self-order.so4 .so5-send-button[data-launching] .so5-send-arrow { animation: so5ArrowLaunch 420ms cubic-bezier(.6,0,.3,1) forwards; }
+@keyframes so5ArrowLaunch {
+  0% { transform: translate3d(0, 0, 0); }
+  35% { transform: translate3d(-90px, 0, 0) scale(1.3); }
+  100% { transform: translate3d(320px, -14px, 0) rotate(-20deg) scale(1.1); opacity: 0; }
+}
+
+/* Uap di atas printer dapur */
+.theme-self-order.so4 .so5-steam { position: absolute; left: 50%; top: -1.6rem; z-index: 3; display: flex; gap: .45rem; transform: translateX(-50%); }
+.theme-self-order.so4 .so5-steam i { width: .35rem; height: 1.4rem; border-radius: 999px; background: linear-gradient(to top, rgb(255 90 31 / 45%), transparent); opacity: 0; animation: so5Steam 1.8s ease-in-out infinite; }
+.theme-self-order.so4 .so5-steam i:nth-child(2) { animation-delay: .35s; height: 1.8rem; }
+.theme-self-order.so4 .so5-steam i:nth-child(3) { animation-delay: .7s; }
+@keyframes so5Steam { 0% { opacity: 0; transform: translate3d(0, 8px, 0) scaleY(.6); } 40% { opacity: 1; } 100% { opacity: 0; transform: translate3d(3px, -14px, 0) scaleY(1.1); } }
+
+/* Printer bergetar halus saat mencetak; baris tiket terisi bertahap */
+.theme-self-order.so4 .so5-printer-body { animation: so5Hum 260ms ease-in-out infinite alternate; }
+@keyframes so5Hum { from { transform: translate3d(0, 0, 0); } to { transform: translate3d(0, -1.5px, 0); } }
+.theme-self-order.so4 .so5-ticket-line { animation: so5LineIn 2600ms ease infinite; }
+.theme-self-order.so4 .so5-ticket-line:nth-of-type(2) { animation-delay: 120ms; }
+.theme-self-order.so4 .so5-ticket-line:nth-of-type(3) { animation-delay: 240ms; }
+@keyframes so5LineIn { 0%, 20% { opacity: 0; transform: translateX(-6px); } 40%, 100% { opacity: 1; transform: none; } }
+
+/* Langkah pengiriman: tercentang satu per satu */
+.theme-self-order.so4 .so5-send-steps { display: grid; gap: .65rem; margin-top: 1.5rem; padding: 0; list-style: none; text-align: left; }
+.theme-self-order.so4 .so5-send-steps li {
+  display: flex; align-items: center; gap: .7rem;
+  font-size: 15px; font-weight: 700; color: var(--so-text-faint);
+  animation: so5StepOn 400ms ease forwards; animation-delay: calc(250ms + var(--i) * 450ms);
+}
+.theme-self-order.so4 .so5-send-dot {
+  display: inline-flex; width: 1.5rem; height: 1.5rem; align-items: center; justify-content: center;
+  border-radius: 999px; border: 2px solid var(--so-border); color: transparent;
+  animation: so5DotOn 420ms var(--so4-spring) forwards; animation-delay: calc(250ms + var(--i) * 450ms);
+}
+@keyframes so5StepOn { to { color: var(--so-text); } }
+@keyframes so5DotOn {
+  0% { transform: scale(1); }
+  50% { transform: scale(1.25); }
+  100% { transform: scale(1); background: var(--so-brand); border-color: var(--so-brand); color: #fff; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-self-order.so4 :is(.so5-steam i, .so5-printer-body, .so5-ticket-line, .so5-send-steps li, .so5-send-dot, .so5-send-arrow) { animation: none !important; }
+  .theme-self-order.so4 .so5-send-steps li { color: var(--so-text); }
+  .theme-self-order.so4 .so-floating-island::after { animation: none !important; display: none; }
+}
+.theme-self-order.so4 .so-add-fab[data-active="true"] { background: var(--so-brand-strong) !important; color: #fff !important; }
+.theme-self-order.so4 .so-product-card[data-selected="true"] { border-color: var(--so-brand); }
+.theme-self-order.so4 .so5-printer-body { background: linear-gradient(135deg, #ff7a3d, var(--so-brand-strong)); box-shadow: 0 16px 30px -8px rgb(255 90 31 / 55%); }
+.theme-self-order.so4 .so5-printer-slot { background: rgb(120 30 0 / 55%); }
+.theme-self-order.so4 .so5-printer-led { background: #fff; }

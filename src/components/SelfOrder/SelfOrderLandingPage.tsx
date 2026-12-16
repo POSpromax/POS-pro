@@ -46,7 +46,7 @@ import {getPublicOrder, getPublicOrderStatus} from '../../services/orderService'
 import {CondimentSelectionModal} from '../POS/CondimentSelectionModal';
 import {LandingPromoCarousel} from './LandingPromoCarousel';
 import {HeroSlideshow} from './HeroSlideshow';
-import {flyToCart, reducedMotion, runStepTransition, supportsViewTransition} from './selfOrderMotion';
+import {bumpCard, flyToCart, reducedMotion, runStepTransition, supportsViewTransition} from './selfOrderMotion';
 import {FiveStars, GoogleIcon, InstagramIcon, MapsIcon, TikTokIcon, WhatsAppIcon} from './BrandIcons';
 
 interface SelfOrderDeviceSession {
@@ -502,16 +502,29 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     setActiveStep('MENU');
   };
 
+  // Tombol kirim: panah melesat dulu (±0,4 dtk), baru pesanan dikirim.
+  const [isLaunching, setIsLaunching] = useState(false);
+  const handleLaunchSubmit = () => {
+    if (isLaunching || isSubmitting) return;
+    if (reducedMotion()) { void handleSubmitOrder(); return; }
+    setIsLaunching(true);
+    window.setTimeout(() => {
+      setIsLaunching(false);
+      void handleSubmitOrder();
+    }, 420);
+  };
+
   // Kartu terakhir yang diketuk: titik awal efek "terbang ke keranjang".
-  const flySourceRef = useRef<{ rect: DOMRect | null; image?: string }>({ rect: null });
+  const flySourceRef = useRef<{ rect: DOMRect | null; image?: string; el?: HTMLElement | null }>({ rect: null });
   const launchFly = () => {
-    const { rect, image } = flySourceRef.current;
+    const { rect, image, el } = flySourceRef.current;
     flySourceRef.current = { rect: null };
+    bumpCard(el ?? null);
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => flyToCart(rect, image ? optimizeCloudinaryImage(image, 160) : undefined)));
   };
 
   const handleItemClick = (item: MenuItem, sourceEl?: HTMLElement | null) => {
-    flySourceRef.current = { rect: sourceEl?.getBoundingClientRect() ?? null, image: item.image };
+    flySourceRef.current = { rect: sourceEl?.getBoundingClientRect() ?? null, image: item.image, el: sourceEl };
     if (!item.isAvailable) {
       toast('Menu Sedang Habis', `${item.name} belum tersedia. Silakan pilih menu lain.`);
       return;
@@ -1250,13 +1263,14 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
               <div className="flex gap-3 rounded-2xl border border-emerald-100 bg-emerald-50/70 p-3.5 text-emerald-900"><Wifi className="mt-0.5 h-4 w-4 shrink-0" /><div><p className="text-[12px] font-extrabold">Langsung masuk ke kasir &amp; dapur</p><p className="mt-1 text-[11px] font-medium leading-relaxed text-emerald-800/70">Self-order khusus dine-in. Pembayaran dilakukan kepada kasir.</p></div></div>
             </div>
 
-            <footer className="so-cart-footer fixed inset-x-0 bottom-0 z-30 mx-auto max-w-[540px] border-t border-[var(--so-border)] bg-[var(--so-surface)] p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"><div className="mb-3 flex items-end justify-between"><span className="text-[13px] font-semibold text-[var(--so-text-muted)]">Total · bayar di kasir</span><span key={totalAmount} data-price className="so5-tick text-[20px] font-extrabold tracking-tight text-[var(--so-text)]">{formatMoney(totalAmount)}</span></div><button type="button" onClick={() => void handleSubmitOrder()} disabled={isSubmitting || !cartItems.length} className="so-primary-button disabled:cursor-wait disabled:opacity-55">Ya, kirim pesanan <ArrowRight className="h-4 w-4" /></button></footer>
+            <footer className="so-cart-footer fixed inset-x-0 bottom-0 z-30 mx-auto max-w-[540px] border-t border-[var(--so-border)] bg-[var(--so-surface)] p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"><div className="mb-3 flex items-end justify-between"><span className="text-[13px] font-semibold text-[var(--so-text-muted)]">Total · bayar di kasir</span><span key={totalAmount} data-price className="so5-tick text-[20px] font-extrabold tracking-tight text-[var(--so-text)]">{formatMoney(totalAmount)}</span></div><button type="button" onClick={handleLaunchSubmit} disabled={isSubmitting || isLaunching || !cartItems.length} data-launching={isLaunching || undefined} className="so-primary-button so5-send-button disabled:cursor-wait disabled:opacity-55"><span className="so5-send-label">Ya, kirim pesanan</span><span className="so5-send-arrow"><ArrowRight className="h-4 w-4" /></span></button></footer>
           </main>
         )}
 
         {activeStep === 'SENDING' && (
           <main className={`so-screen so5-sending relative flex min-h-[100dvh] flex-col items-center justify-center overflow-hidden bg-[var(--so-canvas)] px-6 text-center ${stepMotion}`} aria-live="polite">
             <div aria-hidden="true" className="so5-printer">
+              <span className="so5-steam"><i /><i /><i /></span>
               <span className="so5-printer-body"><ChefHat className="h-6 w-6" /><span className="so5-printer-led" /></span>
               <span className="so5-printer-slot" />
               <div className="so5-ticket">
@@ -1268,7 +1282,11 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
             <p className="so5-sending-kicker">Mencetak tiket ke dapur</p>
             <h2 className="mt-2 text-[22px] font-extrabold tracking-[-.04em]">Mengirim pesanan…</h2>
             <p className="mt-2 max-w-[280px] text-[12.5px] font-medium leading-relaxed text-[var(--so-text-muted)]">Jangan tutup halaman sampai pesanan diterima outlet.</p>
-            <div className="so5-progress" aria-hidden="true"><span /></div>
+            <ol className="so5-send-steps" aria-hidden="true">
+              {['Pesanan dikemas', 'Dikirim ke kasir', 'Diterima dapur'].map((label, index) => (
+                <li key={label} style={{ ['--i' as string]: index }}><span className="so5-send-dot"><Check className="h-3 w-3 stroke-[3.5]" /></span>{label}</li>
+              ))}
+            </ol>
             <div className="mt-7 flex items-center gap-2 rounded-full border border-[var(--so-border)] bg-[var(--so-surface)] px-4 py-2.5 text-[11px] font-bold text-[var(--so-text-muted)]"><ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> Proteksi duplikasi aktif</div>
           </main>
         )}
