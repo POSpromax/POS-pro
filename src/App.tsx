@@ -2710,7 +2710,7 @@ export default function App() {
               onSubmitCustomerOrder={handleSubmitCustomerOrder}
               initialTableNumber={tableFromUrl}
               onShowToast={showPushToast}
-              isShiftActive={publicSelfOrderShiftActive}
+              isShiftActive={cloudReadiness.supabase ? publicSelfOrderShiftActive : true}
             />
           </Suspense>
         </div>
