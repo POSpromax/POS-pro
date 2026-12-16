@@ -464,6 +464,37 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
     finally { setLoading(false); }
   };
 
+  // Kasbon yang diajukan karyawan sendiri dari layar absensi (bukan dari payroll).
+  const [selfKasbon, setSelfKasbon] = useState({ amount: '', reason: '', month: '' });
+  const ownKasbons = useMemo(
+    () => (data.kasbonRecords || []).filter((k) => k.user_id === activeUser.id),
+    [data.kasbonRecords, activeUser.id],
+  );
+  const defaultDeductMonth = () => {
+    const next = new Date();
+    next.setMonth(next.getMonth() + 1);
+    return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}`;
+  };
+  const sendSelfKasbon = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const amount = Math.round(Number(String(selfKasbon.amount).replace(/[^0-9]/g, '')));
+    if (!amount || amount <= 0) { onShowToast('Nominal Belum Diisi', 'Isi nominal kasbon yang diajukan.'); return; }
+    if (selfKasbon.reason.trim().length < 3) { onShowToast('Keterangan Belum Diisi', 'Tulis keperluan kasbon minimal 3 karakter.'); return; }
+    setLoading(true);
+    try {
+      await requestKasbon({
+        branchId: currentBranch.id,
+        amount,
+        reason: selfKasbon.reason.trim(),
+        deductMonth: selfKasbon.month || defaultDeductMonth(),
+      });
+      setSelfKasbon({ amount: '', reason: '', month: '' });
+      await refresh();
+      onShowToast('Kasbon Diajukan', 'Pengajuan kasbon masuk ke antrean persetujuan owner.');
+    } catch (err) { onShowToast('Kasbon Gagal', err instanceof Error ? err.message : 'Kasbon tidak dapat disimpan.'); }
+    finally { setLoading(false); }
+  };
+
   const approveKasbon = async (kasbon: KasbonRecord, status: 'APPROVED' | 'REJECTED') => {
     setLoading(true);
     try {
@@ -595,7 +626,7 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
         <div className="flex rounded-2xl bg-[var(--surface-secondary)] p-1 text-[11px] font-bold">
           <button onClick={() => setTab('HISTORY')} className={`rounded-xl px-3 py-2 ${tab === 'HISTORY' ? 'bg-[var(--primary)] text-white' : 'text-slate-500'}`}>DETAIL ABSEN</button>
           {canManage && <button onClick={() => setTab('SCHEDULE')} className={`rounded-xl px-3 py-2 ${tab === 'SCHEDULE' ? 'bg-[var(--primary)] text-white' : 'text-slate-500'}`}>JADWAL SHIFT</button>}
-          <button onClick={() => setTab('LEAVE')} className={`rounded-xl px-3 py-2 ${tab === 'LEAVE' ? 'bg-[var(--primary)] text-white' : 'text-slate-500'}`}>AJUKAN IZIN</button>
+          <button onClick={() => setTab('LEAVE')} className={`rounded-xl px-3 py-2 ${tab === 'LEAVE' ? 'bg-[var(--primary)] text-white' : 'text-slate-500'}`}>IZIN & KASBON</button>
           {canManage && <button onClick={() => setTab('PAYROLL')} className={`rounded-xl px-3 py-2 ${tab === 'PAYROLL' ? 'bg-[var(--primary)] text-white' : 'text-slate-500'}`}>PAYROLL</button>}
         </div>
       </div>
@@ -727,6 +758,35 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
           <button disabled={loading} className="w-full rounded-xl bg-[var(--primary)] p-3 text-xs font-bold text-white disabled:opacity-50">KIRIM PENGAJUAN</button>
         </form>
         <div className="space-y-2"><h3 className="mb-3 text-sm font-bold">{canManage ? 'Antrean Izin Staff · Semua Cabang' : 'Riwayat Pengajuan Saya'}</h3>{visibleLeaves.length === 0 ? <p className="rounded-2xl bg-[var(--surface-secondary)] p-8 text-center text-xs font-bold text-slate-400">Belum ada pengajuan izin.</p> : visibleLeaves.map((item) => <div key={item.id} className="rounded-2xl border border-[var(--panel-border)] p-4"><div className="flex flex-wrap justify-between gap-2"><div><p className="text-sm font-bold">{item.staffName}</p><p className="text-[11px] font-bold text-slate-500">{item.leave_type} - {item.start_date} s/d {item.end_date}{item.branchName ? ` · ${item.branchName}` : ''}</p></div><span className={`h-fit rounded-full px-2.5 py-1 text-[11px] font-bold ${item.status === 'APPROVED' ? 'bg-emerald-100 text-emerald-700' : item.status === 'REJECTED' ? 'bg-rose-100 text-rose-700' : 'bg-[var(--brand-100)] text-[var(--primary-text)]'}`}>{item.status}</span></div><p className="mt-2 text-xs text-slate-600">{item.reason}</p>{item.attachment_url && <a href={item.attachment_url} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-[var(--primary-hover)]"><FileCheck2 className="h-3 w-3"/>Lihat lampiran</a>}{canManage && item.status === 'PENDING' && <div className="mt-3 flex gap-2"><button onClick={() => void decideLeave(item.id, 'APPROVED')} className="rounded-lg bg-[var(--primary)] px-3 py-2 text-[11px] font-bold text-white">SETUJUI</button><button onClick={() => void decideLeave(item.id, 'REJECTED')} className="rounded-lg border border-rose-200 px-3 py-2 text-[11px] font-bold text-rose-600">TOLAK</button></div>}</div>)}</div>
+        <form onSubmit={sendSelfKasbon} className="space-y-3 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-card)] p-4">
+          <div className="flex items-center gap-2"><WalletCards className="h-5 w-5 text-[var(--primary-hover)]"/><h3 className="text-sm font-bold">Pengajuan Kasbon</h3></div>
+          <label className="block text-[11px] font-bold text-slate-500">NOMINAL (Rp)
+            <input inputMode="numeric" value={selfKasbon.amount ? Number(selfKasbon.amount).toLocaleString('id-ID') : ''} onChange={(e) => setSelfKasbon({ ...selfKasbon, amount: e.target.value.replace(/[^0-9]/g, '').slice(0, 9) })} placeholder="500.000" className="mt-1 w-full rounded-xl border border-[var(--panel-border)] bg-white p-3 text-sm font-bold tabular-nums"/>
+          </label>
+          <label className="block text-[11px] font-bold text-slate-500">KEPERLUAN
+            <input value={selfKasbon.reason} onChange={(e) => setSelfKasbon({ ...selfKasbon, reason: e.target.value.slice(0, 200) })} placeholder="Keperluan mendesak..." className="mt-1 w-full rounded-xl border border-[var(--panel-border)] bg-white p-3 text-xs"/>
+          </label>
+          <label className="block text-[11px] font-bold text-slate-500">DIPOTONG DARI GAJI BULAN
+            <input type="month" value={selfKasbon.month || defaultDeductMonth()} onChange={(e) => setSelfKasbon({ ...selfKasbon, month: e.target.value })} className="mt-1 w-full rounded-xl border border-[var(--panel-border)] bg-white p-3 text-xs"/>
+          </label>
+          <p className="text-[11px] font-semibold leading-relaxed text-slate-500">Maksimal 50% gaji pokok. Setelah disetujui, kasbon otomatis dipotong dari slip gaji bulan yang dipilih.</p>
+          <button disabled={loading} className="w-full rounded-xl bg-[var(--primary)] p-3 text-xs font-bold text-white disabled:opacity-50">AJUKAN KASBON</button>
+        </form>
+        <div className="space-y-2">
+          <h3 className="mb-3 text-sm font-bold">{canManage ? 'Kasbon Saya' : 'Riwayat Kasbon Saya'}</h3>
+          {ownKasbons.length === 0
+            ? <p className="rounded-2xl bg-[var(--surface-secondary)] p-8 text-center text-xs font-bold text-slate-400">Belum ada pengajuan kasbon.</p>
+            : ownKasbons.map((k) => (
+              <div key={k.id} className="flex items-start justify-between gap-3 rounded-2xl border border-[var(--panel-border)] p-4">
+                <div className="min-w-0">
+                  <p className="text-sm font-bold tabular-nums">Rp {Number(k.amount).toLocaleString('id-ID')}</p>
+                  <p className="mt-0.5 text-[11px] font-bold text-slate-500">Potong {k.deduct_month || '-'}{k.branchName ? ` · ${k.branchName}` : ''}</p>
+                  {k.reason && <p className="mt-1.5 text-xs text-slate-600">{k.reason}</p>}
+                </div>
+                <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold ${k.status === 'APPROVED' || k.status === 'PAID' ? 'bg-emerald-100 text-emerald-700' : k.status === 'REJECTED' ? 'bg-rose-100 text-rose-700' : 'bg-[var(--brand-100)] text-[var(--primary-text)]'}`}>{k.status === 'PENDING' ? 'MENUNGGU' : k.status === 'APPROVED' ? 'DISETUJUI' : k.status === 'REJECTED' ? 'DITOLAK' : k.status === 'PAID' ? 'DIPOTONG' : k.status}</span>
+              </div>
+            ))}
+        </div>
       </div>}
 
       {tab === 'PAYROLL' && canManage && (

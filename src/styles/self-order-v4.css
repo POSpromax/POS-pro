@@ -1,0 +1,690 @@
+/*
+ * Self-order v4 — hangat, segar, modern (gaya iOS).
+ * Palet: krem-peach + oranye Bakso Ujo. Semua gerak memakai transform/opacity
+ * dan dimatikan oleh prefers-reduced-motion. Cakupan: .theme-self-order.so4
+ * (spesifisitas di atas base.css, tanpa !important kecuali menimpa utilitas).
+ */
+
+/* ---------------- Token ---------------- */
+.theme-self-order.so4 {
+  --so-canvas: #fff7f1;
+  --so-surface: #ffffff;
+  --so-surface-soft: #fff1e7;
+  --so-surface-muted: #fbe6d8;
+  --so-border: #f4e4d8;
+  --so-border-strong: #e9cdb9;
+  --so-text: #24150d;
+  --so-text-soft: #4b3427;
+  --so-text-muted: #8b7262;
+  --so-text-faint: #b9a294;
+  --so-brand: #f05a0f;
+  --so-brand-strong: #d6470a;
+  --so-brand-gradient: linear-gradient(135deg, #ff8a3d 0%, #f05a0f 55%, #e14a06 100%);
+  --so-brand-soft: #ffe9dc;
+  --so-brand-weak: #ffb78f;
+  --so-ink: #26160e;
+  --so-photo-stage: #ffe9da;
+  --so4-shadow-sm: 0 4px 14px rgb(120 60 20 / 7%);
+  --so4-shadow: 0 14px 34px rgb(120 60 20 / 11%);
+  --so4-shadow-brand: 0 14px 28px rgb(240 90 15 / 32%);
+  --so4-spring: cubic-bezier(.34, 1.45, .5, 1);
+  --so4-ease: cubic-bezier(.22, 1, .36, 1);
+}
+.theme-self-order.so4:not(.fixed) { background: var(--so-canvas); }
+.theme-self-order.so4.so-dark {
+  --so-canvas: #1a110c;
+  --so-surface: #25180f;
+  --so-surface-soft: #2e1e14;
+  --so-surface-muted: #3a271b;
+  --so-border: #3b291d;
+  --so-border-strong: #57402f;
+  --so-text: #fff3ea;
+  --so-text-soft: #f1d9c8;
+  --so-text-muted: #c3a593;
+  --so-text-faint: #8e7464;
+  --so-brand-soft: #4a2412;
+  --so-photo-stage: #3a2618;
+  --so-ink: #0f0905;
+}
+.theme-self-order.so4 .so-app-frame { background: var(--so-canvas); box-shadow: 0 18px 70px rgb(120 60 20 / 10%); }
+
+/* ---------------- Masuk bertahap (spring) ---------------- */
+.theme-self-order.so4 .so4-rise {
+  animation: so4Rise 720ms var(--so4-spring) both;
+  animation-delay: var(--d, 0ms);
+}
+@keyframes so4Rise {
+  from { opacity: 0; transform: translate3d(0, 22px, 0) scale(.96); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---------------- Hero ---------------- */
+.theme-self-order.so4 .so4-home { background: var(--so-canvas); }
+.theme-self-order.so4 .so4-hero {
+  position: relative;
+  display: flex;
+  min-height: min(100svh, 800px);
+  flex-direction: column;
+  overflow: hidden;
+  padding: max(1rem, env(safe-area-inset-top)) clamp(1.1rem, 5vw, 1.75rem) 1.6rem;
+  border-radius: 0 0 2.4rem 2.4rem;
+  background:
+    radial-gradient(120% 70% at 50% 0%, #ffe0c9 0%, rgb(255 224 201 / 0) 60%),
+    linear-gradient(180deg, #fff0e4 0%, #ffe6d4 55%, #ffd8bf 100%);
+}
+.theme-self-order.so4.so-dark .so4-hero {
+  background: radial-gradient(120% 70% at 50% 0%, #4a2414 0%, rgb(74 36 20 / 0) 60%), linear-gradient(180deg, #2a160c 0%, #321a0e 60%, #3a1d0f 100%);
+}
+.theme-self-order.so4 .so4-hero-sun {
+  position: absolute;
+  top: 18%;
+  left: 50%;
+  width: 26rem;
+  height: 26rem;
+  margin-left: -13rem;
+  border-radius: 999px;
+  background: radial-gradient(circle, rgb(255 154 92 / 38%) 0%, rgb(255 154 92 / 0) 66%);
+  animation: so4Breath 7s ease-in-out infinite;
+  pointer-events: none;
+}
+.theme-self-order.so4 .so4-hero-dots {
+  position: absolute;
+  inset: 0;
+  opacity: .5;
+  background-image: radial-gradient(rgb(240 90 15 / 16%) 1.2px, transparent 1.3px);
+  background-size: 18px 18px;
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, transparent 55%);
+  mask-image: linear-gradient(180deg, #000 0%, transparent 55%);
+  pointer-events: none;
+}
+@keyframes so4Breath {
+  0%, 100% { transform: scale(1); opacity: .9; }
+  50% { transform: scale(1.08); opacity: 1; }
+}
+.theme-self-order.so4 .so4-topbar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+}
+.theme-self-order.so4 .so4-brand {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: .6rem;
+  padding: .3rem .85rem .3rem .3rem;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 72%);
+  box-shadow: var(--so4-shadow-sm);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+.theme-self-order.so4.so-dark .so4-brand { background: rgb(255 255 255 / 8%); }
+.theme-self-order.so4 .so4-brand img { width: 2.25rem; height: 2.25rem; flex-shrink: 0; border-radius: 999px; object-fit: cover; }
+.theme-self-order.so4 .so4-status {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: .4rem;
+  padding: .5rem .8rem;
+  border-radius: 999px;
+  background: #fff;
+  color: #b42318;
+  font-size: .75rem;
+  font-weight: 800;
+  box-shadow: var(--so4-shadow-sm);
+}
+.theme-self-order.so4 .so4-status[data-open="true"] { color: #067647; }
+.theme-self-order.so4 .so4-status-dot { width: .5rem; height: .5rem; border-radius: 999px; background: currentColor; }
+.theme-self-order.so4 .so4-status[data-open="true"] .so4-status-dot { animation: so4Ping 1.8s ease-out infinite; }
+@keyframes so4Ping {
+  0% { box-shadow: 0 0 0 0 rgb(6 118 71 / 45%); }
+  80%, 100% { box-shadow: 0 0 0 .5rem rgb(6 118 71 / 0); }
+}
+
+/* Hidangan andalan mengambang + uap */
+.theme-self-order.so4 .so4-dish {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+  margin: clamp(1.25rem, 5svh, 2.75rem) auto .75rem;
+  width: min(80vw, 20rem);
+  aspect-ratio: 1;
+}
+.theme-self-order.so4 .so4-plate {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border: .55rem solid #fff;
+  border-radius: 999px;
+  background: radial-gradient(circle at 50% 45%, #fff8f1 0%, #ffe3cf 100%);
+  box-shadow: 0 28px 50px rgb(150 60 10 / 24%), inset 0 0 0 1px rgb(240 90 15 / 8%);
+  animation: so4Float 6s ease-in-out infinite;
+}
+.theme-self-order.so4 .so4-plate img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scale(1.06);
+  animation: so4Spin 60s linear infinite;
+}
+.theme-self-order.so4 .so4-plate-glyph { width: 70%; height: 70%; margin: 15%; color: var(--so-brand); }
+@keyframes so4Float {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, -10px, 0); }
+}
+@keyframes so4Spin { to { transform: scale(1.06) rotate(360deg); } }
+.theme-self-order.so4 .so4-steam {
+  position: absolute;
+  top: -1.4rem;
+  left: 50%;
+  z-index: 2;
+  display: flex;
+  gap: .9rem;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.theme-self-order.so4 .so4-steam i {
+  display: block;
+  width: .55rem;
+  height: 2.6rem;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgb(255 255 255 / 0) 0%, rgb(255 255 255 / 85%) 60%, rgb(255 255 255 / 0) 100%);
+  filter: blur(2px);
+  opacity: 0;
+  animation: so4Steam 3.2s ease-in-out infinite;
+}
+.theme-self-order.so4 .so4-steam i:nth-child(2) { animation-delay: .9s; height: 3.2rem; }
+.theme-self-order.so4 .so4-steam i:nth-child(3) { animation-delay: 1.7s; }
+@keyframes so4Steam {
+  0% { opacity: 0; transform: translate3d(0, 14px, 0) scaleY(.7); }
+  35% { opacity: .9; }
+  100% { opacity: 0; transform: translate3d(6px, -26px, 0) scaleY(1.15); }
+}
+.theme-self-order.so4 .so4-float {
+  position: absolute;
+  z-index: 3;
+  padding: .5rem .75rem;
+  border-radius: 1rem;
+  background: rgb(255 255 255 / 92%);
+  color: var(--so-text);
+  font-size: .75rem;
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: var(--so4-shadow);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  animation: so4Bob 5s ease-in-out infinite;
+}
+.theme-self-order.so4.so-dark .so4-float { background: rgb(40 24 15 / 90%); }
+.theme-self-order.so4 .so4-float-a { top: 14%; left: -8%; animation-delay: -.6s; }
+.theme-self-order.so4 .so4-float-b { bottom: 12%; left: -12%; animation-delay: -2.1s; }
+.theme-self-order.so4 .so4-float-c { top: 34%; right: -7%; text-align: left; animation-delay: -3.4s; }
+@keyframes so4Bob {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(-1.5deg); }
+  50% { transform: translate3d(0, -7px, 0) rotate(1.5deg); }
+}
+
+.theme-self-order.so4 .so4-copy { position: relative; z-index: 2; margin-top: auto; text-align: center; }
+.theme-self-order.so4 .so4-greeting {
+  display: inline-flex;
+  padding: .35rem .8rem;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 70%);
+  color: var(--so-text-soft);
+  font-size: .78rem;
+  font-weight: 700;
+}
+.theme-self-order.so4.so-dark .so4-greeting { background: rgb(255 255 255 / 8%); }
+.theme-self-order.so4 .so4-title {
+  margin: .7rem auto 0;
+  max-width: 21rem;
+  color: var(--so-text);
+  font-size: clamp(1.9rem, 8.4vw, 2.45rem);
+  font-weight: 800;
+  line-height: 1.04;
+  letter-spacing: -.04em;
+  text-wrap: balance;
+}
+.theme-self-order.so4 .so4-accent {
+  background: var(--so-brand-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.theme-self-order.so4 .so4-subtitle {
+  margin: .7rem auto 0;
+  max-width: 20rem;
+  color: var(--so-text-muted);
+  font-size: .9rem;
+  font-weight: 600;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+/* CTA: pil putih dengan kenop oranye + chevron mengalir */
+.theme-self-order.so4 .so4-cta {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  width: 100%;
+  min-height: 4.25rem;
+  align-items: center;
+  margin-top: 1.4rem;
+  padding: .45rem 1.25rem .45rem .45rem;
+  border-radius: 999px;
+  background: #fff;
+  color: var(--so-brand-strong);
+  box-shadow: 0 18px 40px rgb(150 60 10 / 18%);
+  transition: transform 260ms var(--so4-spring), box-shadow 260ms ease;
+}
+.theme-self-order.so4.so-dark .so4-cta { background: #fff4ec; }
+.theme-self-order.so4 .so4-cta:active:not(:disabled) { transform: scale(.97); }
+@media (hover: hover) { .theme-self-order.so4 .so4-cta:hover:not(:disabled) { transform: translateY(-2px); box-shadow: 0 22px 46px rgb(150 60 10 / 24%); } }
+.theme-self-order.so4 .so4-cta:disabled { color: var(--so-text-faint); }
+.theme-self-order.so4 .so4-cta-knob {
+  display: flex;
+  width: 3.35rem;
+  height: 3.35rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--so-brand-gradient);
+  color: #fff;
+  box-shadow: var(--so4-shadow-brand);
+  animation: so4Nudge 2.6s var(--so4-ease) infinite;
+}
+.theme-self-order.so4 .so4-cta:disabled .so4-cta-knob { background: var(--so-surface-muted); color: var(--so-text-faint); box-shadow: none; animation: none; }
+@keyframes so4Nudge {
+  0%, 60%, 100% { transform: translateX(0); }
+  75% { transform: translateX(5px); }
+  88% { transform: translateX(-1px); }
+}
+.theme-self-order.so4 .so4-cta-label { flex: 1; font-size: 1.08rem; font-weight: 800; letter-spacing: -.01em; }
+.theme-self-order.so4 .so4-cta-chevrons { display: flex; }
+.theme-self-order.so4 .so4-cta-chevrons svg { width: 1rem; height: 1rem; margin-left: -.45rem; stroke-width: 3; animation: so4Chevron 1.6s ease-in-out infinite; }
+.theme-self-order.so4 .so4-cta-chevrons svg:nth-child(2) { animation-delay: .18s; }
+.theme-self-order.so4 .so4-cta-chevrons svg:nth-child(3) { animation-delay: .36s; }
+.theme-self-order.so4 .so4-cta:disabled .so4-cta-chevrons { display: none; }
+@keyframes so4Chevron {
+  0%, 100% { opacity: .25; }
+  40% { opacity: 1; }
+}
+.theme-self-order.so4 .so4-cta-meta {
+  position: relative;
+  z-index: 2;
+  margin-top: .7rem;
+  color: var(--so-text-muted);
+  font-size: .75rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+/* ---------------- Konten ---------------- */
+.theme-self-order.so4 .so4-content { gap: 1.75rem; padding-top: 1.6rem; }
+.theme-self-order.so4 .so4-section-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: .75rem; padding-inline: .15rem; }
+.theme-self-order.so4 .so-section-title { font-size: 1.1rem; letter-spacing: -.025em; }
+.theme-self-order.so4 .so-see-all { color: var(--so-brand-strong); }
+
+/* Kategori cepat */
+.theme-self-order.so4 .so4-cat-row { padding-block: .3rem 1.4rem; margin-block: -.3rem -1.2rem; }
+.theme-self-order.so4 .so4-cat {
+  display: flex;
+  width: 4.9rem;
+  flex-shrink: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: .45rem;
+  padding: .8rem .3rem .7rem;
+  border: 1px solid var(--so-border);
+  border-radius: 1.4rem;
+  background: var(--so-surface);
+  box-shadow: var(--so4-shadow-sm);
+  scroll-snap-align: start;
+  transition: transform 260ms var(--so4-spring), border-color 200ms ease, box-shadow 200ms ease;
+  animation: so4Pop 620ms var(--so4-spring) both;
+  animation-delay: calc(380ms + var(--i, 0) * 55ms);
+}
+.theme-self-order.so4 .so4-cat:active:not(:disabled) { transform: scale(.93); }
+@media (hover: hover) { .theme-self-order.so4 .so4-cat:hover:not(:disabled) { transform: translateY(-3px); border-color: var(--so-brand-weak); box-shadow: var(--so4-shadow); } }
+.theme-self-order.so4 .so4-cat:disabled { opacity: .55; }
+.theme-self-order.so4 .so4-cat-emoji {
+  display: flex;
+  width: 2.75rem;
+  height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--so-surface-soft);
+  font-size: 1.45rem;
+  line-height: 1;
+}
+.theme-self-order.so4 .so4-cat-label { color: var(--so-text-soft); font-size: .74rem; font-weight: 800; white-space: nowrap; }
+@keyframes so4Pop {
+  from { opacity: 0; transform: translate3d(0, 14px, 0) scale(.86); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Kartu menu andalan */
+.theme-self-order.so4 .so4-feature {
+  width: 10.5rem;
+  overflow: hidden;
+  border-radius: 1.6rem;
+  background: var(--so-surface);
+  box-shadow: var(--so4-shadow);
+  transition: transform 260ms var(--so4-spring), box-shadow 260ms ease;
+}
+.theme-self-order.so4 .so4-feature:active:not(:disabled) { transform: scale(.96); }
+@media (hover: hover) {
+  .theme-self-order.so4 .so4-feature:hover:not(:disabled) { transform: translateY(-4px); box-shadow: 0 22px 40px rgb(120 60 20 / 16%); }
+  .theme-self-order.so4 .so4-feature:hover .so4-feature-photo img { transform: scale(1.12) rotate(-4deg); }
+}
+.theme-self-order.so4 .so4-feature-photo {
+  position: relative;
+  display: block;
+  margin: .5rem .5rem 0;
+  aspect-ratio: 1 / .82;
+  overflow: hidden;
+  border-radius: 1.2rem;
+  background: var(--so-photo-stage);
+}
+.theme-self-order.so4 .so4-feature-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: opacity 380ms ease, transform 620ms var(--so4-ease);
+}
+.theme-self-order.so4 .so4-plus {
+  display: inline-flex;
+  width: 2.1rem;
+  height: 2.1rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--so-brand-gradient);
+  color: #fff;
+  box-shadow: var(--so4-shadow-brand);
+}
+
+/* Banner promo di dalam v4 */
+.theme-self-order.so4 .so-promo-card { border-radius: 1.7rem; box-shadow: var(--so4-shadow); }
+.theme-self-order.so4 .so-promo-art { background: var(--so-brand-gradient); }
+.theme-self-order.so4 .so-promo-dot[data-active="true"] { background: var(--so-brand); }
+
+/* Ulasan: bintang 5 */
+.theme-self-order.so4 .so4-review {
+  display: flex;
+  align-items: center;
+  gap: .9rem;
+  padding: 1rem;
+  border-radius: 1.5rem;
+  background: linear-gradient(135deg, #fffaf3 0%, #fff1dc 100%);
+  box-shadow: var(--so4-shadow-sm);
+  border: 1px solid #fbe3c2;
+  transition: transform 240ms var(--so4-spring);
+}
+.theme-self-order.so4.so-dark .so4-review { background: var(--so-surface); border-color: var(--so-border); }
+.theme-self-order.so4 .so4-review:active { transform: scale(.98); }
+.theme-self-order.so4 .so4-review-g {
+  display: flex;
+  width: 3rem;
+  height: 3rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 1rem;
+  background: #fff;
+  box-shadow: var(--so4-shadow-sm);
+}
+.theme-self-order.so4 .so4-review-go {
+  display: flex;
+  width: 2.25rem;
+  height: 2.25rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--so-brand);
+  color: #fff;
+}
+.theme-self-order.so4 .so4-stars { display: inline-flex; gap: .12rem; color: #f5a524; }
+.theme-self-order.so4 .so4-star { width: 1.05rem; height: 1.05rem; filter: drop-shadow(0 1px 1px rgb(180 100 0 / 25%)); animation: so4Twinkle 3.6s ease-in-out infinite; }
+.theme-self-order.so4 .so4-star:nth-child(2) { animation-delay: .15s; }
+.theme-self-order.so4 .so4-star:nth-child(3) { animation-delay: .3s; }
+.theme-self-order.so4 .so4-star:nth-child(4) { animation-delay: .45s; }
+.theme-self-order.so4 .so4-star:nth-child(5) { animation-delay: .6s; }
+.theme-self-order.so4 .so4-stars-sm .so4-star { width: .9rem; height: .9rem; }
+@keyframes so4Twinkle {
+  0%, 82%, 100% { transform: scale(1); }
+  88% { transform: scale(1.25) rotate(8deg); }
+  94% { transform: scale(.95); }
+}
+
+/* Info outlet + tombol sosial berwarna merek */
+.theme-self-order.so4 .so4-outlet {
+  padding: 1.1rem;
+  border: 1px solid var(--so-border);
+  border-radius: 1.5rem;
+  background: var(--so-surface);
+  box-shadow: var(--so4-shadow-sm);
+}
+.theme-self-order.so4 .so4-outlet-pin {
+  display: flex;
+  width: 2.75rem;
+  height: 2.75rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 1rem;
+  background: var(--so-brand-soft);
+  color: var(--so-brand);
+}
+.theme-self-order.so4 .so4-socials {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(4.4rem, 1fr));
+  gap: .6rem;
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px dashed var(--so-border-strong);
+}
+.theme-self-order.so4 .so4-social {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: .4rem;
+  transition: transform 240ms var(--so4-spring);
+}
+.theme-self-order.so4 .so4-social:active { transform: scale(.92); }
+@media (hover: hover) { .theme-self-order.so4 .so4-social:hover { transform: translateY(-3px); } }
+.theme-self-order.so4 .so4-social-icon {
+  display: flex;
+  width: 3rem;
+  height: 3rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 1.05rem;
+  background: #64748b;
+  color: #fff;
+  box-shadow: 0 8px 18px rgb(0 0 0 / 12%);
+}
+.theme-self-order.so4 .so4-social[data-kind="WHATSAPP"] .so4-social-icon { background: linear-gradient(135deg, #3ee07a, #1faa55); }
+.theme-self-order.so4 .so4-social[data-kind="INSTAGRAM"] .so4-social-icon { background: radial-gradient(circle at 30% 107%, #fdf497 0%, #fdf497 5%, #fd5949 45%, #d6249f 60%, #285aeb 90%); }
+.theme-self-order.so4 .so4-social[data-kind="TIKTOK"] .so4-social-icon { background: #111; box-shadow: -2px -2px 0 #25f4ee inset, 2px 2px 0 #fe2c55 inset, 0 8px 18px rgb(0 0 0 / 14%); }
+.theme-self-order.so4 .so4-social[data-kind="MAPS"] .so4-social-icon { background: linear-gradient(135deg, #5b9bff, #2a6ae8); }
+.theme-self-order.so4 .so4-social[data-kind="GOFOOD"] .so4-social-icon { background: #ee2737; }
+.theme-self-order.so4 .so4-social[data-kind="GRABFOOD"] .so4-social-icon { background: #00b14f; }
+.theme-self-order.so4 .so4-social[data-kind="SHOPEEFOOD"] .so4-social-icon { background: #ee4d2d; }
+.theme-self-order.so4 .so4-social-label { color: var(--so-text-soft); font-size: .7rem; font-weight: 800; white-space: nowrap; }
+
+/* Sesi aktif & pemberitahuan tutup */
+.theme-self-order.so4 .so4-session { padding: 1rem; border: 1px solid #a6f4c5; border-radius: 1.5rem; background: #ecfdf3; }
+.theme-self-order.so4 .so4-ghost-btn { padding: .7rem; border: 1px solid #75e0a7; border-radius: 1rem; background: #fff; color: #05603a; font-size: .78rem; font-weight: 800; }
+.theme-self-order.so4 .so4-solid-btn { padding: .7rem; border-radius: 1rem; color: #fff; font-size: .78rem; font-weight: 800; }
+.theme-self-order.so4 :is(.so4-ghost-btn, .so4-solid-btn):active { transform: scale(.96); }
+.theme-self-order.so4 .so4-notice { display: flex; gap: .75rem; padding: .95rem; border-radius: 1.3rem; background: #fff4ed; border: 1px solid #ffd6bf; color: #93370d; }
+.theme-self-order.so4 .so4-notice-icon { display: flex; width: 2.2rem; height: 2.2rem; flex-shrink: 0; align-items: center; justify-content: center; border-radius: .8rem; background: #fff; color: var(--so-brand); }
+
+/* Muncul saat digulir */
+@supports (animation-timeline: view()) {
+  .theme-self-order.so4 .so4-inview {
+    animation: so4InView linear both;
+    animation-timeline: view();
+    animation-range: entry 0% entry 42%;
+  }
+}
+@keyframes so4InView {
+  from { opacity: 0; transform: translate3d(0, 26px, 0) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ================= Layar pemesanan ================= */
+.theme-self-order.so4 .so-icon-button {
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--so-surface);
+  color: var(--so-text);
+  box-shadow: var(--so4-shadow-sm);
+}
+.theme-self-order.so4 .so-card { border-color: var(--so-border); border-radius: 1.5rem; box-shadow: var(--so4-shadow-sm); }
+.theme-self-order.so4 .so-primary-button {
+  min-height: 3.5rem;
+  border-radius: 999px;
+  background: var(--so-brand-gradient);
+  box-shadow: var(--so4-shadow-brand);
+}
+.theme-self-order.so4 .so-field-shell { border-radius: 1.15rem; background: var(--so-surface-soft); border-color: transparent; }
+.theme-self-order.so4 .so-field-shell:focus-within { border-color: var(--so-brand-weak); background: var(--so-surface); box-shadow: 0 0 0 4px rgb(240 90 15 / 10%); }
+.theme-self-order.so4 .so-step-progress-track > span[data-active="true"] { background: var(--so-brand); }
+
+/* Header menu */
+.theme-self-order.so4 .so-menu-header {
+  background: rgb(255 247 241 / 88%);
+  -webkit-backdrop-filter: saturate(1.4) blur(18px);
+  backdrop-filter: saturate(1.4) blur(18px);
+  border-bottom: 1px solid rgb(244 228 216 / 70%);
+}
+.theme-self-order.so4.so-dark .so-menu-header { background: rgb(26 17 12 / 86%); }
+.theme-self-order.so4 .so-menu-header input[enterkeyhint="search"] {
+  height: 3rem;
+  border: 0;
+  background: var(--so-surface);
+  box-shadow: var(--so4-shadow-sm);
+}
+.theme-self-order.so4 .so-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  min-height: 2.5rem;
+  padding: 0 1rem 0 .45rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--so-surface);
+  color: var(--so-text-soft);
+  font-size: .8rem;
+  font-weight: 800;
+  box-shadow: var(--so4-shadow-sm);
+  transition: transform 220ms var(--so4-spring), background-color 200ms ease, color 200ms ease;
+}
+.theme-self-order.so4 .so-chip:active { transform: scale(.94); }
+.theme-self-order.so4 .so-chip[data-active="true"] { background: var(--so-brand-gradient); color: #fff; box-shadow: var(--so4-shadow-brand); }
+.theme-self-order.so4 .so4-chip-emoji {
+  display: inline-flex;
+  width: 1.75rem;
+  height: 1.75rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--so-surface-soft);
+  font-size: 1rem;
+  line-height: 1;
+}
+.theme-self-order.so4 .so-chip[data-active="true"] .so4-chip-emoji { background: rgb(255 255 255 / 25%); }
+
+/* Kartu produk */
+.theme-self-order.so4 .so-product-card {
+  overflow: hidden;
+  border: 0;
+  border-radius: 1.6rem;
+  background: var(--so-surface);
+  box-shadow: var(--so4-shadow-sm);
+  animation: so4Pop 560ms var(--so4-spring) both;
+  animation-delay: var(--so-stagger, 0ms);
+  transition: transform 240ms var(--so4-spring), box-shadow 240ms ease;
+}
+.theme-self-order.so4 .so-product-card:active { transform: scale(.97); }
+.theme-self-order.so4 .so-product-card[data-selected="true"] { box-shadow: 0 0 0 2px var(--so-brand), var(--so4-shadow); }
+.theme-self-order.so4 .so-product-card .so-photo-stage {
+  margin: .45rem .45rem 0;
+  border-radius: 1.25rem;
+  background: var(--so-photo-stage);
+}
+.theme-self-order.so4 .so-add-fab {
+  width: 2.35rem;
+  height: 2.35rem;
+  border: 3px solid var(--so-surface);
+  background: var(--so-brand-gradient);
+  color: #fff;
+  box-shadow: var(--so4-shadow-brand);
+}
+.theme-self-order.so4 .so-add-fab[data-active="true"] { width: auto; min-width: 2.35rem; padding: 0 .55rem; background: var(--so-ink); animation: so4Bump 420ms var(--so4-spring); }
+@keyframes so4Bump {
+  0% { transform: scale(.7); }
+  60% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+
+/* Bilah keranjang mengambang */
+.theme-self-order.so4 .so-floating-island {
+  border-radius: 999px;
+  background: var(--so-ink);
+  box-shadow: 0 18px 40px rgb(38 22 14 / 32%);
+  animation: so4Island 560ms var(--so4-spring) both;
+}
+.theme-self-order.so4 .so-floating-island > span:last-child { background: var(--so-brand-gradient); color: #fff; }
+@keyframes so4Island {
+  from { opacity: 0; transform: translate3d(0, 120%, 0) scale(.9); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Keranjang & sukses */
+.theme-self-order.so4 .so-cart-header { background: rgb(255 247 241 / 92%); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
+.theme-self-order.so4.so-dark .so-cart-header { background: rgb(26 17 12 / 90%); }
+.theme-self-order.so4 .so-cart-list .so-photo-stage { border-radius: 1.1rem; background: var(--so-photo-stage); }
+.theme-self-order.so4 .so-stepper { border-radius: 999px; background: var(--so-surface-soft); }
+.theme-self-order.so4 .so-stepper button { border-radius: 999px; }
+.theme-self-order.so4 .so-stepper button:last-child { background: var(--so-brand); color: #fff; }
+.theme-self-order.so4 .so-cart-footer { border-radius: 1.75rem 1.75rem 0 0; box-shadow: 0 -12px 34px rgb(120 60 20 / 10%); border-top: 0; }
+.theme-self-order.so4 .so-cart-footer button { border-radius: 999px; }
+.theme-self-order.so4 .so-success > section:first-of-type { background: var(--so-ink); border-radius: 2rem; }
+.theme-self-order.so4 .so-action-card { border-radius: 1.35rem; box-shadow: var(--so4-shadow-sm); border-color: var(--so-border); }
+.theme-self-order.so4 .so-action-card:active { transform: scale(.96); }
+
+/* Transisi antar-langkah lebih lentur */
+.theme-self-order.so4 .so-step-forward { animation: so4StepIn 520ms var(--so4-ease) both; }
+.theme-self-order.so4 .so-step-backward { animation: so4StepBack 520ms var(--so4-ease) both; }
+@keyframes so4StepIn { from { opacity: 0; transform: translate3d(28px, 0, 0); } to { opacity: 1; transform: none; } }
+@keyframes so4StepBack { from { opacity: 0; transform: translate3d(-28px, 0, 0); } to { opacity: 1; transform: none; } }
+.theme-self-order.so4 .so-home.so-step-forward,
+.theme-self-order.so4 .so-home.so-step-backward { animation-name: so4Fade; }
+@keyframes so4Fade { from { opacity: 0; } to { opacity: 1; } }
+
+@media (min-width: 640px) {
+  .theme-self-order.so4 .so4-hero { min-height: 760px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-self-order.so4 :is(.so4-rise, .so4-hero-sun, .so4-plate, .so4-plate img, .so4-steam i, .so4-float, .so4-status-dot, .so4-cta-knob, .so4-cta-chevrons svg, .so4-cat, .so4-star, .so4-inview, .so-product-card, .so-add-fab, .so-floating-island, .so-step-forward, .so-step-backward) {
+    animation: none !important;
+  }
+  .theme-self-order.so4 .so4-steam { display: none; }
+  .theme-self-order.so4 * { transition-duration: 0ms !important; }
+}

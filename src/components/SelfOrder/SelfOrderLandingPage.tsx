@@ -44,7 +44,8 @@ import {
 } from '../../types/pos';
 import {getPublicOrder, getPublicOrderStatus} from '../../services/orderService';
 import {CondimentSelectionModal} from '../POS/CondimentSelectionModal';
-import {LandingPromoCarousel} from './LandingPromoCarousel';
+import {BowlGlyph, LandingPromoCarousel} from './LandingPromoCarousel';
+import {FiveStars, GoogleIcon, InstagramIcon, MapsIcon, TikTokIcon, WhatsAppIcon} from './BrandIcons';
 
 interface SelfOrderDeviceSession {
   branchId: string;
@@ -118,16 +119,17 @@ const prettyOption = (name: string) => (name === name.toUpperCase()
 
 const formatMoney = (value: number) => `Rp ${value.toLocaleString('id-ID')}`;
 
-const categoryOptions: Array<{key: CategoryType; label: string}> = [
-  {key: 'ALL', label: 'Semua'},
-  {key: 'BAKSO', label: 'Bakso'},
-  {key: 'MIE AYAM', label: 'Mie Ayam'},
-  {key: 'MAKANAN', label: 'Makanan'},
-  {key: 'TAMBAHAN', label: 'Topping'},
-  {key: 'KRIUK', label: 'Kriuk'},
-  {key: 'MINUMAN', label: 'Minuman'},
-  {key: 'BUNDLING', label: 'Paket'},
+const categoryOptions: Array<{key: CategoryType; label: string; emoji: string}> = [
+  {key: 'ALL', label: 'Semua', emoji: '🍽️'},
+  {key: 'BAKSO', label: 'Bakso', emoji: '🥣'},
+  {key: 'MIE AYAM', label: 'Mie Ayam', emoji: '🍜'},
+  {key: 'MAKANAN', label: 'Makanan', emoji: '🍛'},
+  {key: 'TAMBAHAN', label: 'Topping', emoji: '🧆'},
+  {key: 'KRIUK', label: 'Kriuk', emoji: '🥟'},
+  {key: 'MINUMAN', label: 'Minuman', emoji: '🥤'},
+  {key: 'BUNDLING', label: 'Paket', emoji: '🎁'},
 ];
+const categoryLabelFor = (key?: string) => categoryOptions.find((c) => c.key === key)?.label || 'Menu';
 
 const normalizeWhatsappNumber = (value: string) => {
   const digits = value.replace(/[^0-9]/g, '');
@@ -411,6 +413,29 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     () => (profile.landingShowFeaturedMenu === false ? [] : resolveFeaturedMenus(menuItems, profile.landingFeaturedMenuIds)),
     [menuItems, profile.landingShowFeaturedMenu, profile.landingFeaturedMenuIds],
   );
+  // Hero: hidangan andalan pertama yang punya foto, judul dengan kata aksen.
+  const heroDish = useMemo(
+    () => {
+      const ok = (item: MenuItem) => Boolean(item.image) && item.isAvailable !== false && Number(item.price) > 0;
+      return featuredMenus.find((item) => ok(item) && item.category === 'BAKSO')
+        || menuItems.find((item) => ok(item) && item.category === 'BAKSO')
+        || featuredMenus.find(ok) || menuItems.find(ok) || null;
+    },
+    [featuredMenus, menuItems],
+  );
+  const heroDishImage = heroDish?.image ? optimizeCloudinaryImage(heroDish.image, 640) : '';
+  const heroTitle = useMemo(() => {
+    const raw = String(profile.landingHeadline || 'Bakso hangat, langsung dari meja kamu').trim();
+    const words = raw.split(/\s+/);
+    if (words.length < 3) return { lead: '', accent: raw };
+    const cut = Math.max(1, words.length - 2);
+    return { lead: words.slice(0, cut).join(' '), accent: words.slice(cut).join(' ') };
+  }, [profile.landingHeadline]);
+  const availableMenuCount = useMemo(() => menuItems.filter((item) => item.isAvailable !== false).length, [menuItems]);
+  const landingCategories = useMemo(() => {
+    const present = new Set(menuItems.map((item) => item.category));
+    return categoryOptions.filter((c) => c.key !== 'ALL' && present.has(c.key));
+  }, [menuItems]);
   const [prefersDark, setPrefersDark] = useState(() => typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
   useEffect(() => {
     const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -909,9 +934,19 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         : `Halo ${profile.name}, saya ingin bertanya mengenai self-order.`,
     )}`
     : '';
+  const socialLinks = (() => {
+    const icon = (type: string) => type === 'WHATSAPP' ? <WhatsAppIcon className="h-5 w-5" />
+      : type === 'INSTAGRAM' ? <InstagramIcon className="h-5 w-5" />
+      : type === 'TIKTOK' ? <TikTokIcon className="h-5 w-5" />
+      : type === 'MAPS' ? <MapsIcon className="h-5 w-5" />
+      : <ExternalLink className="h-5 w-5" />;
+    const list = brandLinks.map((link) => ({ key: link.id, kind: link.type, href: link.href, label: link.label || LANDING_LINK_META[link.type].label, icon: icon(link.type) }));
+    if (whatsappOrderUrl && !brandLinks.some((l) => l.type === 'WHATSAPP')) list.unshift({ key: 'wa', kind: 'WHATSAPP', href: whatsappOrderUrl, label: 'WhatsApp', icon: icon('WHATSAPP') });
+    return list;
+  })();
 
   return (
-    <div className={`theme-self-order min-h-[100dvh] w-full font-sans text-[var(--so-text)] antialiased ${isDarkTheme ? 'so-dark' : ''}`} style={themeStyle as React.CSSProperties}>
+    <div className={`theme-self-order so4 min-h-[100dvh] w-full font-sans text-[var(--so-text)] antialiased ${isDarkTheme ? 'so-dark' : ''}`} style={themeStyle as React.CSSProperties}>
       {localToast && (
         <div
           role="status"
@@ -929,110 +964,118 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
       <div className="so-app-frame relative mx-auto min-h-[100dvh] w-full max-w-[540px] overflow-hidden bg-[var(--so-canvas)] shadow-[0_0_70px_rgba(15,23,42,.08)]">
         {activeStep === 'LANDING' && (
-          <main className={`so-home min-h-[100dvh] pb-10 ${stepMotion}`}>
-            <section className="so-home-hero relative min-h-[46dvh] overflow-hidden bg-[#0d0f12] px-5 pb-14 pt-5 text-white">
-              {wallpaperUrl && (
-                <img src={wallpaperUrl} alt="" aria-hidden="true" decoding="async" fetchPriority="high"
-                  className="so-home-wallpaper absolute inset-0 h-full w-full object-cover opacity-50" />
-              )}
-              <div aria-hidden="true" className="so-hero-glow" />
-              <div aria-hidden="true" className="so-home-scrim absolute inset-0" />
+          <main className={`so-home so4-home min-h-[100dvh] pb-10 ${stepMotion}`}>
+            <section className="so4-hero">
+              <span aria-hidden="true" className="so4-hero-sun" />
+              <span aria-hidden="true" className="so4-hero-dots" />
 
-              <div className="so-home-nav relative z-10 flex items-center justify-between gap-3 so-reveal-1">
-                <span className="so-home-mode inline-flex items-center gap-2 rounded-full border border-white/12 bg-white/10 px-3 py-1.5 text-[12px] font-extrabold uppercase tracking-[.18em] text-white/85 backdrop-blur-md">
-                  <QrCode className="h-3.5 w-3.5 text-[var(--so-brand-weak)]" /> Pesan di sini{selectedTable ? ` · Meja ${selectedTable}` : ''}
+              <div className="so4-topbar so4-rise" style={{ ['--d' as string]: '0ms' }}>
+                <span className="so4-brand">
+                  <img src={profile.logoUrl ? optimizeCloudinaryImage(profile.logoUrl, 160) : '/brand/app-icon.svg'} alt="" decoding="async" />
+                  <span className="min-w-0">
+                    <span className="block truncate text-[13px] font-extrabold leading-tight">{profile.name || currentBranch.name}</span>
+                    <span className="block truncate text-[11px] font-semibold text-[var(--so-text-muted)]">{currentBranch.name}</span>
+                  </span>
                 </span>
-                <span className={`so-service-status inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-extrabold uppercase tracking-wider backdrop-blur-md ${serviceOpen ? 'border-emerald-300/20 bg-emerald-400/12 text-emerald-200' : 'border-rose-300/20 bg-rose-400/12 text-rose-200'}`}>
-                  <span className={`h-1.5 w-1.5 rounded-full ${serviceOpen ? 'bg-emerald-400 so-live-dot' : 'bg-rose-400'}`} />
-                  {serviceOpen ? 'Buka' : 'Tutup'}
+                <span className="so4-status" data-open={serviceOpen}>
+                  <span className="so4-status-dot" />{serviceOpen ? 'Buka' : 'Tutup'}
                 </span>
               </div>
 
-              <div className="so-home-story relative z-10 mx-auto mt-9 max-w-[380px] text-center">
-                <div className="so-home-brandline mx-auto flex h-20 w-20 items-center justify-center overflow-hidden rounded-[1.65rem] border border-white/15 bg-white/10 shadow-[0_18px_45px_rgba(0,0,0,.25)] backdrop-blur-md so-reveal-2">
-                  {profile.logoUrl
-                    ? <img src={optimizeCloudinaryImage(profile.logoUrl, 220)} alt={profile.name} decoding="async" className="h-full w-full object-contain p-2" />
-                    : <img src="/brand/app-icon.svg" alt={profile.name || 'Logo'} decoding="async" className="h-full w-full object-cover" />}
-                  <span className="so-home-greeting">{landingCopy.greeting} 👋</span>
-                </div>
-                <h1 className="so-home-title mt-2 text-[32px] font-extrabold leading-[1.02] tracking-[-.04em] so-reveal-3">{profile.landingHeadline || profile.name || 'Selamat datang'}</h1>
-                <p className="so-home-subtitle mx-auto mt-3 max-w-[320px] text-[13px] font-semibold leading-relaxed text-white/70 so-reveal-4">
-                  {profile.landingSubheadline || 'Pesan langsung dari meja kamu. Cepat, praktis, langsung masuk ke kasir & dapur.'}
+              <div className="so4-dish so4-rise" style={{ ['--d' as string]: '90ms' }}>
+                <span aria-hidden="true" className="so4-steam"><i /><i /><i /></span>
+                <span className="so4-plate">
+                  {heroDishImage
+                    ? <img src={heroDishImage} alt={heroDish?.name || ''} decoding="async" fetchPriority="high" />
+                    : <BowlGlyph className="so4-plate-glyph" />}
+                </span>
+                <span className="so4-float so4-float-a">⚡ Tanpa antre</span>
+                <span className="so4-float so4-float-b">🔥 Hangat dari dapur</span>
+                {heroDish && heroDish.price > 0 && <span className="so4-float so4-float-c"><span className="block text-[10px] font-bold text-[var(--so-text-muted)]">Favorit</span><span data-price className="block text-[13px] font-extrabold">{formatMoney(heroDish.price)}</span></span>}
+              </div>
+
+              <div className="so4-copy">
+                <span className="so4-greeting so4-rise" style={{ ['--d' as string]: '160ms' }}>{landingCopy.greeting} 👋{selectedTable ? ` · Meja ${selectedTable}` : ''}</span>
+                <h1 className="so4-title so4-rise" style={{ ['--d' as string]: '210ms' }}>
+                  {heroTitle.lead}{heroTitle.lead ? ' ' : ''}<span className="so4-accent">{heroTitle.accent}</span>
+                </h1>
+                <p className="so4-subtitle so4-rise" style={{ ['--d' as string]: '260ms' }}>
+                  {profile.landingSubheadline || 'Pesan langsung dari meja kamu. Pesanan masuk ke kasir & dapur seketika — tinggal duduk manis.'}
                 </p>
               </div>
+
+              <button type="button" onClick={handleStartOrder} disabled={!serviceOpen} className="so4-cta so4-rise" style={{ ['--d' as string]: '320ms' }}>
+                <span className="so4-cta-knob"><ArrowRight className="h-5 w-5" /></span>
+                <span className="so4-cta-label">{serviceOpen ? landingCopy.ctaLabel : 'Outlet sedang tutup'}</span>
+                <span aria-hidden="true" className="so4-cta-chevrons"><ChevronRight /><ChevronRight /><ChevronRight /></span>
+              </button>
+              <p className="so4-cta-meta so4-rise" style={{ ['--d' as string]: '360ms' }}>
+                {availableMenuCount} menu{availableTables.length ? ` · ${availableTables.length} meja siap` : ''} · bayar di kasir
+              </p>
             </section>
 
-            <section className="so-home-content relative z-20 -mt-8 space-y-4 px-[18px] sm:px-5">
-              <button type="button" onClick={handleStartOrder} disabled={!serviceOpen} className="so-primary-cta group so-reveal-3">
-                <span className="text-left">
-                  <span className="block text-[11px] font-extrabold text-white/72">{availableTables.length ? `${availableTables.length} meja siap` : 'Menu tersedia'}</span>
-                  <span className="mt-1 block text-[22px] font-extrabold leading-none text-white">{landingCopy.ctaLabel}</span>
-                </span>
-                <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white text-[var(--so-brand)] shadow-sm transition group-active:translate-x-0.5"><ArrowRight className="h-5 w-5" /></span>
-              </button>
-
+            <section className="so-home-content so4-content">
               {canAddMoreToActiveBill && deviceSession && (
-                <div className="so-card border-emerald-200 bg-emerald-50/85 p-4 so-reveal-4">
+                <div className="so4-session so4-inview">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-2.5 py-1 text-[10px] font-extrabold text-white">
-                      <ShieldCheck className="h-3 w-3" /> Sesi Meja {deviceSession.tableNumber} Aktif
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-2.5 py-1 text-[11px] font-extrabold text-white">
+                      <ShieldCheck className="h-3 w-3" /> Meja {deviceSession.tableNumber} aktif
                     </span>
                     <span className="text-[11px] font-extrabold text-emerald-800">{deviceSession.orderNumber}</span>
                   </div>
-                  <p className="mt-2.5 text-[12px] font-extrabold text-emerald-950">
-                    Hai {deviceSession.customerName}, tagihan meja kamu masih terbuka
-                  </p>
-                  <p className="mt-1 text-[12px] font-semibold leading-relaxed text-emerald-800/80">
-                    Kamu bisa langsung menambah menu ke tagihan yang sama dari HP ini sampai pembayaran selesai di kasir.
-                  </p>
+                  <p className="mt-2.5 text-[14px] font-extrabold text-emerald-950">Hai {deviceSession.customerName}, tagihan meja kamu masih terbuka</p>
+                  <p className="mt-1 text-[12px] font-semibold leading-relaxed text-emerald-800/80">Tambah menu ke tagihan yang sama dari HP ini sampai pembayaran selesai di kasir.</p>
                   <div className="mt-3 grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void handleResumeActiveOrderStatus()}
-                      className="rounded-xl border border-emerald-300 bg-white px-3 py-2.5 text-[12px] font-extrabold text-emerald-800 transition active:scale-95"
-                    >
-                      Lihat Status
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleStartAddonOrder}
-                      className="rounded-xl bg-emerald-600 px-3 py-2.5 text-[12px] font-extrabold text-white shadow-sm transition active:scale-95"
-                    >
-                      + Tambah Pesanan
-                    </button>
+                    <button type="button" onClick={() => void handleResumeActiveOrderStatus()} className="so4-ghost-btn">Lihat status</button>
+                    <button type="button" onClick={handleStartAddonOrder} className="so4-solid-btn bg-emerald-600">+ Tambah pesanan</button>
                   </div>
                 </div>
               )}
 
               {!serviceOpen && (
-                <div className="flex gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-rose-800">
-                  <Info className="mt-0.5 h-4 w-4 shrink-0" />
-                  <div><p className="text-xs font-extrabold">Self-order sedang berhenti</p><p className="mt-1 text-[12px] font-medium leading-relaxed">Shift kasir outlet belum aktif. Hubungi petugas untuk bantuan.</p></div>
+                <div className="so4-notice so4-inview">
+                  <span className="so4-notice-icon"><Clock3 className="h-4 w-4" /></span>
+                  <div><p className="text-[13px] font-extrabold">Self-order sedang istirahat</p><p className="mt-0.5 text-[12px] font-medium leading-relaxed">Shift kasir belum dibuka. Hubungi petugas untuk memesan.</p></div>
                 </div>
               )}
+
+              <div className="so4-inview">
+                <div className="so4-section-head"><p className="so-section-title">Mau makan apa hari ini?</p></div>
+                <div className="so-snap-row so4-cat-row -mx-[18px] flex gap-2.5 overflow-x-auto px-[18px] sm:-mx-5 sm:px-5">
+                  {landingCategories.map((category, index) => (
+                    <button key={category.key} type="button" disabled={!serviceOpen}
+                      onClick={() => { setSelectedCategory(category.key); handleStartOrder(); }}
+                      className="so4-cat" style={{ ['--i' as string]: index }}>
+                      <span className="so4-cat-emoji" aria-hidden="true">{category.emoji}</span>
+                      <span className="so4-cat-label">{category.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
 
               {landingPromoList.length > 0 && (
                 <LandingPromoCarousel promos={landingPromoList} title={landingCopy.promoTitle} />
               )}
 
               {featuredMenus.length > 0 && (
-                <div className="so-inview">
-                  <div className="mb-2 flex items-center justify-between px-1">
+                <div className="so4-inview">
+                  <div className="so4-section-head">
                     <p className="so-section-title">{landingCopy.featuredTitle}</p>
-                    <button type="button" onClick={handleStartOrder} disabled={!serviceOpen} className="so-see-all">Lihat menu <ChevronRight className="h-3.5 w-3.5" /></button>
+                    <button type="button" onClick={handleStartOrder} disabled={!serviceOpen} className="so-see-all">Lihat semua <ChevronRight className="h-3.5 w-3.5" /></button>
                   </div>
                   <div className="so-snap-row so-feature-row -mx-[18px] flex gap-3 overflow-x-auto px-[18px] sm:-mx-5 sm:px-5">
                     {featuredMenus.map((item, index) => (
                       <button key={item.id} type="button" onClick={handleStartOrder} disabled={!serviceOpen}
-                        className="so-feature-card shrink-0 snap-start text-left" style={{ ['--so-stagger' as string]: index }}>
-                        <span className="so-feature-photo">
-                          <img src={optimizeCloudinaryImage(item.image || '', 320)} alt={item.name} loading="lazy" decoding="async" data-fade onLoad={(event) => { event.currentTarget.dataset.loaded = '1'; }} />
+                        className="so4-feature shrink-0 snap-start text-left" style={{ ['--i' as string]: index }}>
+                        <span className="so4-feature-photo">
+                          <img src={optimizeCloudinaryImage(item.image || '', 360)} alt={item.name} loading="lazy" decoding="async" data-fade onLoad={(event) => { event.currentTarget.dataset.loaded = '1'; }} />
                         </span>
-                        <span className="block px-3 pb-3 pt-2.5">
-                          <span className="block truncate text-[13.5px] font-bold leading-tight">{item.name}</span>
-                          <span className="mt-2 flex items-center justify-between gap-2">
-                            <span data-price className="text-[14px] font-extrabold">{formatMoney(item.price)}</span>
-                            <span aria-hidden="true" className="so-feature-add"><Plus className="h-4 w-4 stroke-[2.6]" /></span>
+                        <span className="block px-3.5 pb-3.5 pt-3">
+                          <span className="block truncate text-[14px] font-extrabold leading-tight">{item.name}</span>
+                          <span className="mt-0.5 block truncate text-[11.5px] font-semibold text-[var(--so-text-muted)]">{categoryLabelFor(item.category)}</span>
+                          <span className="mt-2.5 flex items-center justify-between gap-2">
+                            <span data-price className="text-[15px] font-extrabold text-[var(--so-brand-strong)]">{formatMoney(item.price)}</span>
+                            <span aria-hidden="true" className="so4-plus"><Plus className="h-4 w-4 stroke-[2.8]" /></span>
                           </span>
                         </span>
                       </button>
@@ -1041,38 +1084,37 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                 </div>
               )}
 
-              <div className="so-card so-inview p-4">
-                <div className="flex items-center gap-3">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[var(--so-brand-soft)] text-[var(--so-brand)]"><MapPin className="h-4 w-4" /></span>
+              {googleReviewUrl && (
+                <a href={googleReviewUrl} target="_blank" rel="noreferrer noopener" className="so4-review so4-inview">
+                  <span className="so4-review-g"><GoogleIcon className="h-6 w-6" /></span>
+                  <span className="min-w-0 flex-1">
+                    <FiveStars className="so4-stars" />
+                    <span className="mt-1 block text-[14px] font-extrabold leading-tight">{landingCopy.reviewTitle}</span>
+                    <span className="mt-0.5 block text-[12px] font-semibold text-[var(--so-text-muted)]">{landingCopy.reviewNote}</span>
+                  </span>
+                  <span className="so4-review-go"><ChevronRight className="h-4 w-4" /></span>
+                </a>
+              )}
+
+              <div className="so4-outlet so4-inview">
+                <div className="flex items-start gap-3">
+                  <span className="so4-outlet-pin"><MapsIcon className="h-5 w-5" /></span>
                   <div className="min-w-0 flex-1">
-                    <h2 className="truncate text-[13px] font-extrabold">{currentBranch.name}</h2>
-                    <p className="mt-0.5 line-clamp-2 text-[12px] font-semibold leading-relaxed text-[var(--so-text-muted)]">{currentBranch.address || profile.address}</p>
+                    <h2 className="text-[14px] font-extrabold leading-tight">{currentBranch.name}</h2>
+                    <p className="mt-1 line-clamp-2 text-[12px] font-semibold leading-relaxed text-[var(--so-text-muted)]">{currentBranch.address || profile.address}</p>
                   </div>
                 </div>
-                {(brandLinks.length > 0 || whatsappOrderUrl) && (
-                  <div className="mt-3.5 flex flex-wrap gap-2 border-t border-[var(--so-border)] pt-3.5">
-                    {whatsappOrderUrl && !brandLinks.some((l) => l.type === 'WHATSAPP') && (
-                      <a href={whatsappOrderUrl} target="_blank" rel="noreferrer noopener" className="so-link-chip" style={{ ['--chip' as string]: LANDING_LINK_META.WHATSAPP.color }}>
-                        <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
-                      </a>
-                    )}
-                    {brandLinks.map((link) => (
-                      <a key={link.id} href={link.href} target="_blank" rel="noreferrer noopener" className="so-link-chip" style={{ ['--chip' as string]: LANDING_LINK_META[link.type].color }}>
-                        {link.type === 'INSTAGRAM' ? <Instagram className="h-3.5 w-3.5" /> : link.type === 'MAPS' ? <MapPin className="h-3.5 w-3.5" /> : link.type === 'WHATSAPP' ? <MessageCircle className="h-3.5 w-3.5" /> : <ExternalLink className="h-3.5 w-3.5" />}
-                        {link.label || LANDING_LINK_META[link.type].label}
+                {socialLinks.length > 0 && (
+                  <div className="so4-socials">
+                    {socialLinks.map((link) => (
+                      <a key={link.key} href={link.href} target="_blank" rel="noreferrer noopener" className="so4-social" data-kind={link.kind} aria-label={link.label}>
+                        <span className="so4-social-icon">{link.icon}</span>
+                        <span className="so4-social-label">{link.label}</span>
                       </a>
                     ))}
                   </div>
                 )}
               </div>
-
-              {googleReviewUrl && (
-                <a href={googleReviewUrl} target="_blank" rel="noreferrer noopener" className="so-card so-inview flex items-center gap-3 p-4">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-amber-50 text-amber-500"><Star className="h-4 w-4 fill-current" /></span>
-                  <span className="min-w-0 flex-1"><span className="block text-[13px] font-extrabold">{landingCopy.reviewTitle}</span><span className="mt-0.5 block text-[12px] font-semibold text-[var(--so-text-muted)]">{landingCopy.reviewNote}</span></span>
-                  <ChevronRight className="h-4 w-4 text-[var(--so-text-faint)]" />
-                </a>
-              )}
 
               <div className="flex items-center justify-center pb-2 pt-1">
                 <button type="button" onClick={() => void handleShare()} className="inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-[12px] font-extrabold text-[var(--so-text-muted)]"><Share2 className="h-3.5 w-3.5" /> Bagikan halaman ini</button>
@@ -1141,7 +1183,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
               </div>
               <div className="so-snap-row -mx-4 mt-3 flex gap-2 overflow-x-auto px-4">
                 {categoryOptions.map((category) => (
-                  <button key={category.key} type="button" data-active={selectedCategory === category.key} onClick={() => setSelectedCategory(category.key)} className="so-chip shrink-0 snap-start">{category.label}</button>
+                  <button key={category.key} type="button" data-active={selectedCategory === category.key} onClick={() => setSelectedCategory(category.key)} className="so-chip shrink-0 snap-start"><span aria-hidden="true" className="so4-chip-emoji">{category.emoji}</span>{category.label}</button>
                 ))}
               </div>
               {!isAddonMode && <SelfOrderStepProgress step={2} />}
@@ -1306,7 +1348,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
             <section className="mt-4 grid grid-cols-2 gap-3">
               <button type="button" onClick={handleSaveReceiptPng} className="so-action-card"><Download className="h-5 w-5 text-[var(--so-brand)]" /><span>Simpan Struk PNG</span></button>
               <a href={whatsappOrderUrl || undefined} onClick={(event) => {if (!whatsappOrderUrl) event.preventDefault();}} target="_blank" rel="noreferrer" className={`so-action-card ${whatsappOrderUrl ? '' : 'pointer-events-none opacity-50'}`}><MessageCircle className="h-5 w-5 text-emerald-600" /><span>WhatsApp Kami</span></a>
-              <a href={googleReviewUrl || undefined} onClick={(event) => {if (!googleReviewUrl) event.preventDefault();}} target="_blank" rel="noreferrer" className={`so-action-card ${googleReviewUrl ? '' : 'pointer-events-none opacity-50'}`}><ExternalLink className="h-5 w-5 text-[var(--so-text-soft)]" /><span>{landingCopy.reviewTitle}</span></a>
+              <a href={googleReviewUrl || undefined} onClick={(event) => {if (!googleReviewUrl) event.preventDefault();}} target="_blank" rel="noreferrer" className={`so-action-card ${googleReviewUrl ? '' : 'pointer-events-none opacity-50'}`}><FiveStars className="so4-stars so4-stars-sm" /><span>{landingCopy.reviewTitle}</span></a>
               <button type="button" onClick={() => void handleShare()} className="so-action-card"><Share2 className="h-5 w-5 text-[var(--so-text-soft)]" /><span>Bagikan Pesanan</span></button>
             </section>
 

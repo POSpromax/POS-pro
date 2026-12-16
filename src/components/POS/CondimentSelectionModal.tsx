@@ -535,7 +535,7 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
   const lineTotal = finalUnitPrice * (allowQuantity ? quantity : 1);
 
   return (
-    <div className={`theme-self-order fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4 ${darkMode ? 'so-dark' : ''}`}>
+    <div className={`theme-self-order so4 fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4 ${darkMode ? 'so-dark' : ''}`}>
       <button type="button" aria-label="Tutup" onClick={onClose} className="so-sheet-scrim absolute inset-0 bg-[#0b0c0f]/55 backdrop-blur-[2px]" />
       <section role="dialog" aria-modal="true" aria-label={menuItem.name} className="so-sheet relative flex max-h-[calc(100%-2.25rem)] w-full max-w-[520px] flex-col overflow-hidden rounded-t-[1.75rem] bg-[var(--so-canvas)] shadow-[0_-20px_60px_rgba(0,0,0,.25)] sm:rounded-[1.75rem]">
         {/* Header ringkas muncul setelah foto tergulir */}
