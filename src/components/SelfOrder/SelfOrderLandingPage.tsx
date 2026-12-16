@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -46,6 +46,7 @@ import {getPublicOrder, getPublicOrderStatus} from '../../services/orderService'
 import {CondimentSelectionModal} from '../POS/CondimentSelectionModal';
 import {LandingPromoCarousel} from './LandingPromoCarousel';
 import {HeroSlideshow} from './HeroSlideshow';
+import {flyToCart, reducedMotion, runStepTransition, supportsViewTransition} from './selfOrderMotion';
 import {FiveStars, GoogleIcon, InstagramIcon, MapsIcon, TikTokIcon, WhatsAppIcon} from './BrandIcons';
 
 interface SelfOrderDeviceSession {
@@ -188,7 +189,22 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
   onShowToast,
   isShiftActive = true,
 }) => {
-  const [activeStep, setActiveStep] = useState<SelfOrderStep>('LANDING');
+  const [activeStep, setActiveStepRaw] = useState<SelfOrderStep>('LANDING');
+  const activeStepRef = useRef<SelfOrderStep>('LANDING');
+  activeStepRef.current = activeStep;
+  // Semua perpindahan layar lewat sini: View Transitions (dorong ala iOS) bila ada.
+  const setActiveStep = useCallback((next: SelfOrderStep) => {
+    const from = activeStepRef.current;
+    if (next === from) return;
+    const dir = SELF_ORDER_STEP_ORDER.indexOf(next) >= SELF_ORDER_STEP_ORDER.indexOf(from) ? 'forward' : 'backward';
+    runStepTransition(dir, () => {
+      setActiveStepRaw(next);
+      // Layar baru selalu mulai dari atas.
+      const scroller = document.querySelector('[data-self-order-scroll]');
+      if (scroller) scroller.scrollTop = 0;
+      window.scrollTo(0, 0);
+    });
+  }, []);
   // Arah transisi antar-layar: maju geser dari kanan, mundur dari kiri.
   // Hanya transform+opacity (GPU), dan dimatikan oleh prefers-reduced-motion di base.css.
   const prevStepRef = useRef<SelfOrderStep>(activeStep);
@@ -197,7 +213,8 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     stepDirRef.current = SELF_ORDER_STEP_ORDER.indexOf(activeStep) >= SELF_ORDER_STEP_ORDER.indexOf(prevStepRef.current) ? 'forward' : 'backward';
     prevStepRef.current = activeStep;
   }
-  const stepMotion = stepDirRef.current === 'forward' ? 'so-step-forward' : 'so-step-backward';
+  // Bila View Transitions dipakai, animasi CSS per layar tidak perlu (hindari animasi ganda).
+  const stepMotion = supportsViewTransition() ? '' : stepDirRef.current === 'forward' ? 'so-step-forward' : 'so-step-backward';
   const [selectedTable, setSelectedTable] = useState(initialTableNumber);
   const [customerName, setCustomerName] = useState('');
   const [orderNotes, setOrderNotes] = useState('');
@@ -420,10 +437,6 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     return { lead: words.slice(0, cut).join(' '), accent: words.slice(cut).join(' ') };
   }, [profile.landingHeadline]);
   const availableMenuCount = useMemo(() => menuItems.filter((item) => item.isAvailable !== false).length, [menuItems]);
-  const landingCategories = useMemo(() => {
-    const present = new Set(menuItems.map((item) => item.category));
-    return categoryOptions.filter((c) => c.key !== 'ALL' && present.has(c.key));
-  }, [menuItems]);
   const [prefersDark, setPrefersDark] = useState(() => typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
   useEffect(() => {
     const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -489,7 +502,16 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     setActiveStep('MENU');
   };
 
-  const handleItemClick = (item: MenuItem) => {
+  // Kartu terakhir yang diketuk: titik awal efek "terbang ke keranjang".
+  const flySourceRef = useRef<{ rect: DOMRect | null; image?: string }>({ rect: null });
+  const launchFly = () => {
+    const { rect, image } = flySourceRef.current;
+    flySourceRef.current = { rect: null };
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => flyToCart(rect, image ? optimizeCloudinaryImage(image, 160) : undefined)));
+  };
+
+  const handleItemClick = (item: MenuItem, sourceEl?: HTMLElement | null) => {
+    flySourceRef.current = { rect: sourceEl?.getBoundingClientRect() ?? null, image: item.image };
     if (!item.isAvailable) {
       toast('Menu Sedang Habis', `${item.name} belum tersedia. Silakan pilih menu lain.`);
       return;
@@ -518,6 +540,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         category: item.category,
       }];
     });
+    launchFly();
   };
 
   const handleConfirmCondiments = (
@@ -548,6 +571,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       notes: notes || undefined,
       selectedCondiments: selectedCondiments.length ? selectedCondiments : undefined,
     }]);
+    launchFly();
   };
 
   const splitCartItemIntoSinglePortions = (cartItemId: string) => {
@@ -709,9 +733,14 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
     setIsSubmitting(true);
     setActiveStep('SENDING');
+    const sendingStartedAt = Date.now();
 
     try {
       const savedOrder = await onSubmitCustomerOrder(draftOrder);
+      // Pesanan sudah tersimpan; layar "mengirim" ditahan sebentar agar animasinya terbaca.
+      const minSendingMs = reducedMotion() ? 0 : 1500;
+      const remaining = minSendingMs - (Date.now() - sendingStartedAt);
+      if (remaining > 0) await new Promise((resolve) => window.setTimeout(resolve, remaining));
       if (savedOrder.selfOrderSessionToken) {
         const nextSession: SelfOrderDeviceSession = {
           branchId: currentBranch.id,
@@ -950,7 +979,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         <p className="so-desktop-note">Pesan langsung dari meja. Pesanan masuk ke kasir dan dapur seketika.</p>
       </aside>
 
-      <div className="so-app-frame relative mx-auto min-h-[100dvh] w-full max-w-[540px] overflow-hidden bg-[var(--so-canvas)] shadow-[0_0_70px_rgba(15,23,42,.08)]">
+      <div data-sheet-open={Boolean(activeItemForCondiment) || undefined} className="so-app-frame relative mx-auto min-h-[100dvh] w-full max-w-[540px] overflow-hidden bg-[var(--so-canvas)] shadow-[0_0_70px_rgba(15,23,42,.08)]">
         {activeStep === 'LANDING' && (
           <main className={`so-home so4-home min-h-[100dvh] pb-10 ${stepMotion}`}>
             <section className="so5-hero">
@@ -973,8 +1002,11 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
               <div className="so5-copy">
                 <span className="so5-greeting so4-rise" style={{ ['--d' as string]: '140ms' }}>{landingCopy.greeting} 👋{selectedTable ? ` · Meja ${selectedTable}` : ''}</span>
-                <h1 className="so5-title so4-rise" style={{ ['--d' as string]: '200ms' }}>
-                  {heroTitle.lead}{heroTitle.lead ? ' ' : ''}<span className="so5-accent">{heroTitle.accent}</span>
+                <h1 className="so5-title" aria-label={`${heroTitle.lead} ${heroTitle.accent}`.trim()}>
+                  {[...heroTitle.lead.split(/\s+/).filter(Boolean).map((word) => ({ word, accent: false })), ...heroTitle.accent.split(/\s+/).filter(Boolean).map((word) => ({ word, accent: true }))]
+                    .map((part, index) => (
+                      <span key={`${part.word}-${index}`} aria-hidden="true" className={`so5-word${part.accent ? ' so5-accent' : ''}`} style={{ ['--i' as string]: index }}>{part.word}{' '}</span>
+                    ))}
                 </h1>
                 <p className="so5-subtitle so4-rise" style={{ ['--d' as string]: '260ms' }}>
                   {profile.landingSubheadline || 'Pesan langsung dari meja kamu. Pesanan masuk ke kasir & dapur seketika — tinggal duduk manis.'}
@@ -1013,20 +1045,6 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                   <div><p className="text-[13px] font-extrabold">Self-order sedang istirahat</p><p className="mt-0.5 text-[12px] font-medium leading-relaxed">Shift kasir belum dibuka. Hubungi petugas untuk memesan.</p></div>
                 </div>
               )}
-
-              <div className="so4-inview">
-                <div className="so4-section-head"><p className="so-section-title">Mau makan apa hari ini?</p></div>
-                <div className="so-snap-row so4-cat-row -mx-[18px] flex gap-2.5 overflow-x-auto px-[18px] sm:-mx-5 sm:px-5">
-                  {landingCategories.map((category, index) => (
-                    <button key={category.key} type="button" disabled={!serviceOpen}
-                      onClick={() => { setSelectedCategory(category.key); handleStartOrder(); }}
-                      className="so4-cat" style={{ ['--i' as string]: index }}>
-                      <span className="so4-cat-emoji" aria-hidden="true">{category.emoji}</span>
-                      <span className="so4-cat-label">{category.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
 
               {landingPromoList.length > 0 && (
                 <LandingPromoCarousel promos={landingPromoList} title={landingCopy.promoTitle} fallbackImage={heroPhotos[0]?.src} />
@@ -1149,7 +1167,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                   const soldOut = item.isAvailable === false;
                   return (
                     <article key={item.id} data-selected={qty > 0} data-soldout={soldOut} className="so-product-card" style={{['--so-stagger' as string]: `${Math.min(index, 9) * 32}ms`}}>
-                      <button type="button" onClick={() => handleItemClick(item)} disabled={soldOut} className="flex h-full flex-col text-left disabled:cursor-not-allowed">
+                      <button type="button" onClick={(event) => handleItemClick(item, event.currentTarget.querySelector('.so-photo-stage') as HTMLElement | null)} disabled={soldOut} className="flex h-full flex-col text-left disabled:cursor-not-allowed">
                         <div className="so-photo-stage">
                           {item.image
                             ? <img src={optimizeCloudinaryImage(item.image, 480)} alt={item.name} loading={index < 2 ? 'eager' : 'lazy'} decoding="async" fetchPriority={index === 0 ? 'high' : 'auto'} data-fade onLoad={(event) => { event.currentTarget.dataset.loaded = '1'; }} />
@@ -1176,7 +1194,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
               <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">
                 <button type="button" onClick={() => setActiveStep('CART')} className="so-floating-island so-island-enter pointer-events-auto flex w-full items-center gap-3 p-2.5 pl-3 text-white">
                   <span key={totalCartQty} className="so-cart-pop flex h-10 min-w-10 items-center justify-center rounded-full bg-[var(--so-brand)] px-2 text-[14px] font-extrabold text-white">{totalCartQty}</span>
-                  <span className="min-w-0 flex-1 text-left"><span className="block text-[11px] font-semibold text-white/60">{totalCartQty} item di keranjang</span><span data-price className="block text-[16px] font-extrabold">{formatMoney(totalAmount)}</span></span>
+                  <span className="min-w-0 flex-1 text-left"><span className="block text-[11px] font-semibold text-white/60">{totalCartQty} item di keranjang</span><span key={totalAmount} data-price className="so5-tick block text-[16px] font-extrabold">{formatMoney(totalAmount)}</span></span>
                   <span className="flex h-10 items-center gap-1 rounded-full bg-white px-4 text-[13px] font-extrabold text-[var(--so-ink)]">Lanjut <ChevronRight className="h-4 w-4" /></span>
                 </button>
               </div>
@@ -1200,15 +1218,15 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
               <section className="space-y-3">
                 <div className="flex items-baseline justify-between gap-3"><h3 className="text-[15px] font-extrabold tracking-[-.01em]">{totalCartQty} item</h3><button type="button" onClick={() => setActiveStep('MENU')} className="inline-flex items-center gap-1 rounded-full bg-[var(--so-brand-soft)] px-3 py-1.5 text-[12px] font-bold text-[var(--so-brand-strong)]"><Plus className="h-3.5 w-3.5" /> Tambah menu</button></div>
 
-                {cartItems.map((item) => {
+                {cartItems.map((item, cartIndex) => {
                   const menu = menuItems.find((menuItem) => menuItem.id === item.menuId);
                   const noteExpanded = Boolean(item.notes) || expandedNoteIds.has(item.id);
                   return (
-                    <article key={item.id} className="so-card p-3.5">
+                    <article key={item.id} className="so-card so5-cart-item p-3.5" style={{ ['--i' as string]: Math.min(cartIndex, 8) }}>
                       <div className="flex items-start gap-3">
                         <div className="so-photo-stage h-[68px] w-[68px] shrink-0 rounded-2xl">{menu?.image ? <img src={optimizeCloudinaryImage(menu.image, 220)} alt="" loading="lazy" /> : <div className="flex h-full items-center justify-center"><Utensils className="h-5 w-5 text-[var(--so-text-faint)]" /></div>}</div>
                         <div className="min-w-0 flex-1"><p className="text-[14px] font-bold leading-snug">{item.menuName}</p>{item.selectedCondiments?.length ? <p className="mt-0.5 line-clamp-3 text-[12px] font-medium leading-snug text-[var(--so-text-muted)]">{item.selectedCondiments.map((group) => `${prettyOption(group.groupName)}: ${group.options.map(prettyOption).join(', ')}`).join(' · ')}</p> : null}<p data-price className="mt-1 text-[14px] font-extrabold">{formatMoney(item.price * item.quantity)}</p></div>
-                        <div className="so-stepper so-stepper-sm self-end"><button type="button" onClick={() => handleUpdateQty(item.id, -1)} aria-label={`Kurangi ${item.menuName}`}><Minus className="h-3.5 w-3.5" /></button><span className="w-5 text-center text-[13px] font-extrabold tabular-nums">{item.quantity}</span><button type="button" onClick={() => handleUpdateQty(item.id, 1)} aria-label={`Tambah ${item.menuName}`}><Plus className="h-3.5 w-3.5" /></button></div>
+                        <div className="so-stepper so-stepper-sm self-end"><button type="button" onClick={() => handleUpdateQty(item.id, -1)} aria-label={`Kurangi ${item.menuName}`}><Minus className="h-3.5 w-3.5" /></button><span key={item.quantity} className="so5-tick w-5 text-center text-[13px] font-extrabold tabular-nums">{item.quantity}</span><button type="button" onClick={() => handleUpdateQty(item.id, 1)} aria-label={`Tambah ${item.menuName}`}><Plus className="h-3.5 w-3.5" /></button></div>
                       </div>
 
                       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[var(--so-border)] pt-3">
@@ -1232,33 +1250,48 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
               <div className="flex gap-3 rounded-2xl border border-emerald-100 bg-emerald-50/70 p-3.5 text-emerald-900"><Wifi className="mt-0.5 h-4 w-4 shrink-0" /><div><p className="text-[12px] font-extrabold">Langsung masuk ke kasir &amp; dapur</p><p className="mt-1 text-[11px] font-medium leading-relaxed text-emerald-800/70">Self-order khusus dine-in. Pembayaran dilakukan kepada kasir.</p></div></div>
             </div>
 
-            <footer className="so-cart-footer fixed inset-x-0 bottom-0 z-30 mx-auto max-w-[540px] border-t border-[var(--so-border)] bg-[var(--so-surface)] p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"><div className="mb-3 flex items-end justify-between"><span className="text-[13px] font-semibold text-[var(--so-text-muted)]">Total · bayar di kasir</span><span data-price className="text-[20px] font-extrabold tracking-tight text-[var(--so-text)]">{formatMoney(totalAmount)}</span></div><button type="button" onClick={() => void handleSubmitOrder()} disabled={isSubmitting || !cartItems.length} className="so-primary-button disabled:cursor-wait disabled:opacity-55">Ya, kirim pesanan <ArrowRight className="h-4 w-4" /></button></footer>
+            <footer className="so-cart-footer fixed inset-x-0 bottom-0 z-30 mx-auto max-w-[540px] border-t border-[var(--so-border)] bg-[var(--so-surface)] p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"><div className="mb-3 flex items-end justify-between"><span className="text-[13px] font-semibold text-[var(--so-text-muted)]">Total · bayar di kasir</span><span key={totalAmount} data-price className="so5-tick text-[20px] font-extrabold tracking-tight text-[var(--so-text)]">{formatMoney(totalAmount)}</span></div><button type="button" onClick={() => void handleSubmitOrder()} disabled={isSubmitting || !cartItems.length} className="so-primary-button disabled:cursor-wait disabled:opacity-55">Ya, kirim pesanan <ArrowRight className="h-4 w-4" /></button></footer>
           </main>
         )}
 
         {activeStep === 'SENDING' && (
-          <main className={`so-screen so-sending relative flex min-h-[100dvh] flex-col items-center justify-center overflow-hidden bg-[var(--so-canvas)] px-6 text-center ${stepMotion}`} aria-live="polite">
-            <div className="absolute left-1/2 top-1/2 h-72 w-72 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--so-brand-soft)]/60 blur-3xl" />
-            <div className="relative"><div className="absolute inset-[-22px] rounded-full border border-[var(--so-border)] motion-safe:animate-[selfOrderOrbit_6s_linear_infinite]" /><span className="relative flex h-20 w-20 items-center justify-center rounded-[1.6rem] bg-[var(--so-brand)] text-white so-brand-shadow"><ChefHat className="h-8 w-8" /></span></div>
-            <p className="mt-12 text-[12px] font-extrabold text-[var(--so-brand)]">Menghubungkan ke outlet</p><h2 className="mt-2 text-[22px] font-extrabold tracking-[-.04em]">Mengirim pesanan...</h2><p className="mt-2 max-w-[280px] text-[12px] font-semibold leading-relaxed text-[var(--so-text-muted)]">Mohon tunggu sebentar. Jangan tutup halaman sampai pesanan berhasil diterima.</p><div className="mt-7 flex items-center gap-2">{[0, 1, 2].map((index) => <span key={index} className="h-2.5 w-2.5 rounded-full bg-[var(--so-brand)] motion-safe:animate-[selfOrderDot_1.2s_ease-in-out_infinite]" style={{animationDelay: `${index * 150}ms`}} />)}</div><div className="mt-9 flex items-center gap-2 rounded-full border border-[var(--so-border)] bg-white px-4 py-2.5 text-[11px] font-bold text-[var(--so-text-muted)] shadow-sm"><ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> Proteksi duplikasi aktif</div>
+          <main className={`so-screen so5-sending relative flex min-h-[100dvh] flex-col items-center justify-center overflow-hidden bg-[var(--so-canvas)] px-6 text-center ${stepMotion}`} aria-live="polite">
+            <div aria-hidden="true" className="so5-printer">
+              <span className="so5-printer-body"><ChefHat className="h-6 w-6" /><span className="so5-printer-led" /></span>
+              <span className="so5-printer-slot" />
+              <div className="so5-ticket">
+                <span className="so5-ticket-head" />
+                {cartItems.slice(0, 4).map((item) => <span key={item.id} className="so5-ticket-line"><b>{item.quantity}×</b><i /></span>)}
+                <span className="so5-ticket-cut" />
+              </div>
+            </div>
+            <p className="so5-sending-kicker">Mencetak tiket ke dapur</p>
+            <h2 className="mt-2 text-[22px] font-extrabold tracking-[-.04em]">Mengirim pesanan…</h2>
+            <p className="mt-2 max-w-[280px] text-[12.5px] font-medium leading-relaxed text-[var(--so-text-muted)]">Jangan tutup halaman sampai pesanan diterima outlet.</p>
+            <div className="so5-progress" aria-hidden="true"><span /></div>
+            <div className="mt-7 flex items-center gap-2 rounded-full border border-[var(--so-border)] bg-[var(--so-surface)] px-4 py-2.5 text-[11px] font-bold text-[var(--so-text-muted)]"><ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> Proteksi duplikasi aktif</div>
           </main>
         )}
 
         {activeStep === 'ORDER_SUCCESS' && (
           <main className={`so-screen so-success min-h-[100dvh] bg-[var(--so-canvas)] px-[18px] pb-8 pt-5 sm:px-5 ${stepMotion}`}>
-            <section className="relative overflow-hidden rounded-[1.8rem] bg-[var(--so-ink)] p-5 text-white shadow-[0_20px_55px_rgba(28,28,30,.18)]"><span className="absolute inset-x-0 top-0 h-1 bg-[var(--so-brand)]" />
-              <div className="flex items-start justify-between gap-4"><span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-400 text-[#173020] so-success-pop"><Check className="h-7 w-7 stroke-[3]" /></span><span className="rounded-full border border-white/10 bg-white/[.08] px-3 py-1.5 text-[11px] font-extrabold text-white/65">{liveSubmittedOrder?.orderNumber}</span></div>
+            <section className="so5-card-rise relative overflow-visible rounded-[1.8rem] bg-[var(--so-ink)] p-5 text-white shadow-[0_20px_55px_rgba(28,28,30,.18)]" style={{ ['--d' as string]: '0ms' }}>
+              <div className="flex items-start justify-between gap-4"><span className="so5-check" aria-hidden="true">
+                <span className="so5-check-ring" />
+                <svg viewBox="0 0 52 52"><circle className="so5-check-circle" cx="26" cy="26" r="24" /><path className="so5-check-tick" d="M15 27.5l7.2 7.2L37.5 19" /></svg>
+                <span className="so5-confetti">{Array.from({ length: 14 }, (_, i) => <i key={i} style={{ ['--a' as string]: `${(i * 360) / 14}deg`, ['--c' as string]: ['#ff5a1f', '#34d399', '#fbbf24', '#60a5fa', '#f472b6'][i % 5], ['--r' as string]: `${46 + (i % 3) * 14}px` }} />)}</span>
+              </span><span className="rounded-full border border-white/10 bg-white/[.08] px-3 py-1.5 text-[11px] font-extrabold text-white/65">{liveSubmittedOrder?.orderNumber}</span></div>
               <p className="mt-5 text-[11px] font-extrabold text-emerald-300">Pesanan diterima</p><h2 className="mt-1 text-[25px] font-extrabold tracking-[-.04em]">Pesanan berhasil!</h2><p className="mt-2 text-[12px] font-medium leading-relaxed text-white/58">Pesanan sudah masuk ke {currentBranch.name}. Silakan tetap di meja dan pantau statusnya.</p>
               <div className="mt-5 grid grid-cols-2 gap-2"><div className="rounded-2xl border border-white/10 bg-white/[.07] p-3"><p className="text-[10px] font-extrabold text-white/35">Order</p><p className="mt-1 text-[12px] font-extrabold text-[var(--so-brand-weak)]">{liveSubmittedOrder?.orderNumber}</p></div><div className="rounded-2xl border border-white/10 bg-white/[.07] p-3"><p className="text-[10px] font-extrabold text-white/35">Meja</p><p className="mt-1 text-[12px] font-extrabold text-[var(--so-brand-weak)]">{selectedTable}</p></div></div>
             </section>
 
-            <section className="so-card mt-4 p-4">
+            <section className="so-card so5-card-rise mt-4 p-4" style={{ ['--d' as string]: '140ms' }}>
               <div className="flex items-center justify-between"><div aria-live="polite" aria-atomic="true"><p className="so-meta-label">Status pesanan · Live</p><p className="mt-1 text-[13px] font-extrabold">{statusIndex === 0 ? 'Pesanan diterima' : statusIndex === 1 ? 'Sedang disiapkan' : 'Siap disajikan'}</p></div><span className={`flex h-10 w-10 items-center justify-center rounded-2xl ${statusIndex === 2 ? 'bg-emerald-50 text-emerald-600' : 'bg-[var(--so-brand-soft)] text-[var(--so-brand)]'}`}><ChefHat className="h-5 w-5" /></span></div>
-              <div className="mt-5 grid grid-cols-3 gap-2">{['Diterima', 'Disiapkan', 'Siap'].map((label, index) => <div key={label} className="text-center"><span className={`mx-auto flex h-8 w-8 items-center justify-center rounded-full text-[12px] font-extrabold transition ${index <= statusIndex ? 'bg-[var(--so-brand)] text-white' : 'bg-[var(--so-surface-soft)] text-[var(--so-text-faint)]'}`}>{index < statusIndex ? <Check className="h-3.5 w-3.5" /> : index + 1}</span><p className={`mt-2 text-[11px] font-extrabold ${index <= statusIndex ? 'text-[var(--so-text)]' : 'text-[var(--so-text-faint)]'}`}>{label}</p></div>)}</div>
+              <div className="so5-steps relative mt-5 grid grid-cols-3 gap-2"><span aria-hidden="true" className="so5-steps-track"><span style={{ transform: `scaleX(${Math.min(statusIndex, 2) / 2})` }} /></span>{['Diterima', 'Disiapkan', 'Siap'].map((label, index) => <div key={label} className="text-center"><span className={`mx-auto flex h-8 w-8 items-center justify-center rounded-full text-[12px] font-extrabold transition ${index <= statusIndex ? 'bg-[var(--so-brand)] text-white' : 'bg-[var(--so-surface-soft)] text-[var(--so-text-faint)]'}`}>{index < statusIndex ? <Check className="h-3.5 w-3.5" /> : index + 1}</span><p className={`mt-2 text-[11px] font-extrabold ${index <= statusIndex ? 'text-[var(--so-text)]' : 'text-[var(--so-text-faint)]'}`}>{label}</p></div>)}</div>
               <div className="mt-4 flex items-center gap-2 rounded-xl border border-[var(--so-border)] bg-[var(--so-surface-soft)] px-3 py-2.5 text-[11px] font-bold text-[var(--so-text-soft)]"><Clock3 className="h-3.5 w-3.5 shrink-0" /> Pembayaran dilakukan langsung kepada kasir.</div>
             </section>
 
-            <section className="so-card mt-4 p-4">
+            <section className="so-card so5-card-rise mt-4 p-4" style={{ ['--d' as string]: '240ms' }}>
               <div className="flex items-center justify-between border-b border-[var(--so-border)] pb-3"><div className="flex items-center gap-2"><Receipt className="h-4 w-4 text-[var(--so-brand)]" /><p className="text-[12px] font-extrabold">Struk Pesanan</p></div><span className="text-[11px] font-extrabold text-[var(--so-text-muted)]">{submittedItemCount} item</span></div>
               <div className="divide-y divide-[var(--so-border)]">{(liveSubmittedOrder?.items || cartItems).map((item) => <div key={item.id} className="flex items-start gap-3 py-3"><span className="flex h-7 min-w-7 items-center justify-center rounded-lg bg-[var(--so-surface-soft)] text-[11px] font-extrabold text-[var(--so-text-soft)]">{item.quantity}×</span><div className="min-w-0 flex-1"><p className="text-[12px] font-extrabold">{item.menuName}</p>{item.selectedCondiments?.map((group) => <p key={`${item.id}-${group.groupName}`} className="mt-1 text-[11px] font-medium text-[var(--so-text-muted)]">{prettyOption(group.groupName)}: {group.options.map(prettyOption).join(', ')}</p>)}{item.notes && <p className="mt-1 text-[11px] font-bold text-[var(--so-brand)]">Catatan: {item.notes}</p>}</div><span className="text-[12px] font-extrabold">{formatMoney(item.price * item.quantity)}</span></div>)}</div>
               {liveSubmittedOrder?.notes && <div className="rounded-xl bg-[var(--so-surface-soft)] px-3 py-2 text-[11px] font-medium text-[var(--so-text-soft)]">Catatan umum: {liveSubmittedOrder.notes}</div>}
@@ -1293,7 +1326,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
               </section>
             ) : null}
 
-            <section className="mt-4 grid grid-cols-2 gap-3">
+            <section className="so5-card-rise mt-4 grid grid-cols-2 gap-3" style={{ ['--d' as string]: '320ms' }}>
               <button type="button" onClick={handleSaveReceiptPng} className="so-action-card"><Download className="h-5 w-5 text-[var(--so-brand)]" /><span>Simpan Struk PNG</span></button>
               <a href={whatsappOrderUrl || undefined} onClick={(event) => {if (!whatsappOrderUrl) event.preventDefault();}} target="_blank" rel="noreferrer" className={`so-action-card ${whatsappOrderUrl ? '' : 'pointer-events-none opacity-50'}`}><MessageCircle className="h-5 w-5 text-emerald-600" /><span>WhatsApp Kami</span></a>
               <a href={googleReviewUrl || undefined} onClick={(event) => {if (!googleReviewUrl) event.preventDefault();}} target="_blank" rel="noreferrer" className={`so-action-card ${googleReviewUrl ? '' : 'pointer-events-none opacity-50'}`}><FiveStars className="so4-stars so4-stars-sm" /><span>{landingCopy.reviewTitle}</span></a>

@@ -695,56 +695,80 @@
 .theme-self-order.so4 .so5-hero { position: relative; padding-bottom: .5rem; }
 .theme-self-order.so4 .so5-stage {
   position: relative;
-  height: clamp(320px, 54svh, 470px);
+  height: clamp(340px, 60svh, 520px);
   overflow: hidden;
-  border-radius: 0 0 2.25rem 2.25rem;
   background: var(--so-surface-soft);
 }
-.theme-self-order.so4 .so5-slides { position: absolute; inset: 0; }
+.theme-self-order.so4 .so5-slides { position: absolute; inset: 0; z-index: 0; isolation: isolate; }
 .theme-self-order.so4 .so5-slide {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
-  opacity: 0;
-  transform: scale(1.14) translate3d(0, 1.5%, 0);
-  transition: opacity 1100ms var(--so4-ease), transform 6000ms cubic-bezier(.2, .6, .2, 1);
-  will-change: opacity, transform;
+  visibility: hidden;
+  will-change: clip-path, transform;
 }
-.theme-self-order.so4 .so5-slide[data-active="true"] { opacity: 1; transform: scale(1.02) translate3d(0, 0, 0); }
+.theme-self-order.so4 .so5-slide[data-state="prev"] {
+  z-index: 1;
+  visibility: visible;
+  animation: so5Recede 1100ms var(--so4-ease) forwards;
+}
+.theme-self-order.so4 .so5-slide[data-state="active"] {
+  z-index: 2;
+  visibility: visible;
+  animation: so5Reveal 1100ms cubic-bezier(.65, 0, .25, 1) both, so5Drift 6200ms cubic-bezier(.2, .6, .2, 1) both;
+}
+.theme-self-order.so4 .so5-slide[data-state="active"][data-first="true"] { animation: so5FirstIn 1200ms var(--so4-ease) both, so5Drift 6200ms cubic-bezier(.2, .6, .2, 1) both; }
+@keyframes so5Reveal {
+  from { clip-path: circle(0% at 50% 92%); }
+  to { clip-path: circle(150% at 50% 92%); }
+}
+@keyframes so5Drift {
+  from { transform: scale(1.22) translate3d(0, 2%, 0); }
+  to { transform: scale(1.04) translate3d(0, 0, 0); }
+}
+@keyframes so5Recede {
+  from { transform: scale(1.04); filter: brightness(1); }
+  to { transform: scale(.96); filter: brightness(.7); }
+}
+@keyframes so5FirstIn {
+  from { opacity: 0; clip-path: inset(8% 8% 8% 8% round 2rem); }
+  to { opacity: 1; clip-path: inset(0 0 0 0 round 0); }
+}
+/* Bilah progres ala Stories */
+.theme-self-order.so4 .so5-stories {
+  position: absolute;
+  inset: max(.55rem, env(safe-area-inset-top)) clamp(1rem, 5vw, 1.5rem) auto;
+  z-index: 4;
+  display: flex;
+  gap: .3rem;
+}
+.theme-self-order.so4 .so5-story {
+  position: relative;
+  flex: 1;
+  height: .2rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 35%);
+}
+.theme-self-order.so4 .so5-story::after { content: ""; position: absolute; inset: -.6rem 0; }
+.theme-self-order.so4 .so5-story-fill { position: absolute; inset: 0; border-radius: inherit; background: #fff; transform: scaleX(0); transform-origin: left; }
+.theme-self-order.so4 .so5-story[data-state="done"] .so5-story-fill { transform: scaleX(1); }
+.theme-self-order.so4 .so5-story[data-state="active"] .so5-story-fill { animation: so5Story var(--so5-slide-ms, 4600ms) linear forwards; }
+.theme-self-order.so4 .so5-story[data-paused] .so5-story-fill { animation-play-state: paused; }
+@keyframes so5Story { to { transform: scaleX(1); } }
 .theme-self-order.so4 .so5-slides-empty { display: flex; align-items: center; justify-content: center; background: var(--so-brand-soft); }
 .theme-self-order.so4 .so5-slides-glyph { width: 42%; color: var(--so-brand); opacity: .85; }
 .theme-self-order.so4 .so5-stage-fade {
   position: absolute;
   inset: 0;
+  z-index: 1;
   pointer-events: none;
   background:
-    linear-gradient(180deg, rgb(0 0 0 / 38%) 0%, rgb(0 0 0 / 0) 26%),
-    linear-gradient(0deg, rgb(0 0 0 / 30%) 0%, rgb(0 0 0 / 0) 30%);
+    linear-gradient(180deg, rgb(0 0 0 / 42%) 0%, rgb(0 0 0 / 0) 24%),
+    linear-gradient(0deg, var(--so-canvas) 0%, color-mix(in srgb, var(--so-canvas) 70%, transparent) 9%, transparent 30%);
 }
-.theme-self-order.so4 .so5-slide-dots {
-  position: absolute;
-  left: 50%;
-  bottom: 1rem;
-  z-index: 2;
-  display: flex;
-  gap: .35rem;
-  padding: .4rem .55rem;
-  border-radius: 999px;
-  background: rgb(0 0 0 / 22%);
-  transform: translateX(-50%);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-}
-.theme-self-order.so4 .so5-slide-dot {
-  width: .45rem;
-  height: .45rem;
-  border-radius: 999px;
-  background: rgb(255 255 255 / 55%);
-  transition: width 420ms var(--so4-ease), background-color 300ms ease;
-}
-.theme-self-order.so4 .so5-slide-dot[data-active="true"] { width: 1.35rem; background: #fff; }
 .theme-self-order.so4 .so5-topbar {
   position: absolute;
   inset: 0 0 auto;
@@ -753,7 +777,7 @@
   align-items: center;
   justify-content: space-between;
   gap: .75rem;
-  padding: max(1rem, env(safe-area-inset-top)) clamp(1rem, 5vw, 1.5rem) 0;
+  padding: calc(max(.55rem, env(safe-area-inset-top)) + .9rem) clamp(1rem, 5vw, 1.5rem) 0;
   color: #fff;
 }
 .theme-self-order.so4 .so5-brand {
@@ -786,7 +810,7 @@
 .theme-self-order.so4 .so5-status-dot { width: .5rem; height: .5rem; border-radius: 999px; background: currentColor; }
 .theme-self-order.so4 .so5-status[data-open="true"] .so5-status-dot { animation: so4Ping 1.8s ease-out infinite; }
 
-.theme-self-order.so4 .so5-copy { position: relative; padding: 1.4rem clamp(1.1rem, 5vw, 1.75rem) 0; text-align: center; }
+.theme-self-order.so4 .so5-copy { position: relative; z-index: 2; margin-top: -2.2rem; padding: 0 clamp(1.1rem, 5vw, 1.75rem) 0; text-align: center; }
 .theme-self-order.so4 .so5-greeting { display: inline-flex; padding: .35rem .8rem; border-radius: 999px; background: var(--so-surface-soft); color: var(--so-text-soft); font-size: .78rem; font-weight: 700; }
 .theme-self-order.so4 .so5-title {
   margin: .75rem auto 0;
@@ -913,4 +937,142 @@
 @media (prefers-reduced-motion: reduce) {
   .theme-self-order.so4 :is(.so5-slide, .so5-cta::after, .so5-cta-knob, .so5-promo-glow-a, .so5-promo-shine, .so5-promo-dish, .so5-promo-dish img, .so5-status-dot) { animation: none !important; transition: none !important; }
   .theme-self-order.so4 .so5-cta::after, .theme-self-order.so4 .so5-promo-shine { display: none; }
+}
+
+
+/* ================= v5 motion set ================= */
+/* Judul: kata demi kata naik dari blur */
+.theme-self-order.so4 .so5-word {
+  display: inline-block;
+  white-space: pre;
+  animation: so5WordIn 760ms var(--so4-ease) both;
+  animation-delay: calc(220ms + var(--i, 0) * 70ms);
+}
+@keyframes so5WordIn {
+  from { opacity: 0; transform: translate3d(0, .55em, 0) rotate(3deg); filter: blur(6px); }
+  to { opacity: 1; transform: none; filter: blur(0); }
+}
+
+/* Parallax hero saat digulir (browser yang mendukung scroll-timeline) */
+@supports (animation-timeline: scroll()) {
+  .theme-self-order.so4 .so5-slides {
+    animation: so5Parallax linear both;
+    animation-timeline: scroll(nearest block);
+    animation-range: 0 480px;
+  }
+  .theme-self-order.so4 .so5-topbar {
+    animation: so5TopbarFade linear both;
+    animation-timeline: scroll(nearest block);
+    animation-range: 0 260px;
+  }
+}
+@keyframes so5Parallax { to { transform: translate3d(0, 22%, 0) scale(1.06); } }
+@keyframes so5TopbarFade { to { opacity: 0; transform: translate3d(0, -12px, 0); } }
+
+/* Pindah layar: dorongan ala iOS lewat View Transitions */
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 460ms; animation-timing-function: cubic-bezier(.32, .72, 0, 1); }
+html[data-so-dir="forward"]::view-transition-old(root) { animation-name: so5VtOutLeft; }
+html[data-so-dir="forward"]::view-transition-new(root) { animation-name: so5VtInRight; }
+html[data-so-dir="backward"]::view-transition-old(root) { animation-name: so5VtOutRight; z-index: 2; }
+html[data-so-dir="backward"]::view-transition-new(root) { animation-name: so5VtInLeft; }
+@keyframes so5VtInRight { from { transform: translate3d(100%, 0, 0); box-shadow: -20px 0 40px rgb(0 0 0 / 12%); } to { transform: none; } }
+@keyframes so5VtOutLeft { to { transform: translate3d(-28%, 0, 0); opacity: .6; } }
+@keyframes so5VtOutRight { to { transform: translate3d(100%, 0, 0); } }
+@keyframes so5VtInLeft { from { transform: translate3d(-28%, 0, 0); opacity: .6; } to { transform: none; opacity: 1; } }
+
+/* Lembar pilihan menu: halaman belakang mundur ala iOS */
+.theme-self-order.so4 .so-app-frame { transition: transform 480ms cubic-bezier(.32, .72, 0, 1), border-radius 480ms ease, filter 480ms ease; transform-origin: 50% 0; }
+.theme-self-order.so4 .so-app-frame[data-sheet-open] { transform: translate3d(0, 10px, 0) scale(.93); border-radius: 1.4rem; filter: brightness(.92); }
+.theme-self-order.so4 .so-sheet { animation: so5SheetUp 520ms cubic-bezier(.32, .72, 0, 1) both; }
+@keyframes so5SheetUp { from { transform: translate3d(0, 100%, 0); } to { transform: none; } }
+
+/* Terbang ke keranjang (elemen sementara di <body>) */
+.so5-fly {
+  position: fixed;
+  z-index: 200;
+  border: 3px solid #fff;
+  border-radius: 999px;
+  background: #ff5a1f center / cover no-repeat;
+  box-shadow: 0 10px 24px rgb(0 0 0 / 22%);
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+/* Angka yang berubah bergulir masuk */
+.theme-self-order.so4 .so5-tick { display: inline-block; animation: so5Tick 420ms var(--so4-spring) both; }
+@keyframes so5Tick { from { opacity: 0; transform: translate3d(0, 60%, 0); } to { opacity: 1; transform: none; } }
+
+/* Item keranjang muncul bertahap */
+.theme-self-order.so4 .so5-cart-item { animation: so4Pop 520ms var(--so4-spring) both; animation-delay: calc(var(--i, 0) * 60ms); }
+
+/* Mengirim: tiket dapur keluar dari printer */
+.theme-self-order.so4 .so5-printer { position: relative; width: 9.5rem; height: 13rem; margin-bottom: 1.4rem; }
+.theme-self-order.so4 .so5-printer-body {
+  position: absolute; inset: 0 0 auto; z-index: 2;
+  display: flex; height: 4.6rem; align-items: center; justify-content: center;
+  border-radius: 1.4rem; background: var(--so-ink); color: #fff;
+  box-shadow: 0 16px 30px rgb(0 0 0 / 18%);
+}
+.theme-self-order.so4 .so5-printer-led { position: absolute; right: 1rem; top: 1rem; width: .45rem; height: .45rem; border-radius: 999px; background: #34d399; animation: so5Blink 900ms ease-in-out infinite; }
+@keyframes so5Blink { 50% { opacity: .25; } }
+.theme-self-order.so4 .so5-printer-slot { position: absolute; left: 1rem; right: 1rem; top: 3.9rem; z-index: 3; height: .35rem; border-radius: 999px; background: #000; }
+.theme-self-order.so4 .so5-ticket {
+  position: absolute; left: 1.5rem; right: 1.5rem; top: 4.1rem; z-index: 1;
+  display: flex; flex-direction: column; gap: .45rem;
+  padding: .9rem .75rem 1rem;
+  border-radius: 0 0 .6rem .6rem;
+  background: var(--so-surface);
+  box-shadow: 0 12px 24px rgb(0 0 0 / 10%);
+  transform-origin: top;
+  animation: so5Print 2600ms cubic-bezier(.45, 0, .2, 1) infinite;
+}
+@keyframes so5Print {
+  0% { transform: translate3d(0, -100%, 0); }
+  65%, 85% { transform: translate3d(0, 0, 0); }
+  100% { transform: translate3d(0, 0, 0); opacity: 0; }
+}
+.theme-self-order.so4 .so5-ticket-head { height: .45rem; width: 55%; border-radius: 999px; background: var(--so-brand); }
+.theme-self-order.so4 .so5-ticket-line { display: flex; align-items: center; gap: .4rem; font-size: .62rem; color: var(--so-text-soft); }
+.theme-self-order.so4 .so5-ticket-line i { flex: 1; height: .3rem; border-radius: 999px; background: var(--so-surface-muted); }
+.theme-self-order.so4 .so5-ticket-cut { height: .35rem; margin-top: .1rem; background: radial-gradient(circle at .25rem -.1rem, transparent .3rem, var(--so-surface) .32rem) 0 0 / .5rem .35rem repeat-x; }
+.theme-self-order.so4 .so5-sending-kicker { color: var(--so-brand); font-size: .75rem; font-weight: 800; }
+.theme-self-order.so4 .so5-progress { position: relative; width: 11rem; height: .3rem; margin-top: 1.5rem; overflow: hidden; border-radius: 999px; background: var(--so-surface-muted); }
+.theme-self-order.so4 .so5-progress span { position: absolute; inset: 0 auto 0 0; width: 40%; border-radius: inherit; background: var(--so-brand); animation: so5Indeterminate 1.3s ease-in-out infinite; }
+@keyframes so5Indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(275%); } }
+
+/* Sukses: centang tergambar + letupan konfeti */
+.theme-self-order.so4 .so5-check { position: relative; display: inline-flex; width: 3.6rem; height: 3.6rem; }
+.theme-self-order.so4 .so5-check svg { position: relative; z-index: 1; width: 100%; height: 100%; }
+.theme-self-order.so4 .so5-check-circle { fill: #34d399; stroke: none; transform-origin: center; animation: so5CheckPop 560ms var(--so4-spring) 120ms both; }
+.theme-self-order.so4 .so5-check-tick { fill: none; stroke: #0b3b26; stroke-width: 4.5; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 34; stroke-dashoffset: 34; animation: so5Draw 420ms ease-out 520ms forwards; }
+@keyframes so5CheckPop { from { transform: scale(0); } to { transform: scale(1); } }
+@keyframes so5Draw { to { stroke-dashoffset: 0; } }
+.theme-self-order.so4 .so5-check-ring { position: absolute; inset: 0; border-radius: 999px; border: 3px solid #34d399; opacity: 0; animation: so5Ring 900ms ease-out 380ms; }
+@keyframes so5Ring { from { opacity: .9; transform: scale(.8); } to { opacity: 0; transform: scale(2.2); } }
+.theme-self-order.so4 .so5-confetti { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
+.theme-self-order.so4 .so5-confetti i {
+  position: absolute; left: -.2rem; top: -.3rem;
+  width: .4rem; height: .6rem; border-radius: .1rem;
+  background: var(--c);
+  opacity: 0;
+  transform: rotate(var(--a)) translate3d(0, 0, 0);
+  animation: so5Confetti 1100ms cubic-bezier(.15, .7, .3, 1) 480ms both;
+}
+@keyframes so5Confetti {
+  0% { opacity: 1; transform: rotate(var(--a)) translate3d(0, 0, 0) scale(.6); }
+  70% { opacity: 1; }
+  100% { opacity: 0; transform: rotate(var(--a)) translate3d(0, calc(var(--r) * -1), 0) rotate(220deg) scale(1); }
+}
+.theme-self-order.so4 .so5-card-rise { animation: so4Rise 680ms var(--so4-spring) both; animation-delay: calc(var(--d, 0ms) + 200ms); }
+.theme-self-order.so4 .so5-steps > div { position: relative; z-index: 1; }
+.theme-self-order.so4 .so5-steps-track { position: absolute; left: 16.6%; right: 16.6%; top: 1rem; height: .2rem; border-radius: 999px; background: var(--so-surface-muted); }
+.theme-self-order.so4 .so5-steps-track span { position: absolute; inset: 0; border-radius: inherit; background: var(--so-brand); transform-origin: left; transition: transform 900ms var(--so4-ease); }
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-self-order.so4 :is(.so5-word, .so5-slides, .so5-topbar, .so5-tick, .so5-cart-item, .so5-ticket, .so5-printer-led, .so5-progress span, .so5-check-circle, .so5-check-ring, .so5-confetti i, .so5-card-rise, .so-sheet, .so5-story-fill) { animation: none !important; }
+  .theme-self-order.so4 .so5-check-tick { stroke-dashoffset: 0; }
+  .theme-self-order.so4 .so5-slide[data-state] { animation: none !important; }
+  .theme-self-order.so4 .so5-slide[data-state="active"] { visibility: visible; }
+  .theme-self-order.so4 .so-app-frame { transition: none; }
+  ::view-transition-old(root), ::view-transition-new(root) { animation: none !important; }
 }

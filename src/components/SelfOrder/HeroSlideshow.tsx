@@ -1,34 +1,47 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { HeroPhoto } from '../../utils/landingCustomization';
 import { optimizeCloudinaryImage } from '../../utils/imageUrl';
 import { BowlGlyph } from './LandingPromoCarousel';
+import { reducedMotion } from './selfOrderMotion';
 
-const SLIDE_MS = 4200;
-
-const prefersReducedMotion = () =>
-  typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+const SLIDE_MS = 4600;
 
 /**
- * Foto hero bergilir: crossfade + zoom-out pelan (Ken Burns) tiap 4,2 detik.
- * Hanya slide aktif dan berikutnya yang dimuat lebih dulu; sisanya lazy.
- * Berhenti saat tab tersembunyi atau HP meminta animasi dikurangi.
+ * Hero foto bergilir:
+ * - foto baru terbuka melingkar dari bawah (circle reveal) sambil zoom pelan,
+ * - foto lama mundur sedikit di belakangnya,
+ * - bilah progres ala Stories di atas; ketuk untuk lompat, tahan untuk jeda.
+ * Hanya clip-path/transform/opacity; berhenti saat tab tersembunyi atau reduced-motion.
  */
 export const HeroSlideshow: React.FC<{ photos: HeroPhoto[]; className?: string }> = ({ photos, className = '' }) => {
   const [active, setActive] = useState(0);
+  const [prev, setPrev] = useState<number | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [cycle, setCycle] = useState(0);
   const count = photos.length;
+  const activeRef = useRef(0);
+  activeRef.current = active;
+
+  const goTo = (index: number) => {
+    if (index === activeRef.current) return;
+    setPrev(activeRef.current);
+    setActive(index);
+    setCycle((value) => value + 1);
+  };
 
   useEffect(() => {
     setActive(0);
+    setPrev(null);
   }, [count]);
 
   useEffect(() => {
-    if (count < 2 || prefersReducedMotion()) return undefined;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
-      setActive((current) => (current + 1) % count);
+    if (count < 2 || paused || reducedMotion()) return undefined;
+    const timer = window.setTimeout(() => {
+      if (document.visibilityState !== 'visible') { setCycle((value) => value + 1); return; }
+      goTo((activeRef.current + 1) % count);
     }, SLIDE_MS);
-    return () => window.clearInterval(timer);
-  }, [count]);
+    return () => window.clearTimeout(timer);
+  }, [count, paused, cycle]);
 
   if (!count) {
     return (
@@ -39,18 +52,26 @@ export const HeroSlideshow: React.FC<{ photos: HeroPhoto[]; className?: string }
   }
 
   return (
-    <div className={`so5-slides ${className}`} aria-roledescription="carousel" aria-label="Foto menu">
+    <div
+      className={`so5-slides ${className}`}
+      aria-roledescription="carousel"
+      aria-label="Foto menu"
+      onPointerDown={() => setPaused(true)}
+      onPointerUp={() => setPaused(false)}
+      onPointerCancel={() => setPaused(false)}
+      onPointerLeave={() => setPaused(false)}
+    >
       {photos.map((photo, index) => {
-        const isActive = index === active;
-        const isNext = index === (active + 1) % count;
+        const state = index === active ? 'active' : index === prev ? 'prev' : 'idle';
         return (
           <img
             key={photo.key}
             src={optimizeCloudinaryImage(photo.src, 900)}
-            alt={isActive ? photo.alt : ''}
-            aria-hidden={!isActive}
-            data-active={isActive}
-            loading={index === 0 || isNext ? 'eager' : 'lazy'}
+            alt={state === 'active' ? photo.alt : ''}
+            aria-hidden={state !== 'active'}
+            data-state={state}
+            data-first={cycle === 0 && index === 0 ? 'true' : undefined}
+            loading={index === 0 || index === (active + 1) % count ? 'eager' : 'lazy'}
             fetchPriority={index === 0 ? 'high' : 'auto'}
             decoding="async"
             className="so5-slide"
@@ -58,7 +79,7 @@ export const HeroSlideshow: React.FC<{ photos: HeroPhoto[]; className?: string }
         );
       })}
       {count > 1 && (
-        <div className="so5-slide-dots" role="tablist" aria-label="Pilih foto">
+        <div className="so5-stories" role="tablist" aria-label="Pilih foto">
           {photos.map((photo, index) => (
             <button
               key={photo.key}
@@ -66,10 +87,13 @@ export const HeroSlideshow: React.FC<{ photos: HeroPhoto[]; className?: string }
               role="tab"
               aria-selected={index === active}
               aria-label={`Foto ${index + 1} dari ${count}`}
-              data-active={index === active}
-              onClick={() => setActive(index)}
-              className="so5-slide-dot"
-            />
+              data-state={index < active ? 'done' : index === active ? 'active' : 'todo'}
+              data-paused={paused || undefined}
+              onClick={(event) => { event.stopPropagation(); goTo(index); }}
+              className="so5-story"
+            >
+              <span key={index === active ? `a${cycle}` : 'x'} className="so5-story-fill" style={{ ['--so5-slide-ms' as string]: `${SLIDE_MS}ms` }} />
+            </button>
           ))}
         </div>
       )}

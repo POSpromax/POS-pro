@@ -2697,7 +2697,7 @@ export default function App() {
             </button>
           </div>
         )}
-        <div className="flex-1 overflow-auto">
+        <div data-self-order-scroll className="flex-1 overflow-auto">
           <Suspense fallback={<RouteFallback />}>
             <SelfOrderLandingPage
               tables={selfOrderTables}
