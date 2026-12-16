@@ -22,9 +22,7 @@ import {
   Search,
   Share2,
   ShieldCheck,
-  Sparkles,
   Star,
-  Store,
   UserRound,
   Utensils,
   Wifi,
@@ -46,6 +44,7 @@ import {
 } from '../../types/pos';
 import {getPublicOrder, getPublicOrderStatus} from '../../services/orderService';
 import {CondimentSelectionModal} from '../POS/CondimentSelectionModal';
+import {LandingPromoCarousel} from './LandingPromoCarousel';
 
 interface SelfOrderDeviceSession {
   branchId: string;
@@ -922,6 +921,12 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         </div>
       )}
 
+      <aside aria-hidden="true" className="so-desktop-aside">
+        <img src={profile.logoUrl ? optimizeCloudinaryImage(profile.logoUrl, 320) : '/brand/app-icon.svg'} alt="" className="so-desktop-logo" decoding="async" />
+        <p className="so-desktop-name">{profile.name || currentBranch.name}</p>
+        <p className="so-desktop-note">Pesan langsung dari meja. Pesanan masuk ke kasir dan dapur seketika.</p>
+      </aside>
+
       <div className="so-app-frame relative mx-auto min-h-[100dvh] w-full max-w-[540px] overflow-hidden bg-[var(--so-canvas)] shadow-[0_0_70px_rgba(15,23,42,.08)]">
         {activeStep === 'LANDING' && (
           <main className={`so-home min-h-[100dvh] pb-10 ${stepMotion}`}>
@@ -947,7 +952,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                 <div className="so-home-brandline mx-auto flex h-20 w-20 items-center justify-center overflow-hidden rounded-[1.65rem] border border-white/15 bg-white/10 shadow-[0_18px_45px_rgba(0,0,0,.25)] backdrop-blur-md so-reveal-2">
                   {profile.logoUrl
                     ? <img src={optimizeCloudinaryImage(profile.logoUrl, 220)} alt={profile.name} decoding="async" className="h-full w-full object-contain p-2" />
-                    : <Store className="h-8 w-8 text-[var(--so-brand-weak)]" />}
+                    : <img src="/brand/app-icon.svg" alt={profile.name || 'Logo'} decoding="async" className="h-full w-full object-cover" />}
                   <span className="so-home-greeting">{landingCopy.greeting} 👋</span>
                 </div>
                 <h1 className="so-home-title mt-2 text-[32px] font-extrabold leading-[1.02] tracking-[-.04em] so-reveal-3">{profile.landingHeadline || profile.name || 'Selamat datang'}</h1>
@@ -1007,49 +1012,28 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
               )}
 
               {landingPromoList.length > 0 && (
-                <div className="so-reveal-4">
-                  <div className="mb-2 flex items-center justify-between px-1">
-                    <p className="flex items-center gap-1.5 text-[12px] font-extrabold text-[var(--so-text-muted)]"><Sparkles className="h-3.5 w-3.5 text-[var(--so-brand)]" /> {landingCopy.promoTitle}</p>
-                    {landingPromoList.length > 1 && <p className="text-[12px] font-bold text-[var(--so-text-faint)]">Geser →</p>}
-                  </div>
-                  <div className="so-snap-row -mx-[18px] flex gap-3 overflow-x-auto px-[18px] pb-1 sm:-mx-5 sm:px-5">
-                    {landingPromoList.map((promo, i) => {
-                      const href = safeExternalUrl(promo.linkUrl);
-                      const body = (
-                        <>
-                          {promo.imageUrl
-                            ? <img src={optimizeCloudinaryImage(promo.imageUrl, 640)} alt="" loading={i === 0 ? 'eager' : 'lazy'} decoding="async" className="absolute inset-0 h-full w-full object-cover" />
-                            : <span aria-hidden="true" className="absolute inset-0" style={{ backgroundImage: 'var(--so-brand-gradient)' }} />}
-                          <span className="absolute inset-0 bg-[linear-gradient(180deg,rgba(0,0,0,0)_25%,rgba(0,0,0,.78)_100%)]" />
-                          <span className="relative mt-auto block p-4 text-left text-white">
-                            {promo.badge && <span className="mb-2 inline-block rounded-full bg-white/90 px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wider text-[var(--so-brand)]">{promo.badge}</span>}
-                            <span className="block text-[16px] font-extrabold leading-tight">{promo.title}</span>
-                            {promo.description && <span className="mt-1 block text-[12px] font-semibold leading-snug text-white/80 line-clamp-2">{promo.description}</span>}
-                          </span>
-                        </>
-                      );
-                      const cls = `so-promo-card relative flex h-[168px] w-[82%] max-w-[340px] shrink-0 snap-start flex-col overflow-hidden rounded-[1.4rem] ${landingPromoList.length === 1 ? 'w-full max-w-none' : ''}`;
-                      return href
-                        ? <a key={promo.id} href={href} target="_blank" rel="noreferrer noopener" className={cls}>{body}</a>
-                        : <div key={promo.id} className={cls}>{body}</div>;
-                    })}
-                  </div>
-                </div>
+                <LandingPromoCarousel promos={landingPromoList} title={landingCopy.promoTitle} />
               )}
 
               {featuredMenus.length > 0 && (
-                <div className="so-reveal-5">
-                  <p className="mb-2 flex items-center gap-1.5 px-1 text-[12px] font-extrabold text-[var(--so-text-muted)]"><Star className="h-3.5 w-3.5 text-[var(--so-brand)]" /> {landingCopy.featuredTitle}</p>
-                  <div className="so-snap-row -mx-[18px] flex gap-2.5 overflow-x-auto px-[18px] pb-1 sm:-mx-5 sm:px-5">
-                    {featuredMenus.map((item) => (
+                <div className="so-inview">
+                  <div className="mb-2 flex items-center justify-between px-1">
+                    <p className="so-section-title">{landingCopy.featuredTitle}</p>
+                    <button type="button" onClick={handleStartOrder} disabled={!serviceOpen} className="so-see-all">Lihat menu <ChevronRight className="h-3.5 w-3.5" /></button>
+                  </div>
+                  <div className="so-snap-row so-feature-row -mx-[18px] flex gap-3 overflow-x-auto px-[18px] sm:-mx-5 sm:px-5">
+                    {featuredMenus.map((item, index) => (
                       <button key={item.id} type="button" onClick={handleStartOrder} disabled={!serviceOpen}
-                        className="so-card w-[132px] shrink-0 snap-start overflow-hidden p-0 text-left transition active:scale-[.97]">
-                        <span className="so-photo-stage block">
-                          <img src={optimizeCloudinaryImage(item.image || '', 280)} alt={item.name} loading="lazy" decoding="async" data-fade onLoad={(event) => { event.currentTarget.dataset.loaded = '1'; }} />
+                        className="so-feature-card shrink-0 snap-start text-left" style={{ ['--so-stagger' as string]: index }}>
+                        <span className="so-feature-photo">
+                          <img src={optimizeCloudinaryImage(item.image || '', 320)} alt={item.name} loading="lazy" decoding="async" data-fade onLoad={(event) => { event.currentTarget.dataset.loaded = '1'; }} />
                         </span>
-                        <span className="block p-2.5">
-                          <span className="block truncate text-[13px] font-bold">{item.name}</span>
-                          <span data-price className="mt-0.5 block text-[13px] font-extrabold">{formatMoney(item.price)}</span>
+                        <span className="block px-3 pb-3 pt-2.5">
+                          <span className="block truncate text-[13.5px] font-bold leading-tight">{item.name}</span>
+                          <span className="mt-2 flex items-center justify-between gap-2">
+                            <span data-price className="text-[14px] font-extrabold">{formatMoney(item.price)}</span>
+                            <span aria-hidden="true" className="so-feature-add"><Plus className="h-4 w-4 stroke-[2.6]" /></span>
+                          </span>
                         </span>
                       </button>
                     ))}
@@ -1057,7 +1041,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                 </div>
               )}
 
-              <div className="so-card p-4 so-reveal-5">
+              <div className="so-card so-inview p-4">
                 <div className="flex items-center gap-3">
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[var(--so-brand-soft)] text-[var(--so-brand)]"><MapPin className="h-4 w-4" /></span>
                   <div className="min-w-0 flex-1">
@@ -1083,7 +1067,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
               </div>
 
               {googleReviewUrl && (
-                <a href={googleReviewUrl} target="_blank" rel="noreferrer noopener" className="so-card flex items-center gap-3 p-4">
+                <a href={googleReviewUrl} target="_blank" rel="noreferrer noopener" className="so-card so-inview flex items-center gap-3 p-4">
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-amber-50 text-amber-500"><Star className="h-4 w-4 fill-current" /></span>
                   <span className="min-w-0 flex-1"><span className="block text-[13px] font-extrabold">{landingCopy.reviewTitle}</span><span className="mt-0.5 block text-[12px] font-semibold text-[var(--so-text-muted)]">{landingCopy.reviewNote}</span></span>
                   <ChevronRight className="h-4 w-4 text-[var(--so-text-faint)]" />

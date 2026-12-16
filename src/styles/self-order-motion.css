@@ -1,0 +1,254 @@
+/*
+ * Self-order v3 — sentuhan gaya iOS + motion ringan.
+ * Hanya CSS (transform/opacity, GPU-friendly). Scroll reveal memakai
+ * animation-timeline: view() bila didukung; browser lain langsung tampil.
+ * Semua gerak dimatikan oleh prefers-reduced-motion.
+ */
+
+/* ---------- Judul bagian & tautan "Lihat menu" ---------- */
+.theme-self-order .so-section-title {
+  font-size: 1.05rem;
+  font-weight: 800;
+  letter-spacing: -.015em;
+  color: var(--so-text);
+}
+.theme-self-order .so-see-all {
+  display: inline-flex;
+  align-items: center;
+  gap: .15rem;
+  min-height: 2.25rem;
+  padding: 0 .25rem 0 .5rem;
+  font-size: .8rem;
+  font-weight: 800;
+  color: var(--so-brand-strong);
+}
+.theme-self-order .so-see-all:disabled { opacity: .45; }
+
+/* ---------- Logo di hero: mengambang pelan ---------- */
+.theme-self-order .so-home-brandline { animation: soFloat 6s ease-in-out 900ms infinite; }
+@keyframes soFloat {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, -5px, 0); }
+}
+/* Foto latar hero perlahan bergerak (Ken Burns) setelah muncul. */
+.theme-self-order .so-home-wallpaper { animation: soHomeImageSettle 900ms cubic-bezier(.2,.8,.2,1) both, soKenBurns 24s ease-in-out 900ms infinite alternate; }
+@keyframes soKenBurns {
+  from { transform: scale(1.025) translate3d(0, 0, 0); }
+  to { transform: scale(1.09) translate3d(-1.5%, -1%, 0); }
+}
+
+/* ---------- Banner promo ---------- */
+.theme-self-order .so-promo-row { scroll-padding-inline: 1.1rem; }
+/* Baris geser memotong bayangan kartu (overflow): beri ruang lalu tarik kembali. */
+.theme-self-order .so-home-content :is(.so-promo-row, .so-feature-row) {
+  padding-top: .35rem;
+  padding-bottom: 3rem;
+  margin-top: -.35rem;
+  margin-bottom: -2.75rem;
+}
+.theme-self-order .so-promo-card {
+  box-shadow: 0 14px 34px rgb(23 28 26 / 14%);
+  transition: transform 260ms var(--so-spring-out);
+  isolation: isolate;
+}
+.theme-self-order .so-promo-card:active { transform: scale3d(.975, .975, 1); }
+.theme-self-order .so-promo-photo { transition: transform 700ms var(--so-spring-out); }
+.theme-self-order .so-promo-card:hover .so-promo-photo { transform: scale(1.04); }
+.theme-self-order .so-promo-badge {
+  display: inline-block;
+  margin-bottom: .45rem;
+  padding: .28rem .65rem;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 92%);
+  color: var(--so-brand-strong);
+  font-size: .68rem;
+  font-weight: 800;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+/* Seni banner tanpa foto: gradien merek, dua cahaya, mangkuk bakso. */
+.theme-self-order .so-promo-art {
+  overflow: hidden;
+  background: var(--so-brand-gradient);
+}
+.theme-self-order .so-promo-orb {
+  position: absolute;
+  border-radius: 999px;
+  filter: blur(2px);
+  opacity: .55;
+}
+.theme-self-order .so-promo-orb-a {
+  width: 11rem; height: 11rem; right: -2.5rem; top: -3.5rem;
+  background: radial-gradient(circle at 35% 35%, rgb(255 255 255 / 55%), rgb(255 255 255 / 0) 70%);
+  animation: soOrb 9s ease-in-out infinite alternate;
+}
+.theme-self-order .so-promo-orb-b {
+  width: 8rem; height: 8rem; left: -2rem; bottom: -3rem;
+  background: radial-gradient(circle, rgb(255 214 170 / 60%), rgb(255 214 170 / 0) 70%);
+  animation: soOrb 11s ease-in-out -3s infinite alternate-reverse;
+}
+@keyframes soOrb {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(-14px, 10px, 0) scale(1.12); }
+}
+.theme-self-order .so-promo-bowl {
+  position: absolute;
+  right: -.4rem;
+  top: 50%;
+  width: 8.25rem;
+  height: 8.25rem;
+  margin-top: -4.6rem;
+  color: rgb(255 255 255 / 95%);
+  filter: drop-shadow(0 12px 18px rgb(120 30 0 / 28%));
+  animation: soBowlBob 5.5s ease-in-out infinite;
+}
+.theme-self-order .so-promo-bowl .so-ball { transform-box: fill-box; transform-origin: center; animation: soBallPop 5.5s var(--so-spring-pop) infinite; }
+.theme-self-order .so-promo-bowl .so-ball-1 { animation-delay: .1s; }
+.theme-self-order .so-promo-bowl .so-ball-2 { animation-delay: .25s; }
+.theme-self-order .so-promo-bowl .so-ball-3 { animation-delay: .4s; }
+.theme-self-order .so-promo-bowl .so-ball-4 { animation-delay: .55s; }
+.theme-self-order .so-promo-bowl .so-ball-5 { animation-delay: .7s; }
+.theme-self-order .so-promo-bowl .so-ball-6 { animation-delay: .85s; }
+@keyframes soBowlBob {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(-4deg); }
+  50% { transform: translate3d(0, -6px, 0) rotate(2deg); }
+}
+@keyframes soBallPop {
+  0%, 70%, 100% { transform: scale(1); }
+  78% { transform: scale(1.12); }
+  86% { transform: scale(.96); }
+}
+.theme-self-order .so-promo-dot {
+  width: .45rem;
+  height: .45rem;
+  border-radius: 999px;
+  background: var(--so-border-strong);
+  transition: width 320ms var(--so-spring-out), background-color 200ms ease;
+}
+.theme-self-order .so-promo-dot[data-active="true"] { width: 1.4rem; background: var(--so-brand); }
+/* Area sentuh titik tetap ≥ 24px tanpa membesarkan titiknya. */
+.theme-self-order .so-promo-dot { position: relative; }
+.theme-self-order .so-promo-dot::after { content: ""; position: absolute; inset: -.6rem -.35rem; }
+
+/* ---------- Kartu menu andalan (gaya iOS) ---------- */
+.theme-self-order .so-feature-card {
+  width: 9.75rem;
+  overflow: hidden;
+  border: 1px solid var(--so-border);
+  border-radius: 1.5rem;
+  background: var(--so-surface);
+  box-shadow: 0 10px 26px rgb(23 28 26 / 7%);
+  transition: transform 240ms var(--so-spring-out), box-shadow 240ms ease;
+}
+.theme-self-order .so-feature-card:active:not(:disabled) { transform: scale3d(.965, .965, 1); }
+@media (hover: hover) {
+  .theme-self-order .so-feature-card:hover:not(:disabled) { transform: translate3d(0, -3px, 0); box-shadow: 0 16px 32px rgb(23 28 26 / 12%); }
+  .theme-self-order .so-feature-card:hover .so-feature-photo img { transform: scale(1.32) rotate(-6deg); }
+}
+.theme-self-order .so-feature-photo {
+  position: relative;
+  display: block;
+  aspect-ratio: 1 / .86;
+  overflow: hidden;
+  background: radial-gradient(62% 62% at 50% 56%, #fffdf9 0%, var(--so-photo-stage) 100%);
+}
+.theme-self-order .so-feature-photo img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transform: scale(1.2);
+  transition: opacity 380ms ease, transform 520ms var(--so-spring-out);
+}
+.theme-self-order .so-feature-add {
+  display: inline-flex;
+  width: 2rem;
+  height: 2rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: .8rem;
+  background: var(--so-brand);
+  color: #fff;
+  box-shadow: 0 8px 16px color-mix(in srgb, var(--so-brand) 30%, transparent);
+}
+
+/* ---------- Scroll reveal (progressive) ---------- */
+@supports (animation-timeline: view()) {
+  .theme-self-order .so-inview {
+    animation: soInView linear both;
+    animation-timeline: view();
+    animation-range: entry 0% entry 38%;
+  }
+  .theme-self-order .so-feature-card {
+    animation: soInView linear both;
+    animation-timeline: view(inline);
+    animation-range: entry 0% entry 55%;
+  }
+}
+@keyframes soInView {
+  from { opacity: 0; transform: translate3d(0, 18px, 0) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---------- Desktop: panel merek di samping bingkai ---------- */
+.theme-self-order .so-desktop-aside { display: none; }
+@media (min-width: 1100px) {
+  .theme-self-order {
+    background:
+      radial-gradient(60% 70% at 12% 20%, color-mix(in srgb, var(--so-brand) 16%, transparent) 0%, transparent 70%),
+      radial-gradient(50% 60% at 92% 85%, rgb(23 60 49 / 12%) 0%, transparent 70%),
+      var(--so-canvas);
+  }
+  .theme-self-order .so-desktop-aside {
+    position: fixed;
+    top: 50%;
+    left: max(2rem, calc((100vw - 600px) / 2 - 22rem));
+    z-index: 1;
+    display: flex;
+    width: 18rem;
+    flex-direction: column;
+    gap: .75rem;
+    transform: translateY(-50%);
+    animation: selfOrderReveal 600ms 120ms var(--so-spring-out) both;
+  }
+  .theme-self-order .so-desktop-logo {
+    width: 5.5rem;
+    height: 5.5rem;
+    border-radius: 1.6rem;
+    object-fit: cover;
+    box-shadow: 0 18px 40px color-mix(in srgb, var(--so-brand) 28%, transparent);
+    animation: soFloat 6s ease-in-out infinite;
+  }
+  .theme-self-order .so-desktop-name {
+    margin-top: .5rem;
+    font-size: 2rem;
+    font-weight: 800;
+    line-height: 1.05;
+    letter-spacing: -.035em;
+    color: var(--so-text);
+  }
+  .theme-self-order .so-desktop-note {
+    font-size: .95rem;
+    font-weight: 600;
+    line-height: 1.5;
+    color: var(--so-text-muted);
+  }
+  .theme-self-order .so-app-frame { position: relative; z-index: 2; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-self-order .so-home-brandline,
+  .theme-self-order .so-home-wallpaper,
+  .theme-self-order .so-promo-orb,
+  .theme-self-order .so-promo-bowl,
+  .theme-self-order .so-promo-bowl .so-ball,
+  .theme-self-order .so-desktop-aside,
+  .theme-self-order .so-desktop-logo,
+  .theme-self-order .so-inview,
+  .theme-self-order .so-feature-card { animation: none !important; }
+  .theme-self-order .so-feature-card,
+  .theme-self-order .so-promo-card,
+  .theme-self-order .so-promo-dot { transition: none !important; }
+}
