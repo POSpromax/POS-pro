@@ -122,3 +122,31 @@ export function resolveFeaturedMenus(menuItems: MenuItem[], ids?: string[], limi
   if (picked.length) return picked;
   return menuItems.filter((item) => item.isAvailable !== false && Boolean(item.image)).slice(0, limit);
 }
+
+export interface HeroPhoto { key: string; src: string; alt: string }
+
+/**
+ * Foto hero bergilir: foto custom dulu, lalu foto menu yang dipilih di Pengaturan.
+ * Bila belum ada pilihan, pakai beberapa menu bergambar (bakso lebih dulu) agar
+ * hero tidak pernah kosong. Harga tidak ikut: hero hanya suasana, bukan katalog.
+ */
+export function resolveHeroPhotos(profile: Partial<RestaurantProfile>, menuItems: MenuItem[], limit = 6): HeroPhoto[] {
+  const custom = (profile.landingHeroImages || [])
+    .map((src) => String(src || '').trim())
+    .filter((src) => /^https:\/\//i.test(src) || src.startsWith('/'))
+    .map((src, i) => ({ key: `c${i}-${src}`, src, alt: '' }));
+  const byId = new Map(menuItems.map((item) => [item.id, item]));
+  const chosen = (profile.landingHeroMenuIds || [])
+    .map((id) => byId.get(id))
+    .filter((item): item is MenuItem => Boolean(item?.image))
+    .map((item) => ({ key: `m-${item.id}`, src: item.image as string, alt: item.name }));
+  const picked = [...custom, ...chosen];
+  if (picked.length) return picked.slice(0, limit);
+  const withPhoto = menuItems.filter((item) => item.isAvailable !== false && Boolean(item.image));
+  const ordered = [...withPhoto.filter((item) => item.category === 'BAKSO'), ...withPhoto.filter((item) => item.category !== 'BAKSO')];
+  const seen = new Set<string>();
+  return ordered
+    .filter((item) => (seen.has(item.image as string) ? false : (seen.add(item.image as string), true)))
+    .slice(0, Math.min(limit, 4))
+    .map((item) => ({ key: `a-${item.id}`, src: item.image as string, alt: item.name }));
+}

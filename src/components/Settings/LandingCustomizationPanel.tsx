@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, ExternalLink, ImagePlus, LayoutTemplate, Link2, Plus, Star, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ExternalLink, ImagePlus, LayoutTemplate, Link2, Plus, Trash2 } from 'lucide-react';
 import type { LandingLink, LandingLinkType, LandingPromo, MenuItem, RestaurantProfile } from '../../types/pos';
 import { LANDING_LINK_META, safeExternalUrl } from '../../utils/landingCustomization';
 import { buildBranchSelfOrderUrl } from '../../utils/selfOrderUrl';
@@ -25,16 +25,26 @@ export const LandingCustomizationPanel: React.FC<Props> = ({ value, onChange, br
   const [uploadingId, setUploadingId] = useState<string | null>(null);
   const promos = value.landingPromos || [];
   const links = value.landingLinks || [];
-  const featuredIds = value.landingFeaturedMenuIds || [];
+  const heroImages = value.landingHeroImages || [];
+  const heroMenuIds = value.landingHeroMenuIds || [];
+  const heroTotal = heroImages.length + heroMenuIds.length;
   const previewableMenus = menuItems.filter((item) => item.isAvailable !== false);
   const set = (patch: Partial<RestaurantProfile>) => onChange({ ...value, ...patch });
   const setPromos = (next: LandingPromo[]) => set({ landingPromos: next });
   const setLinks = (next: LandingLink[]) => set({ landingLinks: next });
-  const toggleFeatured = (id: string) => {
-    const next = featuredIds.includes(id)
-      ? featuredIds.filter((item) => item !== id)
-      : [...featuredIds, id].slice(0, 8);
-    set({ landingFeaturedMenuIds: next });
+  const HERO_MAX = 6;
+  const toggleHeroMenu = (id: string) => {
+    if (heroMenuIds.includes(id)) { set({ landingHeroMenuIds: heroMenuIds.filter((item) => item !== id) }); return; }
+    if (heroTotal >= HERO_MAX) { onToast('Foto hero penuh', `Maksimal ${HERO_MAX} foto. Lepas salah satu dulu.`); return; }
+    set({ landingHeroMenuIds: [...heroMenuIds, id] });
+  };
+  const uploadHeroImage = (file: File) => {
+    if (heroTotal >= HERO_MAX) { onToast('Foto hero penuh', `Maksimal ${HERO_MAX} foto.`); return; }
+    setUploadingId('hero');
+    void uploadImage(file, 'branding', branchId)
+      .then((up) => set({ landingHeroImages: [...heroImages, up.secureUrl] }))
+      .catch((err) => onToast('Upload gagal', err instanceof Error ? err.message : 'Gambar tidak terunggah.'))
+      .finally(() => setUploadingId(null));
   };
   const patchPromo = (id: string, patch: Partial<LandingPromo>) => setPromos(promos.map((p) => (p.id === id ? { ...p, ...patch } : p)));
   const move = <T,>(list: T[], i: number, d: number) => {
@@ -108,61 +118,53 @@ export const LandingCustomizationPanel: React.FC<Props> = ({ value, onChange, br
           <span className={label}>Judul seksi promo</span>
           <input className={input} maxLength={30} placeholder="Promo & info" value={value.landingPromoTitle || ''} onChange={(e) => set({ landingPromoTitle: e.target.value })} />
         </div>
-        <div>
-          <span className={label}>Judul seksi menu andalan</span>
-          <input className={input} maxLength={30} placeholder="Menu andalan" value={value.landingFeaturedTitle || ''} onChange={(e) => set({ landingFeaturedTitle: e.target.value })} />
-        </div>
       </div>
-      <label className="flex items-center gap-2 text-xs font-bold text-[var(--text-primary)]">
-        <input type="checkbox" checked={value.landingShowFeaturedMenu !== false} onChange={(e) => set({ landingShowFeaturedMenu: e.target.checked })} />
-        Tampilkan deretan "Menu andalan" bergambar di halaman depan
-      </label>
-
-      {/* Menu andalan: pilih dan urutkan sendiri */}
-      {value.landingShowFeaturedMenu !== false && (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className={label}>
-              <Star className="mr-1 inline h-3.5 w-3.5" /> Pilih menu andalan ({featuredIds.length}/8)
-            </span>
-            {featuredIds.length > 0 && (
-              <button type="button" onClick={() => set({ landingFeaturedMenuIds: [] })} className="text-[10px] font-bold text-[var(--text-secondary)] underline">
-                Kembali otomatis
-              </button>
-            )}
-          </div>
-          {previewableMenus.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-[var(--panel-border)] p-3 text-[11px] font-semibold text-[var(--text-secondary)]">Belum ada menu tersedia untuk dipilih.</p>
-          ) : (
-            <div className="grid max-h-64 grid-cols-1 gap-1.5 overflow-y-auto rounded-xl border border-[var(--panel-border)] bg-white p-2 sm:grid-cols-2">
-              {previewableMenus.map((item) => {
-                const index = featuredIds.indexOf(item.id);
-                const active = index >= 0;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => toggleFeatured(item.id)}
-                    className={`flex min-w-0 items-center gap-2 rounded-lg border px-2 py-1.5 text-left transition ${active ? 'border-[var(--primary)] bg-[var(--primary-soft)]' : 'border-[var(--panel-border)] bg-white hover:bg-slate-50'}`}
-                  >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md bg-slate-100 text-[10px] font-black text-slate-400">
-                      {item.image ? <img src={optimizeCloudinaryImage(item.image, 96)} alt="" className="h-full w-full object-cover" /> : item.name.slice(0, 2).toUpperCase()}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[11px] font-bold text-[var(--text-primary)]">{item.name}</span>
-                      <span className="block text-[10px] font-semibold text-[var(--text-tertiary)]">Rp {Number(item.price || 0).toLocaleString('id-ID')}</span>
-                    </span>
-                    <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-black ${active ? 'bg-[var(--primary)] text-white' : 'border border-[var(--panel-border)] text-transparent'}`}>
-                      {active ? index + 1 : '0'}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+      {/* Foto hero bergilir: foto sendiri dan/atau foto menu pilihan */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className={label}>
+            <ImagePlus className="mr-1 inline h-3.5 w-3.5" /> Foto hero bergilir ({heroTotal}/{HERO_MAX})
+          </span>
+          {heroTotal > 0 && (
+            <button type="button" onClick={() => set({ landingHeroImages: [], landingHeroMenuIds: [] })} className="text-[10px] font-bold text-[var(--text-secondary)] underline">
+              Kembali otomatis
+            </button>
           )}
-          <p className="text-[10px] font-semibold text-[var(--text-secondary)]">Urutan klik = urutan tampil. Kosongkan pilihan untuk memakai menu bergambar pertama secara otomatis.</p>
         </div>
-      )}
+        <div className="flex flex-wrap gap-2">
+          {heroImages.map((src, i) => (
+            <div key={src + i} className="relative h-20 w-20 overflow-hidden rounded-xl border border-[var(--panel-border)] bg-slate-100">
+              <img src={optimizeCloudinaryImage(src, 160)} alt="" className="h-full w-full object-cover" />
+              <div className="absolute inset-x-1 bottom-1 flex justify-between">
+                <button type="button" aria-label="Geser ke kiri" disabled={i === 0} onClick={() => set({ landingHeroImages: move(heroImages, i, -1) })} className="rounded-full bg-white/90 p-0.5 disabled:opacity-30"><ArrowUp className="h-3 w-3 -rotate-90" /></button>
+                <button type="button" aria-label="Hapus foto" onClick={() => set({ landingHeroImages: heroImages.filter((_, j) => j !== i) })} className="rounded-full bg-white/90 p-0.5 text-rose-600"><Trash2 className="h-3 w-3" /></button>
+              </div>
+            </div>
+          ))}
+          <label className={`flex h-20 w-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-[var(--panel-border)] bg-white text-[10px] font-bold text-[var(--text-secondary)] ${heroTotal >= HERO_MAX ? 'pointer-events-none opacity-40' : ''}`}>
+            {uploadingId === 'hero' ? 'Upload…' : <><ImagePlus className="h-5 w-5" /> Foto sendiri</>}
+            <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" disabled={Boolean(uploadingId) || heroTotal >= HERO_MAX}
+              onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ''; if (file) uploadHeroImage(file); }} />
+          </label>
+        </div>
+        {previewableMenus.some((item) => item.image) && (
+          <div className="grid max-h-56 grid-cols-3 gap-1.5 overflow-y-auto rounded-xl border border-[var(--panel-border)] bg-white p-2 sm:grid-cols-4">
+            {previewableMenus.filter((item) => item.image).map((item) => {
+              const index = heroMenuIds.indexOf(item.id);
+              const active = index >= 0;
+              return (
+                <button key={item.id} type="button" onClick={() => toggleHeroMenu(item.id)} title={item.name}
+                  className={`relative aspect-square overflow-hidden rounded-lg border-2 transition ${active ? 'border-[var(--primary)]' : 'border-transparent hover:border-[var(--panel-border)]'}`}>
+                  <img src={optimizeCloudinaryImage(item.image || '', 160)} alt={item.name} className="h-full w-full object-cover" />
+                  <span className="absolute inset-x-0 bottom-0 truncate bg-black/55 px-1 py-0.5 text-[9px] font-bold text-white">{item.name}</span>
+                  {active && <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-[var(--primary)] text-[10px] font-black text-white">{heroImages.length + index + 1}</span>}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <p className="text-[10px] font-semibold text-[var(--text-secondary)]">Foto berganti otomatis tiap ±4 detik dengan efek zoom halus. Foto sendiri tampil lebih dulu, lalu foto menu sesuai urutan klik. Kosong = otomatis dari foto menu bakso.</p>
+      </div>
 
       <div>
         <span className={label}>Catatan kaki di layar identitas pesanan</span>

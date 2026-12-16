@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import {isGroupApplicable} from '../../utils/condimentUtils';
 import {optimizeCloudinaryImage} from '../../utils/imageUrl';
-import {activeLandingPromos, landingLinks, landingThemeVars, LANDING_LINK_META, resolveFeaturedMenus, resolveLandingCopy, safeExternalUrl} from '../../utils/landingCustomization';
+import {activeLandingPromos, landingLinks, landingThemeVars, LANDING_LINK_META, resolveHeroPhotos, resolveLandingCopy, safeExternalUrl} from '../../utils/landingCustomization';
 import {
   Branch,
   CategoryType,
@@ -44,7 +44,8 @@ import {
 } from '../../types/pos';
 import {getPublicOrder, getPublicOrderStatus} from '../../services/orderService';
 import {CondimentSelectionModal} from '../POS/CondimentSelectionModal';
-import {BowlGlyph, LandingPromoCarousel} from './LandingPromoCarousel';
+import {LandingPromoCarousel} from './LandingPromoCarousel';
+import {HeroSlideshow} from './HeroSlideshow';
 import {FiveStars, GoogleIcon, InstagramIcon, MapsIcon, TikTokIcon, WhatsAppIcon} from './BrandIcons';
 
 interface SelfOrderDeviceSession {
@@ -409,21 +410,8 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
   const landingPromoList = useMemo(() => activeLandingPromos(profile), [profile]);
   const landingCopy = useMemo(() => resolveLandingCopy(profile), [profile]);
   const brandLinks = useMemo(() => landingLinks(profile), [profile]);
-  const featuredMenus = useMemo(
-    () => (profile.landingShowFeaturedMenu === false ? [] : resolveFeaturedMenus(menuItems, profile.landingFeaturedMenuIds)),
-    [menuItems, profile.landingShowFeaturedMenu, profile.landingFeaturedMenuIds],
-  );
-  // Hero: hidangan andalan pertama yang punya foto, judul dengan kata aksen.
-  const heroDish = useMemo(
-    () => {
-      const ok = (item: MenuItem) => Boolean(item.image) && item.isAvailable !== false && Number(item.price) > 0;
-      return featuredMenus.find((item) => ok(item) && item.category === 'BAKSO')
-        || menuItems.find((item) => ok(item) && item.category === 'BAKSO')
-        || featuredMenus.find(ok) || menuItems.find(ok) || null;
-    },
-    [featuredMenus, menuItems],
-  );
-  const heroDishImage = heroDish?.image ? optimizeCloudinaryImage(heroDish.image, 640) : '';
+  // Hero: foto bergilir dari Pengaturan (foto custom / menu terpilih), tanpa harga.
+  const heroPhotos = useMemo(() => resolveHeroPhotos(profile, menuItems), [profile, menuItems]);
   const heroTitle = useMemo(() => {
     const raw = String(profile.landingHeadline || 'Bakso hangat, langsung dari meja kamu').trim();
     const words = raw.split(/\s+/);
@@ -965,53 +953,40 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       <div className="so-app-frame relative mx-auto min-h-[100dvh] w-full max-w-[540px] overflow-hidden bg-[var(--so-canvas)] shadow-[0_0_70px_rgba(15,23,42,.08)]">
         {activeStep === 'LANDING' && (
           <main className={`so-home so4-home min-h-[100dvh] pb-10 ${stepMotion}`}>
-            <section className="so4-hero">
-              <span aria-hidden="true" className="so4-hero-sun" />
-              <span aria-hidden="true" className="so4-hero-dots" />
-
-              <div className="so4-topbar so4-rise" style={{ ['--d' as string]: '0ms' }}>
-                <span className="so4-brand">
-                  <img src={profile.logoUrl ? optimizeCloudinaryImage(profile.logoUrl, 160) : '/brand/app-icon.svg'} alt="" decoding="async" />
-                  <span className="min-w-0">
-                    <span className="block truncate text-[13px] font-extrabold leading-tight">{profile.name || currentBranch.name}</span>
-                    <span className="block truncate text-[11px] font-semibold text-[var(--so-text-muted)]">{currentBranch.name}</span>
+            <section className="so5-hero">
+              <div className="so5-stage so4-rise" style={{ ['--d' as string]: '0ms' }}>
+                <HeroSlideshow photos={heroPhotos} />
+                <span aria-hidden="true" className="so5-stage-fade" />
+                <div className="so5-topbar">
+                  <span className="so5-brand">
+                    <img src={profile.logoUrl ? optimizeCloudinaryImage(profile.logoUrl, 160) : '/brand/app-icon.svg'} alt="" decoding="async" />
+                    <span className="min-w-0">
+                      <span className="block truncate text-[13px] font-extrabold leading-tight">{profile.name || currentBranch.name}</span>
+                      <span className="block truncate text-[11px] font-semibold opacity-75">{currentBranch.name}</span>
+                    </span>
                   </span>
-                </span>
-                <span className="so4-status" data-open={serviceOpen}>
-                  <span className="so4-status-dot" />{serviceOpen ? 'Buka' : 'Tutup'}
-                </span>
+                  <span className="so5-status" data-open={serviceOpen}>
+                    <span className="so5-status-dot" />{serviceOpen ? 'Buka' : 'Tutup'}
+                  </span>
+                </div>
               </div>
 
-              <div className="so4-dish so4-rise" style={{ ['--d' as string]: '90ms' }}>
-                <span aria-hidden="true" className="so4-steam"><i /><i /><i /></span>
-                <span className="so4-plate">
-                  {heroDishImage
-                    ? <img src={heroDishImage} alt={heroDish?.name || ''} decoding="async" fetchPriority="high" />
-                    : <BowlGlyph className="so4-plate-glyph" />}
-                </span>
-                <span className="so4-float so4-float-a">⚡ Tanpa antre</span>
-                <span className="so4-float so4-float-b">🔥 Hangat dari dapur</span>
-                {heroDish && heroDish.price > 0 && <span className="so4-float so4-float-c"><span className="block text-[10px] font-bold text-[var(--so-text-muted)]">Favorit</span><span data-price className="block text-[13px] font-extrabold">{formatMoney(heroDish.price)}</span></span>}
-              </div>
-
-              <div className="so4-copy">
-                <span className="so4-greeting so4-rise" style={{ ['--d' as string]: '160ms' }}>{landingCopy.greeting} 👋{selectedTable ? ` · Meja ${selectedTable}` : ''}</span>
-                <h1 className="so4-title so4-rise" style={{ ['--d' as string]: '210ms' }}>
-                  {heroTitle.lead}{heroTitle.lead ? ' ' : ''}<span className="so4-accent">{heroTitle.accent}</span>
+              <div className="so5-copy">
+                <span className="so5-greeting so4-rise" style={{ ['--d' as string]: '140ms' }}>{landingCopy.greeting} 👋{selectedTable ? ` · Meja ${selectedTable}` : ''}</span>
+                <h1 className="so5-title so4-rise" style={{ ['--d' as string]: '200ms' }}>
+                  {heroTitle.lead}{heroTitle.lead ? ' ' : ''}<span className="so5-accent">{heroTitle.accent}</span>
                 </h1>
-                <p className="so4-subtitle so4-rise" style={{ ['--d' as string]: '260ms' }}>
+                <p className="so5-subtitle so4-rise" style={{ ['--d' as string]: '260ms' }}>
                   {profile.landingSubheadline || 'Pesan langsung dari meja kamu. Pesanan masuk ke kasir & dapur seketika — tinggal duduk manis.'}
                 </p>
+                <button type="button" onClick={handleStartOrder} disabled={!serviceOpen} className="so5-cta so4-rise" style={{ ['--d' as string]: '320ms' }}>
+                  <span className="so5-cta-label">{serviceOpen ? landingCopy.ctaLabel : 'Outlet sedang tutup'}</span>
+                  <span className="so5-cta-knob"><ArrowRight className="h-5 w-5" /></span>
+                </button>
+                <p className="so5-cta-meta so4-rise" style={{ ['--d' as string]: '360ms' }}>
+                  {availableMenuCount} menu{availableTables.length ? ` · ${availableTables.length} meja siap` : ''} · bayar di kasir
+                </p>
               </div>
-
-              <button type="button" onClick={handleStartOrder} disabled={!serviceOpen} className="so4-cta so4-rise" style={{ ['--d' as string]: '320ms' }}>
-                <span className="so4-cta-knob"><ArrowRight className="h-5 w-5" /></span>
-                <span className="so4-cta-label">{serviceOpen ? landingCopy.ctaLabel : 'Outlet sedang tutup'}</span>
-                <span aria-hidden="true" className="so4-cta-chevrons"><ChevronRight /><ChevronRight /><ChevronRight /></span>
-              </button>
-              <p className="so4-cta-meta so4-rise" style={{ ['--d' as string]: '360ms' }}>
-                {availableMenuCount} menu{availableTables.length ? ` · ${availableTables.length} meja siap` : ''} · bayar di kasir
-              </p>
             </section>
 
             <section className="so-home-content so4-content">
@@ -1054,34 +1029,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
               </div>
 
               {landingPromoList.length > 0 && (
-                <LandingPromoCarousel promos={landingPromoList} title={landingCopy.promoTitle} />
-              )}
-
-              {featuredMenus.length > 0 && (
-                <div className="so4-inview">
-                  <div className="so4-section-head">
-                    <p className="so-section-title">{landingCopy.featuredTitle}</p>
-                    <button type="button" onClick={handleStartOrder} disabled={!serviceOpen} className="so-see-all">Lihat semua <ChevronRight className="h-3.5 w-3.5" /></button>
-                  </div>
-                  <div className="so-snap-row so-feature-row -mx-[18px] flex gap-3 overflow-x-auto px-[18px] sm:-mx-5 sm:px-5">
-                    {featuredMenus.map((item, index) => (
-                      <button key={item.id} type="button" onClick={handleStartOrder} disabled={!serviceOpen}
-                        className="so4-feature shrink-0 snap-start text-left" style={{ ['--i' as string]: index }}>
-                        <span className="so4-feature-photo">
-                          <img src={optimizeCloudinaryImage(item.image || '', 360)} alt={item.name} loading="lazy" decoding="async" data-fade onLoad={(event) => { event.currentTarget.dataset.loaded = '1'; }} />
-                        </span>
-                        <span className="block px-3.5 pb-3.5 pt-3">
-                          <span className="block truncate text-[14px] font-extrabold leading-tight">{item.name}</span>
-                          <span className="mt-0.5 block truncate text-[11.5px] font-semibold text-[var(--so-text-muted)]">{categoryLabelFor(item.category)}</span>
-                          <span className="mt-2.5 flex items-center justify-between gap-2">
-                            <span data-price className="text-[15px] font-extrabold text-[var(--so-brand-strong)]">{formatMoney(item.price)}</span>
-                            <span aria-hidden="true" className="so4-plus"><Plus className="h-4 w-4 stroke-[2.8]" /></span>
-                          </span>
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <LandingPromoCarousel promos={landingPromoList} title={landingCopy.promoTitle} fallbackImage={heroPhotos[0]?.src} />
               )}
 
               {googleReviewUrl && (

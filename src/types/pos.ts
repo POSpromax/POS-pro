@@ -389,6 +389,10 @@ export interface RestaurantProfile {
   landingReviewTitle?: string;
   /** Catatan kaki di layar identitas pesanan. */
   landingFooterNote?: string;
+  /** Foto custom untuk hero bergilir di landing (diunggah di Pengaturan). Maks 6. */
+  landingHeroImages?: string[];
+  /** Menu yang fotonya dipakai di hero bergilir, urut sesuai pilihan. Maks 6. */
+  landingHeroMenuIds?: string[];
   landingPromos?: LandingPromo[];
   landingLinks?: LandingLink[];
   googleReviewText?: string;

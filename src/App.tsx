@@ -2683,7 +2683,7 @@ export default function App() {
     const selfOrderTables = tables.filter((table) => table.branchId === selfOrderBranch.id);
     const selfOrderOrders = orders.filter((order) => !order.branchId || order.branchId === selfOrderBranch.id);
     return (
-      <div className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-[#fff7ed]">
+      <div className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-white">
         {/* Cashier return floating bar if logged in as cashier */}
         {!isSelfOrderUrlParam && (
           <div className="bg-white border-b border-[var(--panel-border)] px-4 py-2 flex items-center justify-between text-xs text-[var(--text-secondary)] z-50">
