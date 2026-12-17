@@ -182,7 +182,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
       {/* ── MIDDLE / RIGHT: Kasir mode controls matching Target Mockup ─────────── */}
       {activeTab === 'pos' && !isOwnerMode && (
-        <div className="flex flex-1 items-center justify-end gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none pl-1">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto scrollbar-none pl-1 sm:gap-2 [&>*:first-child]:ml-auto">
 
           {/* Saklar Topping ON / OFF at the LEFT of Search Bar */}
           {onToggleCondiments && (
