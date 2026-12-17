@@ -2909,11 +2909,12 @@ export default function App() {
   // Owner accounts manage the operation but are not operational attendance/payroll staff.
   // Keep the full staff list for Settings/access management and use this derived list
   // only in workforce modules.
-  // Harus stabil (useMemo): array baru di setiap render membuat layar absen
-  // mengulang dirinya sendiri — kamera mati, selfie & GPS terhapus.
-  const operationalStaffAccounts = useMemo(() => staffAccounts.filter(
+  // JANGAN pakai hook di sini: blok ini berada setelah return bersyarat
+  // (mode self-order), sehingga hook baru merusak urutan hook React (#310).
+  // Layar absen sudah kebal terhadap array baru lewat ref di AttendanceView.
+  const operationalStaffAccounts = staffAccounts.filter(
     (staff) => staff.role !== 'OWNER' && staff.role !== 'SUPER_OWNER',
-  ), [staffAccounts]);
+  );
 
   // Authentication is a separate entry portal. The protected POS shell is not
   // mounted until a terminal session has been established.
