@@ -1,38 +1,51 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 
 interface QrCodeCanvasProps {
   value: string;
+  /** Lebar tampilan dalam px. QR digambar sebagai vektor, jadi tetap tajam di ukuran apa pun. */
   size?: number;
   className?: string;
+  /** Warna modul QR (hex). */
+  color?: string;
 }
 
-export const QrCodeCanvas: React.FC<QrCodeCanvasProps> = ({ value, size = 160, className }) => {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+/**
+ * QR meja sebagai SVG vektor. Dulu digambar ke canvas seukuran tampilan
+ * (140–170 px) sehingga buram di layar tajam dan pecah saat dicetak. SVG
+ * tetap tajam di layar maupun printer pada ukuran berapa pun.
+ * Koreksi galat "Q" (~25%) supaya tetap terbaca walau label tergores/kotor.
+ */
+export const QrCodeCanvas: React.FC<QrCodeCanvasProps> = ({ value, size = 160, className, color = '#111111' }) => {
+  const [svg, setSvg] = useState('');
 
   useEffect(() => {
-    if (!canvasRef.current || !value) return;
-    QRCode.toCanvas(canvasRef.current, value, {
-      width: size,
-      margin: 1,
-      // Digambar ke canvas, bukan lewat CSS: library ini hanya menerima hex.
-      // Memakai var(--text-primary) di sini membuat QR gagal digambar sama
-      // sekali dengan "Invalid hex color", dan pelanggan tidak bisa memindai.
-      color: { dark: '#1A1714', light: '#FFFFFF' },
-      errorCorrectionLevel: 'M',
+    if (!value) { setSvg(''); return; }
+    let cancelled = false;
+    QRCode.toString(value, {
+      type: 'svg',
+      margin: 0,
+      // Library ini hanya menerima hex, bukan var(--...): warna CSS membuat QR gagal digambar.
+      color: { dark: /^#[0-9a-f]{6}$/i.test(color) ? color : '#111111', light: '#FFFFFF' },
+      errorCorrectionLevel: 'Q',
+    }).then((markup) => {
+      if (!cancelled) setSvg(markup.replace('<svg ', '<svg shape-rendering="crispEdges" width="100%" height="100%" '));
     }).catch((error) => {
       console.error('[QR meja] gagal digambar:', error);
     });
-  }, [value, size]);
+    return () => { cancelled = true; };
+  }, [value, color]);
 
   return (
-    <canvas
-      ref={canvasRef}
+    <div
       className={className}
       role="img"
       aria-label={`QR Self-order ${value}`}
       data-qr-value={value}
       title={value}
+      style={{ width: size, height: size, lineHeight: 0 }}
+      // Markup berasal dari library qrcode atas URL milik kita sendiri, bukan input pengguna.
+      dangerouslySetInnerHTML={{ __html: svg }}
     />
   );
 };

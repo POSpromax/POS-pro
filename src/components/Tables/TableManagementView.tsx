@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Copy,
+  Download,
   ExternalLink,
+  Loader2,
   Grid2X2,
   Printer,
   Search,
@@ -14,6 +16,7 @@ import { updateCloudTableSession } from '../../services/tableService';
 import { buildBranchSelfOrderUrl } from '../../utils/selfOrderUrl';
 import { getTablePresentation } from '../../utils/tablePresentation';
 import { QrCodeCanvas } from './QrCodeCanvas';
+import { downloadQrPoster } from '../../utils/qrPoster';
 
 interface TableManagementViewProps {
   tables: RestaurantTable[];
@@ -22,6 +25,7 @@ interface TableManagementViewProps {
   publicOrderSlug?: string;
   tenantId?: string;
   branchName?: string;
+  brandName?: string;
   selfOrderBaseUrl?: string;
   onSelfOrderBaseUrlChange?: (baseUrl: string) => void | Promise<void>;
   onToggleSelfOrder: (tableNumber: string, enabled: boolean) => void;
@@ -40,6 +44,7 @@ export const TableManagementView: React.FC<TableManagementViewProps> = ({
   publicOrderSlug,
   tenantId,
   branchName,
+  brandName,
   selfOrderBaseUrl,
   onSelfOrderBaseUrlChange,
   onToggleSelfOrder,
@@ -54,6 +59,8 @@ export const TableManagementView: React.FC<TableManagementViewProps> = ({
   const [activeQrUrl, setActiveQrUrl] = useState(initialBranchUrl);
   const [query, setQuery] = useState('');
   const [copiedTableNumber, setCopiedTableNumber] = useState<string | null>(null);
+  const [downloadingTable, setDownloadingTable] = useState('');
+  const brandLabel = brandName || branchName || 'Self-order';
   const [busyTable, setBusyTable] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSavingUrl, setIsSavingUrl] = useState(false);
@@ -264,7 +271,9 @@ export const TableManagementView: React.FC<TableManagementViewProps> = ({
                 <div className="p-3 space-y-3">
                   {/* Visual QR Code Meja */}
                   <div className="flex flex-col items-center justify-center rounded-xl border border-[var(--panel-border)] bg-white p-3 shadow-xs">
-                    <QrCodeCanvas value={qrUrl} size={140} className="rounded-lg border border-slate-100 p-1" />
+                    <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-[0_6px_16px_rgba(15,23,42,.06)]">
+                      <QrCodeCanvas value={qrUrl} size={168} />
+                    </div>
                     <p className="mt-2 text-center text-[11px] font-bold text-[var(--text-secondary)]">
                       Scan lalu pilih meja aktif
                     </p>
@@ -274,7 +283,7 @@ export const TableManagementView: React.FC<TableManagementViewProps> = ({
                   </div>
 
                   {/* Action Bar per Meja */}
-                  <div className="grid grid-cols-[1fr_auto_auto] gap-1.5">
+                  <div className="grid grid-cols-[1fr_auto_auto_auto] gap-1.5">
                     <button
                       type="button"
                       onClick={() => void copyLink(tableNumber, qrUrl)}
@@ -282,6 +291,21 @@ export const TableManagementView: React.FC<TableManagementViewProps> = ({
                     >
                       {copiedTableNumber === tableNumber ? <Check className="h-3.5 w-3.5 text-[var(--accent-green)]" /> : <Copy className="h-3.5 w-3.5" />}
                       {copiedTableNumber === tableNumber ? 'Tersalin' : 'Salin link'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDownloadingTable(tableNumber);
+                        void downloadQrPoster({ url: qrUrl, tableNumber, brandName: brandLabel, branchName: branchName && branchName !== brandLabel ? branchName : '' })
+                          .catch((error) => console.error('[QR] unduh gagal', error))
+                          .finally(() => setDownloadingTable(''));
+                      }}
+                      disabled={downloadingTable === tableNumber}
+                      className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--panel-border)] bg-white text-[var(--text-secondary)] hover:bg-[var(--surface-secondary)] disabled:opacity-60"
+                      title="Unduh QR siap cetak (PNG HD)"
+                      aria-label={`Unduh QR meja ${tableNumber} PNG HD`}
+                    >
+                      {downloadingTable === tableNumber ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
                     </button>
                     <a
                       href={qrUrl}

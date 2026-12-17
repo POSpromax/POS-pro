@@ -3235,6 +3235,7 @@ export default function App() {
               publicOrderSlug={branchOperationalConfig.publicOrderSlug}
               tenantId={branchOperationalConfig.tenantId}
               branchName={currentBranch.name}
+              brandName={profile.name}
               selfOrderBaseUrl={branchOperationalConfig.selfOrderBaseUrl}
               onSelfOrderBaseUrlChange={async (selfOrderBaseUrl) => {
                 await persistBranchOperationalConfig({ selfOrderBaseUrl });
