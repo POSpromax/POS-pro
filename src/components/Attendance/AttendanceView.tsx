@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
-import { Camera, MapPin, UserCheck, Delete, CheckCircle2, Clock, Video, ShieldCheck } from 'lucide-react';
+import { Camera, MapPin, UserCheck, Delete, CheckCircle2, Clock, Video, ShieldCheck, XCircle, Loader2, Circle } from 'lucide-react';
 import { AttendanceRecord, Branch, RestaurantProfile, UserAccount } from '../../types/pos';
 import { cloudReadiness } from '../../lib/runtimeEnv';
 import { uploadImage } from '../../services/cloudinaryMedia';
@@ -59,6 +59,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     ),
     [staffAccounts, currentBranch.id],
   );
+  const eligibleStaffRef = useRef(eligibleStaff);
+  eligibleStaffRef.current = eligibleStaff;
   const ownerManagementOnly = !terminalMode && (activeUser.role === 'OWNER' || activeUser.role === 'SUPER_OWNER');
 
   const [step, setStep] = useState<AttendanceStep>(terminalMode || cloudReadiness.supabase ? 'SELFIE_GPS' : 'PIN');
@@ -98,6 +100,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [isCameraReady, setIsCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState('');
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [isStartingCamera, setIsStartingCamera] = useState(false);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const permissionRequestKeyRef = useRef('');
 
@@ -112,6 +115,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
   const startCameraStream = useCallback(async () => {
     setCameraError('');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Browser ini tidak bisa membuka kamera. Buka absen lewat aplikasi POS-PRO atau Chrome terbaru.');
+      return;
+    }
+    setIsStartingCamera(true);
     try {
       stopCameraStream();
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -122,8 +130,19 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       setIsCameraActive(true);
     } catch (err) {
       console.warn('Gagal membuka kamera langsung:', err);
-      setCameraError('Kamera tidak diizinkan atau tidak ditemukan pada perangkat ini.');
+      const name = (err as { name?: string })?.name || '';
+      setCameraError(
+        name === 'NotAllowedError' || name === 'SecurityError'
+          ? 'Izin kamera ditolak. Buka pengaturan aplikasi/browser → izinkan Kamera, lalu ketuk Buka Kamera lagi.'
+          : name === 'NotFoundError' || name === 'OverconstrainedError'
+          ? 'Kamera depan tidak ditemukan di perangkat ini.'
+          : name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError'
+          ? 'Kamera sedang dipakai aplikasi lain. Tutup aplikasi kamera/video call, lalu coba lagi.'
+          : 'Kamera belum bisa dibuka. Ketuk Buka Kamera sekali lagi.',
+      );
       setIsCameraActive(false);
+    } finally {
+      setIsStartingCamera(false);
     }
   }, [stopCameraStream]);
 
@@ -191,9 +210,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     stopCameraStream();
 
     if (terminalMode || cloudReadiness.supabase) {
-      setSelectedStaff(eligibleStaff.find((s) => s.id === activeUser.id) || activeUser);
+      setSelectedStaff(eligibleStaffRef.current.find((s) => s.id === activeUser.id) || activeUser);
     }
-  }, [currentBranch.id, activeUser.id, terminalMode, eligibleStaff, stopCameraStream]);
+  // Reset HANYA saat cabang/akun berganti. Dulu `eligibleStaff` ikut jadi
+  // pemicu; karena daftar staf dibuat ulang tiap render aplikasi, layar absen
+  // mengulang sendiri berkali-kali: kamera mati, selfie & GPS terhapus, dan
+  // tombol "Buka Kamera"/"Konfirmasi GPS" terasa tidak bisa ditekan.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentBranch.id, activeUser.id, terminalMode, stopCameraStream]);
 
   const todayRecords = useMemo(() => {
     const today = new Date().toDateString();
@@ -817,11 +841,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   ) : (
                     <button
                       type="button"
-                      onClick={startCameraStream}
-                      className="flex items-center gap-1.5 rounded-full bg-[var(--primary)] hover:bg-[var(--brand-800)] px-4 py-2 text-[11px] font-bold text-white shadow-sm transition-all cursor-pointer"
+                      onClick={() => void startCameraStream()}
+                      disabled={isStartingCamera}
+                      className="flex min-h-11 items-center gap-2 rounded-full bg-[var(--primary)] hover:bg-[var(--brand-800)] px-5 py-2.5 text-[13px] font-bold text-white shadow-sm transition-all active:scale-95 cursor-pointer disabled:cursor-wait disabled:opacity-70"
                     >
-                      <Video className="h-3.5 w-3.5 text-[var(--primary-text)]" />
-                      {selfiePreview ? 'Ambil Selfie Ulang (Kamera Live)' : 'Buka Kamera Live'}
+                      {isStartingCamera ? <Loader2 className="h-4 w-4 animate-spin" /> : <Video className="h-4 w-4" />}
+                      {isStartingCamera ? 'Membuka kamera…' : selfiePreview ? 'Ambil Selfie Ulang' : 'Buka Kamera Live'}
                     </button>
                   )}
 
@@ -863,6 +888,62 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 {uploadMessage && <p className="text-[11px] font-extrabold text-[var(--primary-text)]">{uploadMessage}</p>}
               </div>
 
+              {(() => {
+                type RowState = 'ok' | 'fail' | 'busy' | 'todo';
+                const rows: Array<{ key: string; label: string; state: RowState; detail: string }> = [];
+                if (profile.requireSelfiePhoto) {
+                  rows.push(selfieFile
+                    ? { key: 'selfie', label: 'Selfie', state: 'ok', detail: 'Foto selfie sudah diambil.' }
+                    : cameraError
+                    ? { key: 'selfie', label: 'Selfie', state: 'fail', detail: cameraError }
+                    : isStartingCamera
+                    ? { key: 'selfie', label: 'Selfie', state: 'busy', detail: 'Membuka kamera…' }
+                    : isCameraActive
+                    ? { key: 'selfie', label: 'Selfie', state: 'todo', detail: 'Kamera aktif — ketuk "Potret Live Selfie".' }
+                    : { key: 'selfie', label: 'Selfie', state: 'todo', detail: 'Ketuk "Buka Kamera Live" lalu potret wajah Anda.' });
+                }
+                if (profile.requireGpsActive) {
+                  const idleGps = !gpsMessage || gpsMessage === 'GPS belum diverifikasi' || gpsMessage === 'Meminta izin lokasi...';
+                  rows.push(isVerifyingGps
+                    ? { key: 'gps', label: 'Lokasi', state: 'busy', detail: gpsMessage || 'Mencari lokasi…' }
+                    : isGpsValid
+                    ? { key: 'gps', label: 'Lokasi', state: 'ok', detail: gpsMessage }
+                    : gpsPosition
+                    ? { key: 'gps', label: 'Lokasi ditolak', state: 'fail', detail: gpsMessage }
+                    : !idleGps
+                    ? { key: 'gps', label: 'Lokasi gagal', state: 'fail', detail: gpsMessage }
+                    : { key: 'gps', label: 'Lokasi', state: 'todo', detail: 'Ketuk "Aktifkan & Konfirmasi Titik GPS Saya".' });
+                }
+                if (!rows.length) return null;
+                const allOk = rows.every((row) => row.state === 'ok');
+                const anyFail = rows.some((row) => row.state === 'fail');
+                const tone = allOk ? 'border-emerald-300 bg-emerald-50' : anyFail ? 'border-rose-300 bg-rose-50' : 'border-slate-200 bg-white';
+                const headline = allOk
+                  ? `Verifikasi lengkap — siap ${clockType === 'CLOCK_IN' ? 'clock in' : 'clock out'}`
+                  : anyFail ? 'Verifikasi gagal — perbaiki yang bertanda merah' : 'Lengkapi verifikasi sebelum absen';
+                return (
+                  <div role="status" aria-live="polite" className={`rounded-2xl border-2 p-3 ${tone}`}>
+                    <p className={`text-[14px] font-extrabold ${allOk ? 'text-emerald-800' : anyFail ? 'text-rose-800' : 'text-slate-800'}`}>{headline}</p>
+                    <ul className="mt-2 space-y-2">
+                      {rows.map((row) => (
+                        <li key={row.key} className="flex items-start gap-2.5">
+                          {row.state === 'ok' ? <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+                            : row.state === 'fail' ? <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+                            : row.state === 'busy' ? <Loader2 className="mt-0.5 h-5 w-5 shrink-0 animate-spin text-sky-600" />
+                            : <Circle className="mt-0.5 h-5 w-5 shrink-0 text-slate-300" />}
+                          <span className="min-w-0">
+                            <span className={`block text-[13px] font-extrabold ${row.state === 'ok' ? 'text-emerald-800' : row.state === 'fail' ? 'text-rose-700' : 'text-slate-800'}`}>
+                              {row.label}{row.state === 'ok' ? ' · berhasil' : row.state === 'busy' ? ' · memproses' : row.state === 'todo' ? ' · belum' : ''}
+                            </span>
+                            <span className="block text-[12.5px] font-medium leading-snug text-slate-600">{row.detail}</span>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })()}
+
               {submitError && !isSubmitting && (
                 <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 p-3 text-[12.5px] font-semibold leading-relaxed text-rose-700">
                   <p className="font-extrabold">Absensi belum tersimpan</p>
@@ -873,17 +954,15 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               <div className="sticky bottom-[max(.5rem,env(safe-area-inset-bottom))] z-10 -mx-1 rounded-full bg-white/80 p-1 backdrop-blur lg:static lg:mx-0 lg:bg-transparent lg:p-0 lg:backdrop-blur-none">
                 <button onClick={handleClockAction} disabled={!configReady || profile.isAttendanceEnabled === false || !hasEligibleIdentity || isSubmitting || isVerifyingGps || (profile.requireSelfiePhoto && !selfieFile) || (profile.requireGpsActive && !isGpsValid)}
                   className={`min-h-14 w-full rounded-full py-3.5 text-[15px] font-extrabold text-white transition-all shadow-[var(--shadow-md)] active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer sm:min-h-12 sm:text-sm ${clockType === 'CLOCK_IN' ? 'bg-gradient-to-r from-[var(--primary)] to-[var(--primary-light)] hover:from-[var(--primary-solid)]' : 'bg-gradient-to-r from-slate-800 to-slate-700 hover:from-slate-900'}`}>
-                  {isSubmitting ? 'Menyimpan presensi…' : clockType === 'CLOCK_IN' ? 'Clock in sekarang' : 'Clock out sekarang'}
+                  {isSubmitting
+                    ? (uploadMessage || 'Menyimpan presensi…')
+                    : (profile.requireSelfiePhoto && !selfieFile) || (profile.requireGpsActive && !isGpsValid)
+                    ? 'Lengkapi verifikasi dulu'
+                    : clockType === 'CLOCK_IN' ? 'Clock in sekarang' : 'Clock out sekarang'}
                 </button>
               </div>
               {!configReady && (
                 <p className="text-center text-[10px] font-semibold text-amber-700">Memuat aturan absensi outlet...</p>
-              )}
-              {configReady && !isSubmitting && ((profile.requireSelfiePhoto && !selfieFile) || (profile.requireGpsActive && !isGpsValid)) && (
-                <p className="text-center text-[11px] font-bold text-slate-500">
-                  {profile.requireSelfiePhoto && !selfieFile ? 'Ambil selfie langsung terlebih dahulu. ' : ''}
-                  {profile.requireGpsActive && !isGpsValid ? 'Pastikan GPS valid di area outlet.' : ''}
-                </p>
               )}
             </div>
           )}
