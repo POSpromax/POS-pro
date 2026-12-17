@@ -521,7 +521,7 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
  * tinggi, aksen kuning untuk qty, dan skala ±18% agar terbaca dari jarak 1–2 m.
  * Hanya warna & ukuran: tanpa animasi tambahan, tanpa biaya render.
  * ------------------------------------------------------------------------- */
-.kds-comfort { background: #0f1115; }
+.kds-comfort, .ui-surface.kds-comfort { background: #0f1115; color: #e9ecf2; }
 .kds-comfort > :not(header) { zoom: 1.18; }
 .kds-comfort article {
   background: #181b21 !important;
@@ -544,6 +544,18 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
 .kds-comfort article .bg-slate-50,
 .kds-comfort article .bg-slate-100 { background: #232833 !important; }
 .kds-comfort .text-\[var\(--text-secondary\)\] { color: #aab2c0 !important; }
+/* Kepala kartu: latar abu muda (bg-slate-100/95) ikut gelap supaya nomor
+   pesanan & nama pelanggan yang diputihkan tetap terbaca. */
+.kds-comfort article .bg-slate-100\/95 { background: #232833 !important; }
+.kds-comfort article .text-slate-400 { color: #8b94a5 !important; }
+.kds-comfort article .bg-amber-50 { background: #3a2a0e !important; }
+.kds-comfort article .text-amber-700 { color: #fcd34d !important; }
+.kds-comfort article .border-amber-200 { border-color: #7c5a12 !important; }
+/* Kartu kosong / filter kosong ikut gelap. */
+.kds-comfort .ui-card { background: #181b21; border-color: #353b47; color: #e9ecf2; }
+/* Teks berjalan dapur versi gelap. */
+.kds-comfort .kds-ticker { background: #2a2113 !important; border-color: #7c4a14 !important; }
+.kds-comfort .kds-ticker-text { color: #fdba74 !important; }
 
 /* ---------------------------------------------------------------------------
  * Landing self-order: motion modern yang tetap ringan

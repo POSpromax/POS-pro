@@ -2,7 +2,7 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {
   AlertTriangle,
-  Bell,
+  PlayCircle,
   Check,
   CheckCircle2,
   Clock,
@@ -507,7 +507,7 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
         </div>
 
         <div
-          className="flex min-w-0 shrink rounded-lg border border-slate-200 bg-slate-100 p-0.5"
+          className="flex shrink-0 rounded-lg border border-slate-200 bg-slate-100 p-0.5"
           aria-label="Filter Kitchen semua, makanan, atau minuman"
         >
           {[
@@ -554,7 +554,7 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
           aria-label="Tes suara Kitchen"
           title="Tes suara Kitchen"
         >
-          <Bell className="h-3.5 w-3.5" />
+          <PlayCircle className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
@@ -575,15 +575,18 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
 
       {runningText.trim() && (
         <div
-          className="sticky top-0 z-20 mb-1.5 overflow-hidden rounded-lg border border-orange-200 bg-orange-50/95 px-2.5 py-1 shadow-sm backdrop-blur"
+          className="kds-ticker sticky top-0 z-20 mb-1.5 overflow-hidden rounded-lg border border-orange-200 bg-orange-50/95 px-2.5 py-1 shadow-sm backdrop-blur"
           aria-label="Informasi dapur berjalan"
         >
-          <style>{`@keyframes kdsTickerMove { from { transform: translateX(100%); } to { transform: translateX(-100%); } }`}</style>
+          {/* Dua salinan teks berurutan: geser -50% berulang tanpa jeda kosong,
+              jadi teks selalu terlihat (dulu sempat tampak bar kosong). */}
+          <style>{`@keyframes kdsTickerMove { from { transform: translateX(0); } to { transform: translateX(-50%); } }`}</style>
           <div
-            className="w-max min-w-full whitespace-nowrap text-[9px] font-black uppercase tracking-[0.04em] text-orange-800 motion-reduce:transform-none motion-reduce:text-center"
-            style={{animation: 'kdsTickerMove 22s linear infinite'}}
+            className="kds-ticker-text flex w-max whitespace-nowrap text-[10px] font-black uppercase tracking-[0.04em] text-orange-800 motion-reduce:!animate-none"
+            style={{animation: 'kdsTickerMove 28s linear infinite'}}
           >
-            {runningText.trim()}
+            <span className="pr-16">{runningText.trim()}</span>
+            <span className="pr-16" aria-hidden="true">{runningText.trim()}</span>
           </div>
         </div>
       )}
