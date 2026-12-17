@@ -35,6 +35,11 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // Audio web (chime & suara pengumuman pesanan) boleh berbunyi tanpa
+        // menunggu sentuhan: tablet kasir sering dibiarkan tanpa disentuh.
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
+        }
         requestStartupPermissions();
         // Penerima notifikasi latar belakang hidup lagi tiap aplikasi dibuka
         // (mis. setelah dihentikan paksa atau dibatasi penghemat baterai).

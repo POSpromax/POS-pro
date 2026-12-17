@@ -25,6 +25,8 @@ interface Props {
   onOpenOrder: (entry: IncomingOrderEntry) => void;
   onMarkAllSeen: () => void;
   onDismissFlash: () => void;
+  /** Tandai semua sudah dilihat dari popup (menghentikan alarm berulang). */
+  onFlashSeen?: () => void;
   tone?: 'light' | 'dark';
 }
 
@@ -43,7 +45,7 @@ const describe = (entry: IncomingOrderEntry) => {
   return `${table}${who}`;
 };
 
-export const IncomingOrderBell: React.FC<Props> = ({ entries, flash, onOpenOrder, onMarkAllSeen, onDismissFlash, tone = 'light' }) => {
+export const IncomingOrderBell: React.FC<Props> = ({ entries, flash, onOpenOrder, onMarkAllSeen, onDismissFlash, onFlashSeen, tone = 'light' }) => {
   const [open, setOpen] = useState(false);
   const unseen = entries.filter((entry) => !entry.seen).length;
 
@@ -61,7 +63,7 @@ export const IncomingOrderBell: React.FC<Props> = ({ entries, flash, onOpenOrder
         aria-label={unseen ? `${unseen} pesanan baru belum dilihat` : 'Pesanan masuk'}
         className={`relative flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 transition active:scale-95 ${
           unseen
-            ? 'border-orange-500 bg-orange-500 text-white shadow-[0_6px_18px_rgba(249,115,22,.35)]'
+            ? 'incoming-blink border-orange-500 bg-orange-500 text-white shadow-[0_6px_18px_rgba(249,115,22,.35)]'
             : tone === 'dark' ? 'border-white/15 bg-white/10 text-white' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
         }`}
       >
@@ -69,17 +71,31 @@ export const IncomingOrderBell: React.FC<Props> = ({ entries, flash, onOpenOrder
         <span className="text-[12px] font-extrabold">{unseen ? `${unseen} baru` : 'Pesanan'}</span>
       </button>
 
+      {unseen > 0 && !open && createPortal(
+        // Bingkai layar berkedip selama ada pesanan yang belum direspon.
+        <div aria-hidden="true" className="incoming-edge pointer-events-none fixed inset-0 z-[119]" />,
+        document.body,
+      )}
+
       {flash && !open && createPortal(
-        <button type="button" onClick={() => openEntry(flash)}
-          className="hr-flash fixed left-1/2 top-[max(.75rem,env(safe-area-inset-top))] z-[120] flex w-[min(92vw,440px)] -translate-x-1/2 items-center gap-3 rounded-2xl border border-orange-200 bg-white p-3 text-left shadow-[0_18px_40px_rgba(15,23,42,.22)]">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-orange-500 text-white"><Smartphone className="h-5 w-5" /></span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-[11px] font-bold uppercase tracking-wide text-orange-600">Pesanan baru · {flash.channelLabel}</span>
-            <span className="block truncate text-[15px] font-extrabold text-slate-900">{describe(flash)}</span>
-            <span className="block truncate text-[12.5px] text-slate-500">{flash.orderNumber} · {flash.itemCount} item</span>
-          </span>
-          <span className="shrink-0 rounded-full bg-orange-500 px-3 py-1.5 text-[12px] font-extrabold text-white">Buka</span>
-        </button>,
+        <div role="alert" className="incoming-flash hr-flash fixed inset-x-0 mx-auto top-[max(.75rem,env(safe-area-inset-top))] z-[120] w-[min(94vw,460px)] overflow-hidden rounded-2xl border-2 border-orange-500 bg-white shadow-[0_18px_40px_rgba(15,23,42,.28)]">
+          <button type="button" onClick={() => openEntry(flash)} className="flex w-full items-center gap-3 p-3 text-left">
+            <span className="incoming-blink flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-orange-500 text-white"><Smartphone className="h-6 w-6" /></span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[12px] font-extrabold uppercase tracking-wide text-orange-600">
+                {unseen > 1 ? `${unseen} pesanan belum direspon` : `Pesanan baru · ${flash.channelLabel}`}
+              </span>
+              <span className="block truncate text-[17px] font-extrabold text-slate-900">{describe(flash)}</span>
+              <span className="block truncate text-[13px] text-slate-500">{flash.orderNumber} · {flash.itemCount} item · {timeLabel(flash.createdAt)}</span>
+            </span>
+            <span className="shrink-0 rounded-full bg-orange-500 px-4 py-2 text-[13px] font-extrabold text-white">Buka</span>
+          </button>
+          {onFlashSeen && (
+            <button type="button" onClick={onFlashSeen} className="flex w-full items-center justify-center gap-1.5 border-t border-orange-100 bg-orange-50 py-2 text-[12.5px] font-bold text-orange-700">
+              <CheckCheck className="h-4 w-4" /> Sudah dilihat · hentikan bunyi
+            </button>
+          )}
+        </div>,
         document.body,
       )}
 

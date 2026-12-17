@@ -47,6 +47,8 @@ type NativeNotify = {
   show: (options: { id: string; title: string; body: string }) => Promise<unknown>;
   // Ada sejak APK 1.2 (penerima latar belakang). APK lama hanya punya show().
   deviceId?: () => Promise<{ deviceId: string }>;
+  orderAlert?: (options: { id: string; title: string; body: string }) => Promise<{ rang: boolean; shown: boolean; alarmVolume: number }>;
+  stopOrderAlert?: () => Promise<void>;
   enableInbox?: (options: { token: string; baseUrl: string }) => Promise<NativeNotifyStatus>;
   disableInbox?: () => Promise<NativeNotifyStatus>;
   status?: () => Promise<NativeNotifyStatus>;
@@ -133,3 +135,17 @@ export async function showSystemNotification(item: Pick<HrNotification, 'id' | '
     return false;
   }
 }
+
+/**
+ * Alarm pesanan pelanggan yang nyaring lewat APK (1.4+): nada alarm native pada
+ * stream ALARM + notifikasi sistem. Tidak butuh sentuhan dan tidak ikut volume
+ * media. Di browser biasa mengembalikan false (cukup bunyi web).
+ */
+export const ringNativeOrderAlert = (id: string, title: string, body: string): boolean => {
+  const native = getNativeNotify();
+  if (!native?.orderAlert) return false;
+  native.orderAlert({ id, title, body }).catch(() => undefined);
+  return true;
+};
+
+export const stopNativeOrderAlert = () => { getNativeNotify()?.stopOrderAlert?.().catch(() => undefined); };

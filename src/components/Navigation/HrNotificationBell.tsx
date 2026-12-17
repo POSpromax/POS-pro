@@ -229,7 +229,7 @@ export const HrNotificationBell: React.FC<Props> = ({ userId, enabled, receivesR
 
       {flash && !open && createPortal(
         <button type="button" onClick={() => void handleOpenItem(flash)}
-          className="hr-flash fixed left-1/2 top-[max(.75rem,env(safe-area-inset-top))] z-[120] flex w-[min(92vw,420px)] -translate-x-1/2 items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3 text-left shadow-[0_18px_40px_rgba(15,23,42,.22)]">
+          className="hr-flash fixed inset-x-0 mx-auto top-[max(.75rem,env(safe-area-inset-top))] z-[120] flex w-[min(92vw,420px)] items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3 text-left shadow-[0_18px_40px_rgba(15,23,42,.22)]">
           <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${KIND_META[flash.kind]?.tint || ''}`}>{KIND_META[flash.kind]?.icon}</span>
           <span className="min-w-0 flex-1">
             <span className="block text-[11px] font-bold uppercase tracking-wide text-slate-400">{isActionableKind(flash.kind) ? 'Perlu ditinjau' : 'Kabar pengajuan'}</span>

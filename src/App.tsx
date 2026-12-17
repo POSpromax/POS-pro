@@ -44,7 +44,7 @@ import { watchSessionExpiry } from './lib/sessionGuard';
 import { PWAUpdatePrompt } from './components/System/PWAUpdatePrompt';
 import { HrNotificationBell } from './components/Navigation/HrNotificationBell';
 import { IncomingOrderBell, type IncomingOrderEntry } from './components/Navigation/IncomingOrderBell';
-import { disableNativeInbox } from './services/hrNotificationService';
+import { disableNativeInbox, ringNativeOrderAlert, stopNativeOrderAlert } from './services/hrNotificationService';
 import { cloudSignOut } from './services/authService';
 import {
   createCloudStaff,
@@ -1144,23 +1144,39 @@ export default function App() {
       entries.forEach((entry) => map.set(entry.id, entry));
       return [...map.values()].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 30);
     });
+    // Popup tetap tampil sampai kasir merespon (Buka / Sudah dilihat).
     setIncomingFlash(entries[0]);
     if (incomingFlashTimerRef.current) window.clearTimeout(incomingFlashTimerRef.current);
-    incomingFlashTimerRef.current = window.setTimeout(() => setIncomingFlash(null), 12_000);
     incomingReminderCountRef.current = 0;
+    if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') {
+      const first = entries[0];
+      ringNativeOrderAlert(first.id, `Pesanan baru · ${first.channelLabel}`,
+        `${first.tableNumber && first.tableNumber !== '-' ? `Meja ${first.tableNumber}` : first.channelLabel} · ${first.itemCount} item · ${first.orderNumber}`);
+    }
   };
   const incomingUnseen = incomingOrders.filter((entry) => !entry.seen).length;
 
-  // Pengingat: selama ada pesanan baru yang belum dilihat, chime diulang tiap
-  // 45 detik (maks. 6 kali) supaya tidak tertelan ramainya resto.
+  // Pengingat: selama ada pesanan baru yang belum direspon, alarm diulang tiap
+  // 20 detik (maks. 30 kali ≈ 10 menit) dan popup dimunculkan lagi, supaya
+  // tidak tertelan ramainya resto. Berhenti begitu kasir membuka pesanan atau
+  // menekan "Sudah dilihat".
+  const incomingOrdersRef = useRef(incomingOrders);
+  incomingOrdersRef.current = incomingOrders;
   useEffect(() => {
-    if (!incomingUnseen) return undefined;
+    if (!incomingUnseen) { stopNativeOrderAlert(); return undefined; }
     const timer = window.setInterval(() => {
-      if (incomingReminderCountRef.current >= 6) return;
+      if (incomingReminderCountRef.current >= 30) return;
       if (profileRef.current.soundNotificationsEnabled === false || activeTabRef.current === 'kds') return;
       incomingReminderCountRef.current += 1;
-      try { playSelfOrderAlertSound(profileRef.current.soundCustomerOrder || 'Customer Order', false); } catch { /* audio terkunci */ }
-    }, 45_000);
+      const pending = incomingOrdersRef.current.filter((entry) => !entry.seen);
+      const first = pending[0];
+      if (!first) return;
+      setIncomingFlash(first);
+      const rang = ringNativeOrderAlert(first.id, `${pending.length} pesanan belum direspon`,
+        `${first.tableNumber && first.tableNumber !== '-' ? `Meja ${first.tableNumber}` : first.channelLabel} · ${first.orderNumber}`);
+      // Di APK alarm native sudah nyaring; di browser chime web diputar dua kali.
+      try { playSelfOrderAlertSound(profileRef.current.soundCustomerOrder || 'Customer Order', !rang); } catch { /* audio terkunci */ }
+    }, 20_000);
     return () => window.clearInterval(timer);
   }, [incomingUnseen]);
 
@@ -3020,6 +3036,11 @@ export default function App() {
           onOpenOrder={openIncomingOrder}
           onMarkAllSeen={() => { setIncomingOrders((current) => current.map((row) => ({ ...row, seen: true }))); setIncomingFlash(null); }}
           onDismissFlash={() => setIncomingFlash(null)}
+          onFlashSeen={() => {
+            setIncomingOrders((current) => current.map((row) => ({ ...row, seen: true })));
+            setIncomingFlash(null);
+            stopNativeOrderAlert();
+          }}
         />
       )}
       {hrBellNode}

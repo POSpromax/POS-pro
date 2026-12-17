@@ -52,6 +52,30 @@ public class PosNotifyPlugin extends Plugin {
         call.resolve(result);
     }
 
+    /**
+     * Pesanan pelanggan masuk: nada alarm nyaring native (stream ALARM) +
+     * notifikasi sistem. Tidak butuh sentuhan dan tidak ikut volume media.
+     */
+    @PluginMethod
+    public void orderAlert(PluginCall call) {
+        OrderAlarm.ring(getContext());
+        String key = call.getString("id", "order-" + System.currentTimeMillis());
+        String title = call.getString("title", "Pesanan baru");
+        String body = call.getString("body", "");
+        boolean shown = HrNotifier.show(getContext(), "order:" + key, title, body);
+        JSObject result = new JSObject();
+        result.put("rang", true);
+        result.put("shown", shown);
+        result.put("alarmVolume", OrderAlarm.alarmVolumePercent(getContext()));
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void stopOrderAlert(PluginCall call) {
+        OrderAlarm.stop();
+        call.resolve();
+    }
+
     /** ID instalasi acak (bukan ID hardware), dipakai server untuk mengganti token lama. */
     @PluginMethod
     public void deviceId(PluginCall call) {
