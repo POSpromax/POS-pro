@@ -579,12 +579,24 @@ export class BluetoothPrinterService {
     ].join('   ');
     void orderContext;
     // ESC/POS: tebal, inverse (putih di atas hitam), dan ukuran ganda.
+    //
+    // Keterbacaan (audit "huruf berdiri, pusing dibaca"): dulu nama menu
+    // dicetak TINGGI GANDA dengan lebar NORMAL (GS ! 0x01) + KAPITAL + tebal,
+    // sehingga huruf jadi tinggi-kurus dan barisnya rapat. Sekarang:
+    // - nama menu memakai ukuran 2x PROPORSIONAL (GS ! 0x11: tinggi & lebar
+    //   ganda) dengan huruf sesuai penulisan menu (bukan kapital semua);
+    // - font A (12x24, paling tajam) dikunci, karena sebagian printer
+    //   bawaannya font B yang tipis;
+    // - jarak baris dilonggarkan (ESC 3) supaya baris tidak menempel;
+    // - tebal hanya untuk yang penting (tujuan, nama menu, varian, catatan).
+    const FONT_A = '\x1B\x4D\x00';
+    const LINE_AIRY = '\x1B\x33\x2A';
+    const LINE_DEFAULT = '\x1B\x33\x1E';
     const BOLD_ON = '\x1B\x45\x01';
     const BOLD_OFF = '\x1B\x45\x00';
     const INV_ON = '\x1D\x42\x01';
     const INV_OFF = '\x1D\x42\x00';
     const SIZE_2X = '\x1D\x21\x11';
-    const SIZE_TALL = '\x1D\x21\x01';
     const SIZE_NORMAL = '\x1D\x21\x00';
     const halfWidth = Math.floor(lineWidth / 2);
     const heavySeparator = '='.repeat(lineWidth) + '\n';
@@ -593,7 +605,7 @@ export class BluetoothPrinterService {
       : (order.type === 'DINE_IN' ? `MEJA ${order.tableNumber || '-'}` : 'TAKE AWAY');
     const sourceLabel = order.source === 'SELF_ORDER' ? 'SELF ORDER' : kitchenMerchant ? 'ONLINE' : 'KASIR';
 
-    let text = '\x1B\x40\x1B\x61\x01';
+    let text = '\x1B\x40' + FONT_A + LINE_AIRY + '\x1B\x61\x01';
     // Tujuan (MEJA / platform) paling besar: yang pertama dicari koki.
     text += SIZE_2X + BOLD_ON + wrap(destination, '', halfWidth) + BOLD_OFF + SIZE_NORMAL;
     text += INV_ON + BOLD_ON + ` ${sourceLabel} ` + BOLD_OFF + INV_OFF + '\n';
@@ -623,7 +635,7 @@ export class BluetoothPrinterService {
     const itemsForTicket = pendingItems.length > 0 ? pendingItems : order.items;
     const isAddonTicket = pendingItems.length > 0 && pendingItems.length < order.items.length;
     if (isAddonTicket) {
-      text += '\x1B\x61\x01' + INV_ON + SIZE_TALL + BOLD_ON + ' *** TAMBAHAN PESANAN *** \n' + BOLD_OFF + SIZE_NORMAL + INV_OFF + '\x1B\x61\x00';
+      text += '\x1B\x61\x01' + INV_ON + SIZE_2X + BOLD_ON + ' TAMBAHAN \n' + BOLD_OFF + SIZE_NORMAL + INV_OFF + '\x1B\x61\x00';
       text += separator;
     }
     const sortedItems = itemsForTicket
@@ -640,7 +652,7 @@ export class BluetoothPrinterService {
     // varian isian/topping/catatan yang BERBEDA dipisah dengan pembeda [A], [B], …
     // supaya koki tidak salah racik dan catatan tidak tenggelam.
     const condimentText = (item: typeof sortedItems[number]) => (item.selectedCondiments || [])
-      .map((group) => `${group.groupName.toUpperCase()}: ${condimentGroups.length ? summarizeCondimentOptions(group, condimentGroups) : group.options.join(', ')}`);
+      .map((group) => `${group.groupName}: ${condimentGroups.length ? summarizeCondimentOptions(group, condimentGroups) : group.options.join(', ')}`);
     type Variant = { qty: number; condiments: string[]; notes: string };
     const groups: Array<{ name: string; qty: number; variants: Variant[] }> = [];
     const groupIndex = new Map<string, number>();
@@ -664,13 +676,21 @@ export class BluetoothPrinterService {
     groups.forEach((group, gIdx) => {
       totalQty += group.qty;
       if (gIdx > 0) text += separator;
-      // Qty + nama: tinggi ganda & tebal, lebar normal agar nama panjang tidak terpotong.
-      text += SIZE_TALL + BOLD_ON + wrap(`${group.qty}x ${group.name.toUpperCase()}`) + BOLD_OFF + SIZE_NORMAL;
+      // Qty + nama: 2x proporsional & tebal; nama panjang dibungkus ke baris
+      // berikut (setengah lebar kertas) alih-alih dipadatkan jadi huruf kurus.
+      // Kertas 80mm: baris lanjutan menjorok sejajar nama (hanging indent)
+      // agar tidak terbaca sebagai menu baru. Kertas 58mm terlalu sempit
+      // (16 kolom di ukuran 2x), jadi tanpa menjorok; tiap menu tetap
+      // diawali "Nx" dan dipisah garis.
+      const qtyLabel = config.paperSize === '80mm' ? `${group.qty}x ` : '';
+      const nameLines = wrap(`${group.qty}x ${group.name}`, '', halfWidth).replace(/\n$/, '').split('\n');
+      const nameBlock = [nameLines[0], ...wrap(nameLines.slice(1).join(' '), ' '.repeat(qtyLabel.length), halfWidth).replace(/\n$/, '').split('\n').filter(Boolean)].join('\n') + '\n';
+      text += SIZE_2X + BOLD_ON + nameBlock + BOLD_OFF + SIZE_NORMAL;
       const multi = group.variants.length > 1;
       group.variants.forEach((variant, vIdx) => {
         const indent = multi ? '      ' : '    ';
         if (multi) text += BOLD_ON + wrap(`[${String.fromCharCode(65 + (vIdx % 26))}] ${variant.qty}x`, '  ') + BOLD_OFF;
-        variant.condiments.forEach((line) => { text += wrap(line, indent); });
+        variant.condiments.forEach((line) => { text += wrap(`- ${line}`, indent); });
         if (variant.notes) {
           // Catatan disorot inverse supaya tidak terlewat dan jelas saat audit.
           text += INV_ON + BOLD_ON + wrap(` CATATAN: ${variant.notes} `, indent) + BOLD_OFF + INV_OFF;
@@ -683,7 +703,7 @@ export class BluetoothPrinterService {
     if (order.notes) {
       text += INV_ON + BOLD_ON + wrap(` CATATAN PESANAN: ${order.notes} `) + BOLD_OFF + INV_OFF;
     }
-    text += `${separator}\n\n`;
+    text += `${separator}\n\n` + LINE_DEFAULT;
     if (config.paperSize === '80mm') text += '\x1D\x56\x41\x03';
     return encoder.encode(text);
   }

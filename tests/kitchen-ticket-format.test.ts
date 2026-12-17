@@ -17,8 +17,11 @@ test('tiket dapur menggabung menu sama, memisah varian isian, dan menyorot catat
   const raw = BluetoothPrinterService.generateKitchenTicketBytes(order, { name: 'X' } as any, { paperSize: '58mm' } as any);
   const text = strip(raw);
   assert.match(text, /MEJA 5/);
-  assert.match(text, /3x BAKSO KOMPLIT/);
-  assert.match(text, /\[A\] 2x[\s\S]*ISIAN: Mie[\s\S]*\[B\] 1x[\s\S]*ISIAN: Bihun/);
+  assert.match(text, /3x Bakso Komplit/);
+  // Nama menu 2x proporsional (GS ! 0x11), bukan tinggi-saja (GS ! 0x01) yang membuat huruf kurus.
+  assert.ok(new TextDecoder().decode(raw).includes('\x1D\x21\x11\x1B\x45\x013x Bakso'));
+  assert.ok(!new TextDecoder().decode(raw).includes('\x1D\x21\x01'));
+  assert.match(text, /\[A\] 2x[\s\S]*- Isian: Mie[\s\S]*\[B\] 1x[\s\S]*- Isian: Bihun/);
   assert.match(text, /CATATAN: Tanpa seledri/);
   assert.match(text, /CATATAN PESANAN: Sendok 3/);
   assert.match(text, /TOTAL ITEM: 3/);
