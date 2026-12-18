@@ -33,19 +33,23 @@
 }
 .theme-self-order.so4:not(.fixed) { background: var(--so-canvas); }
 .theme-self-order.so4.so-dark {
-  --so-canvas: #0f0f12;
-  --so-surface: #18181c;
-  --so-surface-soft: #212126;
-  --so-surface-muted: #2b2b31;
-  --so-border: #2a2a30;
-  --so-border-strong: #3a3a42;
-  --so-text: #fff3ea;
-  --so-text-soft: #f1d9c8;
-  --so-text-muted: #c3a593;
-  --so-text-faint: #8e7464;
-  --so-brand-soft: #4a2412;
-  --so-photo-stage: #3a2618;
-  --so-ink: #0f0905;
+  --so-canvas: #0b0b0e;
+  --so-surface: #16161a;
+  --so-surface-soft: #1f1f25;
+  --so-surface-muted: #2a2a32;
+  --so-border: #27272f;
+  --so-border-strong: #3b3b46;
+  --so-text: #f5f5f7;
+  --so-text-soft: #e1e1e7;
+  --so-text-muted: #a6a6b2;
+  --so-text-faint: #828290;
+  --so-brand-soft: color-mix(in srgb, var(--so-brand) 18%, #16161a);
+  --so-brand-weak: #ffb48f;
+  --so-photo-stage: #e9e7e2;
+  --so-ink: #25252d;
+  --so4-shadow-sm: 0 2px 10px rgb(0 0 0 / 28%);
+  --so4-shadow: 0 14px 34px rgb(0 0 0 / 42%);
+  color-scheme: dark;
 }
 .theme-self-order.so4 .so-app-frame { background: var(--so-canvas); box-shadow: 0 18px 70px rgb(120 60 20 / 10%); }
 
@@ -1175,3 +1179,167 @@ html[data-so-dir="backward"]::view-transition-new(root) { animation-name: so5VtI
 .theme-self-order.so4 .so5-printer-body { background: linear-gradient(135deg, #ff7a3d, var(--so-brand-strong)); box-shadow: 0 16px 30px -8px rgb(255 90 31 / 55%); }
 .theme-self-order.so4 .so5-printer-slot { background: rgb(120 30 0 / 55%); }
 .theme-self-order.so4 .so5-printer-led { background: #fff; }
+
+/* ================= Mode gelap v5 (audit lengkap Landing → Pesanan) =================
+   - Kanvas abu netral nyaman di mata (#0b0b0e), kartu terangkat (#16161a)
+   - Panggung foto menu memakai studio pearl lembut (#f7f6f2 → #e6e4de) sehingga
+     foto katalog berlatar putih menyatu mulus tanpa kotak putih menyilaukan
+     maupun kusam kecokelatan (warna makanan 100% segar & menggugah selera)
+   - Seluruh langkah (Data / Menu / Cek), badge wajib, input, stepper, lembar
+     condiment, keranjang, tiket dapur, hingga struk pesanan kontras tinggi. */
+.theme-self-order.so4.so-dark :is(.so-photo-stage, .so4-feature-photo) {
+  background: radial-gradient(72% 64% at 50% 52%, #f7f6f2 0%, var(--so-photo-stage) 100%) !important;
+}
+.theme-self-order.so4.so-dark .so-product-card[data-soldout="true"] .so-photo-stage {
+  opacity: .58;
+  filter: grayscale(.85);
+}
+/* Langkah Data / Menu / Cek selalu terbaca; langkah aktif menyala hangat. */
+.theme-self-order.so-dark .so-step-progress-track { background: var(--so-surface-muted); }
+.theme-self-order.so-dark .so-step-progress-label { color: var(--so-text-muted); }
+.theme-self-order.so-dark .so-step-progress-item[data-current="true"] .so-step-progress-label {
+  color: var(--so-brand-weak);
+  font-weight: 800;
+}
+/* Teks aksen yang memakai --so-brand-strong dibuat lebih terang di latar gelap. */
+.theme-self-order.so4.so-dark .text-\[var\(--so-brand-strong\)\] { color: var(--so-brand-weak); }
+/* Tombol ganti tema (Mode Terang / Mode Gelap) untuk pelanggan */
+.theme-self-order.so4 .so5-theme-pill {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: .35rem;
+  padding: .48rem .72rem;
+  border: 1px solid rgb(255 255 255 / 24%);
+  border-radius: 999px;
+  background: rgb(20 20 24 / 34%);
+  color: #fff;
+  font-size: .73rem;
+  font-weight: 800;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 16%);
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  backdrop-filter: blur(14px) saturate(1.4);
+  transition: transform 200ms var(--so4-spring), background-color 180ms ease;
+}
+.theme-self-order.so4 .so5-theme-pill:active { transform: scale(.93); }
+.theme-self-order.so4 .so-theme-btn {
+  display: inline-flex;
+  height: 2.5rem;
+  width: 2.5rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--so-border);
+  border-radius: 999px;
+  background: var(--so-surface-soft);
+  color: var(--so-text-soft);
+  transition: transform 200ms var(--so4-spring), background-color 180ms ease, color 180ms ease;
+}
+.theme-self-order.so4 .so-theme-btn:active { transform: scale(.92); }
+.theme-self-order.so4.so-dark .so-theme-btn {
+  border-color: var(--so-border-strong);
+  background: var(--so-surface-soft);
+  color: #fcd34d;
+}
+/* Kartu sesi aktif, notifikasi tutup, dan topbar status di Landing mode gelap */
+.theme-self-order.so4.so-dark .so5-status {
+  background: rgb(22 22 27 / 82%);
+  border: 1px solid rgb(255 255 255 / 16%);
+  color: #fda4af;
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+.theme-self-order.so4.so-dark .so5-status[data-open="true"] { color: #6ee7b7; }
+.theme-self-order.so4.so-dark .so4-session {
+  background: color-mix(in srgb, #10b981 13%, var(--so-surface));
+  border-color: color-mix(in srgb, #10b981 36%, var(--so-border));
+}
+.theme-self-order.so4.so-dark .so4-ghost-btn {
+  background: var(--so-surface-soft);
+  border-color: color-mix(in srgb, #10b981 42%, var(--so-border));
+  color: #6ee7b7;
+}
+.theme-self-order.so4.so-dark .so4-notice {
+  background: color-mix(in srgb, var(--so-brand) 14%, var(--so-surface));
+  border-color: color-mix(in srgb, var(--so-brand) 34%, var(--so-border));
+  color: #fed7aa;
+}
+.theme-self-order.so4.so-dark .so4-notice-icon {
+  background: var(--so-surface-soft);
+  color: var(--so-brand-weak);
+}
+.theme-self-order.so4.so-dark .so4-review-g {
+  background: var(--so-surface-soft);
+  border: 1px solid var(--so-border);
+}
+/* Kontrol form, pencarian, autofill browser, stepper, chip & pilihan condiment */
+.theme-self-order.so4.so-dark .so-icon-button {
+  background: var(--so-surface-soft);
+  border: 1px solid var(--so-border);
+  color: var(--so-text);
+}
+.theme-self-order.so4.so-dark .so-field-shell {
+  background: var(--so-surface-soft);
+  border-color: var(--so-border);
+}
+.theme-self-order.so4.so-dark .so-field-shell:focus-within {
+  background: var(--so-surface);
+  border-color: var(--so-brand);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--so-brand) 20%, transparent);
+}
+.theme-self-order.so4.so-dark .so-menu-header input[enterkeyhint="search"] {
+  background: var(--so-surface-soft);
+  border: 1px solid var(--so-border);
+  color: var(--so-text);
+}
+.theme-self-order.so4.so-dark :is(input, textarea):-webkit-autofill {
+  -webkit-text-fill-color: var(--so-text);
+  -webkit-box-shadow: 0 0 0 1000px var(--so-surface-soft) inset;
+  transition: background-color 9999s ease-out 0s;
+}
+.theme-self-order.so-dark .so-stepper { background: var(--so-surface-soft); border-color: var(--so-border-strong); }
+.theme-self-order.so-dark .so-stepper button:first-child { background: var(--so-surface-muted); color: var(--so-text); box-shadow: none; }
+.theme-self-order.so-dark .so-add-fab:not([data-active="true"]) { color: #fff; }
+.theme-self-order.so-dark .so-chip:not([data-active="true"]) { background: var(--so-surface-soft); border-color: var(--so-border); color: var(--so-text-soft); }
+.theme-self-order.so4.so-dark .so-option { background: var(--so-surface-soft); border-color: var(--so-border); color: var(--so-text-soft); }
+.theme-self-order.so4.so-dark .so-option[data-active="true"] { background: var(--so-brand-soft); border-color: var(--so-brand); color: var(--so-text); }
+.theme-self-order.so4.so-dark .so-option:not([data-active="true"]) .so-option-mark { background: var(--so-surface); border-color: var(--so-border-strong); }
+/* Kartu, header lengket, footer keranjang, tiket dapur & layar sukses pesanan */
+.theme-self-order.so-dark :is(.so-product-card, .so-tint-card, .so-card, .so-action-card, .so-cart-list > section > article, .so-cart-list > section.so-card) {
+  background: var(--so-surface);
+  border: 1px solid var(--so-border);
+  box-shadow: none;
+}
+.theme-self-order.so4.so-dark :is(.so-menu-header, .so-cart-header) {
+  background: rgb(11 11 14 / 88%);
+  border-bottom-color: var(--so-border);
+}
+.theme-self-order.so-dark .so-cart-footer {
+  background: rgb(22 22 26 / 94%);
+  border-top: 1px solid var(--so-border);
+  box-shadow: 0 -12px 30px rgb(0 0 0 / 48%);
+}
+.theme-self-order.so4.so-dark .so5-ticket {
+  background: #22222a;
+  border: 1px solid var(--so-border-strong);
+  border-top: 0;
+}
+.theme-self-order.so4.so-dark .so5-ticket-cut {
+  background: radial-gradient(circle at .25rem -.1rem, transparent .3rem, #22222a .32rem) 0 0 / .5rem .35rem repeat-x;
+}
+.theme-self-order.so4.so-dark .so-success > section:first-of-type {
+  background: linear-gradient(160deg, #24242d 0%, #17171d 100%);
+  border: 1px solid var(--so-border-strong);
+}
+.theme-self-order.so-dark .so-sending > div:first-child { background: color-mix(in srgb, var(--so-brand) 14%, var(--so-surface)); }
+@media (min-width: 541px) {
+  .theme-self-order.so4.so-dark .so-app-frame {
+    box-shadow: 0 0 0 1px var(--so-border), 0 24px 80px rgb(0 0 0 / 60%);
+  }
+}
+/* Tombol utama nonaktif: abu jelas, bukan oranye kusam kecokelatan. */
+.theme-self-order.so-dark button:disabled:is(.so-primary-button, .so4-cta, [class*="bg-[var(--so-brand"]) {
+  background: var(--so-surface-muted) !important;
+  color: var(--so-text-faint) !important;
+  box-shadow: none !important;
+}

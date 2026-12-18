@@ -142,6 +142,8 @@ interface CondimentSelectionModalProps {
   allowQuantity?: boolean;
   /** Self-order: ikuti tema gelap halaman pelanggan agar lembar tidak tampil putih. */
   darkMode?: boolean;
+  /** Self-order: teruskan variabel warna aksen custom outlet ke lembar pilihan. */
+  themeStyle?: React.CSSProperties;
   onShowToast?: (title: string, message: string) => void;
   initialSelectedCondiments?: SelectedCondimentGroup[];
   initialNotes?: string;
@@ -160,6 +162,7 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
   visualMode = 'DEFAULT',
   allowQuantity = false,
   darkMode = false,
+  themeStyle,
 }) => {
   const isSelfOrder = visualMode === 'SELF_ORDER';
 
@@ -444,7 +447,7 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
           <button key={preset.key} type="button" onClick={() => applyInstantPreset(preset.key)} className={`min-h-[68px] rounded-[1.05rem] border p-3 text-left transition active:scale-[.985] ${preset.active ? 'border-[var(--so-brand)] bg-[var(--so-brand-soft)] text-[var(--so-text)] shadow-[0_8px_20px_rgba(15,23,42,.04)]' : 'border-[var(--so-border)] bg-[var(--so-surface-soft)] text-[var(--so-text)]'}`}>
             <span className="flex items-center justify-between gap-2">
               <span className="text-[13px] font-extrabold">{preset.title}</span>
-              <span className={`flex h-5 w-5 items-center justify-center rounded-full ${preset.active ? 'bg-[var(--so-brand)] text-white' : 'border border-[var(--so-border)] bg-white text-[var(--so-text-faint)]'}`}>{preset.active ? <Check className="h-3 w-3 stroke-[3]" /> : <span className="h-1.5 w-1.5 rounded-full bg-current" />}</span>
+              <span className={`flex h-5 w-5 items-center justify-center rounded-full ${preset.active ? 'bg-[var(--so-brand)] text-white' : 'border border-[var(--so-border)] bg-[var(--so-surface)] text-[var(--so-text-faint)]'}`}>{preset.active ? <Check className="h-3 w-3 stroke-[3]" /> : <span className="h-1.5 w-1.5 rounded-full bg-current" />}</span>
             </span>
             <span className={`mt-2 block line-clamp-2 text-[11px] font-bold leading-relaxed ${preset.active ? 'text-[var(--so-brand-strong)]' : 'text-[var(--so-text-muted)]'}`}>{preset.detail}</span>
           </button>
@@ -455,7 +458,7 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
             <button key={preset.id} type="button" onClick={() => applyCustomPreset(preset.options)} className={`min-h-[68px] rounded-[1.05rem] border p-3 text-left transition active:scale-[.985] ${active ? 'border-[var(--so-brand)] bg-[var(--so-brand-soft)] text-[var(--so-text)] shadow-[0_8px_20px_rgba(15,23,42,.04)]' : 'border-[var(--so-border)] bg-[var(--so-surface-soft)] text-[var(--so-text)]'}`}>
               <span className="flex items-center justify-between gap-2">
                 <span className="text-[13px] font-extrabold">{preset.name}</span>
-                <span className={`flex h-5 w-5 items-center justify-center rounded-full ${active ? 'bg-[var(--so-brand)] text-white' : 'border border-[var(--so-border)] bg-white text-[var(--so-text-faint)]'}`}>{active ? <Check className="h-3 w-3 stroke-[3]" /> : <span className="h-1.5 w-1.5 rounded-full bg-current" />}</span>
+                <span className={`flex h-5 w-5 items-center justify-center rounded-full ${active ? 'bg-[var(--so-brand)] text-white' : 'border border-[var(--so-border)] bg-[var(--so-surface)] text-[var(--so-text-faint)]'}`}>{active ? <Check className="h-3 w-3 stroke-[3]" /> : <span className="h-1.5 w-1.5 rounded-full bg-current" />}</span>
               </span>
               <span className={`mt-2 block line-clamp-2 text-[11px] font-bold leading-relaxed ${active ? 'text-[var(--so-brand-strong)]' : 'text-[var(--so-text-muted)]'}`}>{preset.options.map(displayOption).join(' + ')}</span>
             </button>
@@ -472,7 +475,7 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
       {fillingGroup && renderGroup(fillingGroup)}
       {standardGroups.map(renderGroup)}
       {applicableGroups.length === 0 && <div className="so-card px-4 py-8 text-center"><Utensils className="mx-auto h-6 w-6 text-[var(--so-text-faint)]" /><p className="mt-2 text-[12px] font-extrabold text-[var(--so-text-soft)]">Menu ini tidak memiliki pilihan tambahan.</p></div>}
-      <label className="so-card block p-4"><span className="text-[15px] font-extrabold tracking-[-.01em] text-[var(--so-text)]">Catatan untuk dapur</span><span className="ml-1.5 text-[12px] font-medium text-[var(--so-text-muted)]">opsional</span><textarea value={notes} onChange={(event) => setNotes(event.target.value.slice(0, 240))} rows={2} placeholder="Contoh: dibungkus, kuah dipisah, tanpa sawi..." className="so-native-textarea mt-2 w-full resize-none rounded-xl border border-[var(--so-border)] bg-[var(--so-surface-soft)] px-3 py-2.5 text-[13px] font-semibold text-[var(--so-text-soft)] outline-none transition placeholder:text-[var(--so-text-faint)] focus:border-[var(--so-brand-weak)] focus:bg-white" /></label>
+      <label className="so-card block p-4"><span className="text-[15px] font-extrabold tracking-[-.01em] text-[var(--so-text)]">Catatan untuk dapur</span><span className="ml-1.5 text-[12px] font-medium text-[var(--so-text-muted)]">opsional</span><textarea value={notes} onChange={(event) => setNotes(event.target.value.slice(0, 240))} rows={2} placeholder="Contoh: dibungkus, kuah dipisah, tanpa sawi..." className="so-native-textarea mt-2 w-full resize-none rounded-xl border border-[var(--so-border)] bg-[var(--so-surface-soft)] px-3 py-2.5 text-[13px] font-semibold text-[var(--so-text)] outline-none transition placeholder:text-[var(--so-text-faint)] focus:border-[var(--so-brand-weak)] focus:bg-[var(--so-surface)]" /></label>
     </>
   );
 
@@ -535,7 +538,7 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
   const lineTotal = finalUnitPrice * (allowQuantity ? quantity : 1);
 
   return (
-    <div className={`theme-self-order so4 fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4 ${darkMode ? 'so-dark' : ''}`}>
+    <div className={`theme-self-order so4 fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4 ${darkMode ? 'so-dark' : ''}`} style={themeStyle}>
       <button type="button" aria-label="Tutup" onClick={onClose} className="so-sheet-scrim absolute inset-0 bg-[#0b0c0f]/55 backdrop-blur-[2px]" />
       <section role="dialog" aria-modal="true" aria-label={menuItem.name} className="so-sheet relative flex max-h-[calc(100%-2.25rem)] w-full max-w-[520px] flex-col overflow-hidden rounded-t-[1.75rem] bg-[var(--so-canvas)] shadow-[0_-20px_60px_rgba(0,0,0,.25)] sm:rounded-[1.75rem]">
         {/* Header ringkas muncul setelah foto tergulir */}
@@ -551,7 +554,7 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
           <div className="so-photo-stage relative !aspect-[16/11]">
             <span aria-hidden="true" className="absolute left-1/2 top-2 z-10 h-1.5 w-10 -translate-x-1/2 rounded-full bg-black/15" />
             {menuItem.image
-              ? <img src={optimizeCloudinaryImage(menuItem.image, 900)} alt={menuItem.name} decoding="async" data-fade onLoad={(event) => { event.currentTarget.dataset.loaded = '1'; }} />
+              ? <img src={optimizeCloudinaryImage(menuItem.image, 640)} alt={menuItem.name} decoding="async" data-fade onLoad={(event) => { event.currentTarget.dataset.loaded = '1'; }} />
               : <div className="flex h-full items-center justify-center"><Utensils className="h-12 w-12 text-[var(--so-text-faint)]" /></div>}
             <button type="button" onClick={onClose} aria-label="Tutup detail menu" className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-[#15161a] shadow-[0_4px_12px_rgba(0,0,0,.12)] transition active:scale-90"><X className="h-5 w-5" /></button>
           </div>

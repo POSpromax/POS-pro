@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { activeLandingPromos, landingLinks, landingThemeVars, resolveFeaturedMenus, resolveLandingCopy, safeExternalUrl } from '../src/utils/landingCustomization';
+import { optimizeCloudinaryImage, optimizeLandingBackgroundImage } from '../src/utils/imageUrl';
 
 test('safeExternalUrl menolak skema berbahaya dan melengkapi https', () => {
   assert.equal(safeExternalUrl('javascript:alert(1)'), null);
@@ -71,4 +72,24 @@ test('menu andalan mengikuti pilihan & urutan, menyaring menu habis, lalu otomat
   // Tanpa pilihan: hanya menu tersedia yang punya foto, sesuai perilaku lama.
   assert.deepEqual(resolveFeaturedMenus(items, []).map((item) => item.id), ['a', 'c']);
   assert.deepEqual(resolveFeaturedMenus(items, undefined, 8).map((item) => item.id), ['a', 'c']);
+});
+
+test('optimizeLandingBackgroundImage mengompres hero Cloudinary (q_auto:low, dpr_1.0) dan Unsplash', () => {
+  const cloudinaryRaw = 'https://res.cloudinary.com/demo/image/upload/v1700000000/omnipos/hero.jpg';
+  const compressed = optimizeLandingBackgroundImage(cloudinaryRaw, 560);
+  assert.equal(
+    compressed,
+    'https://res.cloudinary.com/demo/image/upload/f_auto,q_auto:low,c_limit,w_560,dpr_1.0/v1700000000/omnipos/hero.jpg',
+  );
+  // Idempotent bila URL sudah pernah dioptimasi oleh optimizeCloudinaryImage
+  const fromEco = optimizeCloudinaryImage(cloudinaryRaw, 900);
+  assert.equal(
+    optimizeLandingBackgroundImage(fromEco, 500),
+    'https://res.cloudinary.com/demo/image/upload/f_auto,q_auto:low,c_limit,w_500,dpr_1.0/v1700000000/omnipos/hero.jpg',
+  );
+
+  // Unsplash juga dikecilkan resolusi & kualitasnya
+  const unsplash = optimizeLandingBackgroundImage('https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=1600&auto=format', 560);
+  assert.match(unsplash, /w=560/);
+  assert.match(unsplash, /q=55/);
 });

@@ -15,6 +15,7 @@ import {
   MapPin,
   MessageCircle,
   Minus,
+  Moon,
   Pencil,
   Plus,
   QrCode,
@@ -23,6 +24,7 @@ import {
   Share2,
   ShieldCheck,
   Star,
+  Sun,
   UserRound,
   Utensils,
   Wifi,
@@ -94,6 +96,28 @@ const clearStoredDeviceSession = (branchId?: string) => {
     window.localStorage.removeItem(`${DEVICE_SESSION_STORAGE_PREFIX}${branchId}`);
   } catch {
     // ignore
+  }
+};
+
+type CustomerThemePreference = 'LIGHT' | 'DARK' | null;
+const CUSTOMER_THEME_STORAGE_KEY = 'omnipos_so_customer_theme_v1';
+
+const readStoredCustomerTheme = (): CustomerThemePreference => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(CUSTOMER_THEME_STORAGE_KEY);
+    return raw === 'LIGHT' || raw === 'DARK' ? raw : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeStoredCustomerTheme = (value: 'LIGHT' | 'DARK') => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(CUSTOMER_THEME_STORAGE_KEY, value);
+  } catch {
+    // ignore private browsing quota errors
   }
 };
 
@@ -278,7 +302,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         ? { label: 'Terpakai', className: 'bg-rose-50 text-rose-700' }
         : selectedTableState.status === 'READY' && selectedTableState.isSelfOrderEnabled
           ? { label: 'Siap', className: 'bg-emerald-50 text-emerald-700' }
-          : { label: 'Belum aktif', className: 'bg-slate-100 text-slate-600' };
+          : { label: 'Belum aktif', className: 'bg-[var(--so-surface-muted)] text-[var(--so-text-muted)]' };
   const canProceedToMenu = Boolean(customerName.trim() && selectedTableObj && isShiftActive);
 
   useEffect(() => {
@@ -438,6 +462,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
   }, [profile.landingHeadline]);
   const availableMenuCount = useMemo(() => menuItems.filter((item) => item.isAvailable !== false).length, [menuItems]);
   const [prefersDark, setPrefersDark] = useState(() => typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+  const [customerTheme, setCustomerTheme] = useState<CustomerThemePreference>(() => readStoredCustomerTheme());
   useEffect(() => {
     const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
     if (!mq) return undefined;
@@ -445,13 +470,41 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     mq.addEventListener?.('change', onChange);
     return () => mq.removeEventListener?.('change', onChange);
   }, []);
-  const isDarkTheme = profile.landingTheme === 'DARK' || (profile.landingTheme === 'AUTO' && prefersDark);
+  const defaultDarkTheme = profile.landingTheme === 'DARK' || (profile.landingTheme === 'AUTO' && prefersDark);
+  const isDarkTheme = customerTheme ? customerTheme === 'DARK' : defaultDarkTheme;
+  const handleToggleCustomerTheme = () => {
+    const next: 'LIGHT' | 'DARK' = isDarkTheme ? 'LIGHT' : 'DARK';
+    setCustomerTheme(next);
+    writeStoredCustomerTheme(next);
+  };
+  const renderThemeToggle = (variant: 'hero' | 'header') => (
+    variant === 'hero' ? (
+      <button
+        type="button"
+        onClick={handleToggleCustomerTheme}
+        aria-label={isDarkTheme ? 'Ganti ke tampilan terang' : 'Ganti ke tampilan gelap'}
+        title={isDarkTheme ? 'Ganti ke mode terang' : 'Ganti ke mode gelap'}
+        className="so5-theme-pill"
+      >
+        {isDarkTheme
+          ? <><Sun className="h-3.5 w-3.5 text-amber-300" /><span>Terang</span></>
+          : <><Moon className="h-3.5 w-3.5" /><span>Gelap</span></>}
+      </button>
+    ) : (
+      <button
+        type="button"
+        onClick={handleToggleCustomerTheme}
+        aria-label={isDarkTheme ? 'Ganti ke tampilan terang' : 'Ganti ke tampilan gelap'}
+        title={isDarkTheme ? 'Ganti ke mode terang' : 'Ganti ke mode gelap'}
+        className="so-theme-btn"
+      >
+        {isDarkTheme ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+      </button>
+    )
+  );
   const themeStyle = useMemo(() => landingThemeVars(profile, isDarkTheme), [profile, isDarkTheme]);
   const supportPhone = normalizeWhatsappNumber(currentBranch.phone || profile.phone || '');
   const googleReviewUrl = profile.googleReviewUrl?.trim() || '';
-  const wallpaperUrl = profile.wallpaperBackgroundUrl
-    ? optimizeCloudinaryImage(profile.wallpaperBackgroundUrl, 1100)
-    : '';
   const statusIndex = liveSubmittedOrder?.status === 'NEW' ? 0
     : liveSubmittedOrder?.status === 'COOKING' ? 1
       : liveSubmittedOrder?.status === 'READY' || liveSubmittedOrder?.status === 'COMPLETED' ? 2 : 0;
@@ -980,14 +1033,14 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       {localToast && (
         <div
           role="status"
-          className="fixed left-1/2 top-4 z-[100] w-[min(92vw,420px)] -translate-x-1/2 rounded-2xl border border-[var(--so-border)] bg-white/95 px-4 py-3 text-center text-xs font-bold text-[var(--so-text-soft)] shadow-[0_18px_55px_rgba(15,23,42,.10)] backdrop-blur-xl animate-slideUp"
+          className="fixed left-1/2 top-4 z-[100] w-[min(92vw,420px)] -translate-x-1/2 rounded-2xl border border-[var(--so-border)] bg-[var(--so-surface)] px-4 py-3 text-center text-xs font-bold text-[var(--so-text)] shadow-[0_18px_55px_rgba(0,0,0,.22)] backdrop-blur-xl animate-slideUp"
         >
           {localToast}
         </div>
       )}
 
       <aside aria-hidden="true" className="so-desktop-aside">
-        <img src={profile.logoUrl ? optimizeCloudinaryImage(profile.logoUrl, 320) : '/brand/app-icon.svg'} alt="" className="so-desktop-logo" decoding="async" />
+        <img src={profile.logoUrl ? optimizeCloudinaryImage(profile.logoUrl, 200) : '/brand/app-icon.svg'} alt="" className="so-desktop-logo" loading="lazy" decoding="async" />
         <p className="so-desktop-name">{profile.name || currentBranch.name}</p>
         <p className="so-desktop-note">Pesan langsung dari meja. Pesanan masuk ke kasir dan dapur seketika.</p>
       </aside>
@@ -1001,15 +1054,18 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                 <span aria-hidden="true" className="so5-stage-fade" />
                 <div className="so5-topbar">
                   <span className="so5-brand">
-                    <img src={profile.logoUrl ? optimizeCloudinaryImage(profile.logoUrl, 160) : '/brand/app-icon.svg'} alt="" decoding="async" />
+                    <img src={profile.logoUrl ? optimizeCloudinaryImage(profile.logoUrl, 112) : '/brand/app-icon.svg'} alt="" decoding="async" />
                     <span className="min-w-0">
                       <span className="block truncate text-[13px] font-extrabold leading-tight">{profile.name || currentBranch.name}</span>
                       <span className="block truncate text-[11px] font-semibold opacity-75">{currentBranch.name}</span>
                     </span>
                   </span>
-                  <span className="so5-status" data-open={serviceOpen}>
-                    <span className="so5-status-dot" />{serviceOpen ? 'Buka' : 'Tutup'}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {renderThemeToggle('hero')}
+                    <span className="so5-status" data-open={serviceOpen}>
+                      <span className="so5-status-dot" />{serviceOpen ? 'Buka' : 'Tutup'}
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -1107,7 +1163,10 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
             <header className="flex items-center justify-between">
               <button type="button" onClick={() => setActiveStep('LANDING')} aria-label="Kembali ke halaman awal" className="so-icon-button"><ArrowLeft className="h-4 w-4" /></button>
               <span className="text-[12px] font-extrabold text-[var(--so-brand)]">Identitas Pesanan</span>
-              <span className="rounded-full border border-[var(--so-border)] bg-white px-3 py-1.5 text-[11px] font-extrabold text-[var(--so-brand)]">1 / 3</span>
+              <div className="flex items-center gap-2">
+                {renderThemeToggle('header')}
+                <span className="rounded-full border border-[var(--so-border)] bg-[var(--so-surface)] px-3 py-1.5 text-[11px] font-extrabold text-[var(--so-brand)]">1 / 3</span>
+              </div>
             </header>
             <SelfOrderStepProgress step={1} />
 
@@ -1125,14 +1184,14 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
               <label className="block">
                 <span className="so-field-label">Nama kamu</span>
-                <div className="so-field-shell"><UserRound className="h-4 w-4 shrink-0 text-[var(--so-brand)]" /><input autoComplete="name" value={customerName} onChange={(event) => setCustomerName(event.target.value.slice(0, 60))} placeholder="Contoh: Gugun" className="so-native-input min-w-0 flex-1 border-0 bg-transparent py-4 text-[13px] font-bold outline-none ring-0 placeholder:text-[var(--so-text-faint)]" /></div>
+                <div className="so-field-shell"><UserRound className="h-4 w-4 shrink-0 text-[var(--so-brand)]" /><input autoComplete="name" value={customerName} onChange={(event) => setCustomerName(event.target.value.slice(0, 60))} placeholder="Contoh: Gugun" className="so-native-input min-w-0 flex-1 border-0 bg-transparent py-4 text-[13px] font-bold text-[var(--so-text)] outline-none ring-0 placeholder:text-[var(--so-text-faint)]" /></div>
               </label>
 
               <label className="block">
                 <span className="so-field-label">Nomor meja</span>
                 <div className="so-field-shell p-2 pl-3">
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--so-brand-soft)] text-sm font-extrabold text-[var(--so-brand)]">#</span>
-                  <input inputMode="numeric" pattern="[0-9]*" autoComplete="off" value={selectedTable} onChange={(event) => {setSelectedTable(event.target.value.replace(/[^0-9]/g, '').slice(0, 4)); setTableErrorMsg('');}} placeholder="Nomor meja" className="so-native-input min-w-0 flex-1 border-0 bg-transparent px-1 py-2 text-[16px] font-extrabold outline-none ring-0 placeholder:text-[12px] placeholder:font-semibold placeholder:text-[var(--so-text-faint)]" />
+                  <input inputMode="numeric" pattern="[0-9]*" autoComplete="off" value={selectedTable} onChange={(event) => {setSelectedTable(event.target.value.replace(/[^0-9]/g, '').slice(0, 4)); setTableErrorMsg('');}} placeholder="Nomor meja" className="so-native-input min-w-0 flex-1 border-0 bg-transparent px-1 py-2 text-[16px] font-extrabold text-[var(--so-text)] outline-none ring-0 placeholder:text-[12px] placeholder:font-semibold placeholder:text-[var(--so-text-faint)]" />
                   <span className={`mr-1 rounded-full px-2.5 py-1.5 text-[10px] font-extrabold uppercase ${tableInputStatus.className}`}>{tableInputStatus.label}</span>
                 </div>
                 <p className="mt-2 flex items-start gap-1.5 text-[11px] font-semibold leading-relaxed text-[var(--so-text-muted)]"><ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" /> Ketersediaan meja diperiksa lagi saat pesanan dikirim.</p>
@@ -1147,17 +1206,18 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         {activeStep === 'MENU' && (
           <main className={`so-screen so-menu flex h-[100dvh] flex-col overflow-hidden bg-[var(--so-canvas)] ${stepMotion}`}>
             <header className="so-menu-header z-20 shrink-0 bg-[var(--so-surface)] px-4 pb-3 pt-[max(.9rem,env(safe-area-inset-top))] backdrop-blur-xl">
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2.5">
                 <button type="button" onClick={() => { if (isAddonMode && submittedOrderId) { setIsAddonMode(false); setCartItems([]); setActiveStep('ORDER_SUCCESS'); } else if (isAddonMode) { setIsAddonMode(false); setCartItems([]); setActiveStep('LANDING'); } else { setActiveStep('TABLE_INPUT'); } }} aria-label="Kembali" className="so-icon-button"><ArrowLeft className="h-4 w-4" /></button>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[11px] font-bold text-[var(--so-text-muted)]">{isAddonMode ? `Tambah ke tagihan ${deviceSession?.orderNumber || ''}` : `${profile.name} · Meja ${selectedTable}`}</p>
                   <h2 className="truncate text-[17px] font-extrabold tracking-[-.02em]">{isAddonMode ? 'Tambah menu' : `Hai ${customerName}, mau makan apa?`}</h2>
                 </div>
+                {renderThemeToggle('header')}
                 <span className="flex h-10 min-w-10 items-center justify-center rounded-full bg-[var(--so-brand-soft)] px-3 text-[12px] font-extrabold text-[var(--so-brand)]">#{selectedTable}</span>
               </div>
               <div className="relative mt-3">
                 <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--so-text-faint)]" />
-                <input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Cari bakso, mie, minuman…" enterKeyHint="search" className="so-native-input h-11 w-full rounded-full border border-[var(--so-border)] bg-[var(--so-surface-soft)] pl-10 pr-10 text-[13px] font-semibold outline-none transition placeholder:font-medium placeholder:text-[var(--so-text-faint)] focus:border-[var(--so-brand)] focus:bg-[var(--so-surface)]" />
+                <input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Cari bakso, mie, minuman…" enterKeyHint="search" className="so-native-input h-11 w-full rounded-full border border-[var(--so-border)] bg-[var(--so-surface-soft)] pl-10 pr-10 text-[13px] font-semibold text-[var(--so-text)] outline-none transition placeholder:font-medium placeholder:text-[var(--so-text-faint)] focus:border-[var(--so-brand)] focus:bg-[var(--so-surface)]" />
                 {searchQuery && <button type="button" onClick={() => setSearchQuery('')} aria-label="Hapus pencarian menu" className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--so-surface-muted)] text-[var(--so-text-soft)]"><X className="h-3.5 w-3.5" /></button>}
               </div>
               <div className="so-snap-row -mx-4 mt-3 flex gap-2 overflow-x-auto px-4">
@@ -1183,10 +1243,10 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                       <button type="button" onClick={(event) => handleItemClick(item, event.currentTarget.querySelector('.so-photo-stage') as HTMLElement | null)} disabled={soldOut} className="flex h-full flex-col text-left disabled:cursor-not-allowed">
                         <div className="so-photo-stage">
                           {item.image
-                            ? <img src={optimizeCloudinaryImage(item.image, 480)} alt={item.name} loading={index < 2 ? 'eager' : 'lazy'} decoding="async" fetchPriority={index === 0 ? 'high' : 'auto'} data-fade onLoad={(event) => { event.currentTarget.dataset.loaded = '1'; }} />
+                            ? <img src={optimizeCloudinaryImage(item.image, 360)} alt={item.name} loading={index < 2 ? 'eager' : 'lazy'} decoding="async" fetchPriority={index === 0 ? 'high' : 'auto'} data-fade onLoad={(event) => { event.currentTarget.dataset.loaded = '1'; }} />
                             : <div className="flex h-full items-center justify-center"><Utensils className="h-8 w-8 text-[var(--so-text-faint)]" /></div>}
                           {soldOut
-                            ? <span className="absolute left-2.5 top-2.5 rounded-full bg-[var(--so-ink)] px-2.5 py-1 text-[11px] font-bold text-white">Habis</span>
+                            ? <span className="absolute left-2.5 top-2.5 rounded-full bg-black/80 px-2.5 py-1 text-[11px] font-bold text-white backdrop-blur-sm">Habis</span>
                             : <span className="so-add-fab" data-active={qty > 0}>{qty > 0 ? <><Check className="h-3.5 w-3.5 stroke-[3]" />{qty}</> : <Plus className="h-4 w-4 stroke-[2.6]" />}</span>}
                         </div>
                         <div className="flex flex-1 flex-col px-3 pb-3 pt-2.5">
@@ -1218,9 +1278,10 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         {activeStep === 'CART' && (
           <main className={`so-screen so-cart flex h-[100dvh] flex-col overflow-hidden bg-[var(--so-canvas)] ${stepMotion}`}>
             <header className="so-cart-header z-20 shrink-0 border-b border-[var(--so-border)] bg-[var(--so-surface)] px-4 pb-3 pt-[max(.9rem,env(safe-area-inset-top))]">
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2.5">
                 <button type="button" onClick={() => setActiveStep('MENU')} aria-label="Kembali ke daftar menu" className="so-icon-button"><ArrowLeft className="h-4 w-4" /></button>
                 <div className="min-w-0 flex-1"><p className="truncate text-[11px] font-bold text-[var(--so-text-muted)]">{customerName} · Meja {selectedTable} · {currentBranch.code || currentBranch.name}</p><h2 className="text-[17px] font-extrabold tracking-[-.02em]">Cek pesanan kamu</h2></div>
+                {renderThemeToggle('header')}
                 <span className="flex h-10 min-w-10 items-center justify-center rounded-full bg-[var(--so-brand-soft)] px-3 text-[12px] font-extrabold text-[var(--so-brand)]">#{selectedTable}</span>
               </div>
               <SelfOrderStepProgress step={3} />
@@ -1249,7 +1310,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
                       {item.quantity > 1 && <button type="button" onClick={() => splitCartItemIntoSinglePortions(item.id)} className="mt-3 w-full rounded-xl border border-dashed border-[var(--so-border)] bg-[var(--so-surface-soft)] px-3 py-2 text-[11px] font-extrabold text-[var(--so-text-soft)]">Pisahkan {item.quantity} porsi untuk catatan berbeda</button>}
 
-                      {noteExpanded && <label className="mt-3 block"><span className="mb-1.5 flex items-center justify-between text-[11px] font-extrabold text-[var(--so-text-faint)]"><span>Catatan item</span><span>{item.notes?.length || 0}/240</span></span><textarea value={item.notes || ''} onChange={(event) => handleUpdateItemNote(item.id, event.target.value)} rows={2} placeholder="Contoh: dibungkus, kuah dipisah, tanpa sawi..." className="so-native-textarea w-full resize-none rounded-xl border border-[var(--so-border)] bg-[var(--so-surface-soft)] px-3 py-2.5 text-[12px] font-semibold outline-none transition focus:border-[var(--so-brand-weak)] focus:bg-white" /></label>}
+                      {noteExpanded && <label className="mt-3 block"><span className="mb-1.5 flex items-center justify-between text-[11px] font-extrabold text-[var(--so-text-faint)]"><span>Catatan item</span><span>{item.notes?.length || 0}/240</span></span><textarea value={item.notes || ''} onChange={(event) => handleUpdateItemNote(item.id, event.target.value)} rows={2} placeholder="Contoh: dibungkus, kuah dipisah, tanpa sawi..." className="so-native-textarea w-full resize-none rounded-xl border border-[var(--so-border)] bg-[var(--so-surface-soft)] px-3 py-2.5 text-[12px] font-semibold text-[var(--so-text)] outline-none transition focus:border-[var(--so-brand-weak)] focus:bg-[var(--so-surface)]" /></label>}
                     </article>
                   );
                 })}
@@ -1257,7 +1318,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
               <section className="so-card p-4">
                 <button type="button" onClick={() => setShowGeneralNote((value) => !value)} className="flex w-full items-center justify-between gap-3 text-left"><span><span className="block text-[12px] font-extrabold">Catatan umum pesanan</span><span className="mt-0.5 block text-[11px] font-semibold text-[var(--so-text-muted)]">Opsional · misalnya antar bersamaan.</span></span><ChevronRight className={`h-4 w-4 text-[var(--so-text-faint)] transition ${showGeneralNote ? 'rotate-90' : ''}`} /></button>
-                {(showGeneralNote || orderNotes) && <textarea value={orderNotes} onChange={(event) => setOrderNotes(event.target.value.slice(0, 500))} rows={2} placeholder="Contoh: antar bersamaan..." className="so-native-textarea mt-3 w-full resize-none rounded-xl border border-[var(--so-border)] bg-[var(--so-surface-soft)] px-3 py-2.5 text-[12px] font-semibold outline-none focus:border-[var(--so-brand-weak)] focus:bg-white" />}
+                {(showGeneralNote || orderNotes) && <textarea value={orderNotes} onChange={(event) => setOrderNotes(event.target.value.slice(0, 500))} rows={2} placeholder="Contoh: antar bersamaan..." className="so-native-textarea mt-3 w-full resize-none rounded-xl border border-[var(--so-border)] bg-[var(--so-surface-soft)] px-3 py-2.5 text-[12px] font-semibold text-[var(--so-text)] outline-none focus:border-[var(--so-brand-weak)] focus:bg-[var(--so-surface)]" />}
               </section>
 
               <div className="flex gap-3 rounded-2xl border border-emerald-100 bg-emerald-50/70 p-3.5 text-emerald-900"><Wifi className="mt-0.5 h-4 w-4 shrink-0" /><div><p className="text-[12px] font-extrabold">Langsung masuk ke kasir &amp; dapur</p><p className="mt-1 text-[11px] font-medium leading-relaxed text-emerald-800/70">Self-order khusus dine-in. Pembayaran dilakukan kepada kasir.</p></div></div>
@@ -1298,9 +1359,9 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                 <span className="so5-check-ring" />
                 <svg viewBox="0 0 52 52"><circle className="so5-check-circle" cx="26" cy="26" r="24" /><path className="so5-check-tick" d="M15 27.5l7.2 7.2L37.5 19" /></svg>
                 <span className="so5-confetti">{Array.from({ length: 14 }, (_, i) => <i key={i} style={{ ['--a' as string]: `${(i * 360) / 14}deg`, ['--c' as string]: ['#ff5a1f', '#34d399', '#fbbf24', '#60a5fa', '#f472b6'][i % 5], ['--r' as string]: `${46 + (i % 3) * 14}px` }} />)}</span>
-              </span><span className="rounded-full border border-white/10 bg-white/[.08] px-3 py-1.5 text-[11px] font-extrabold text-white/65">{liveSubmittedOrder?.orderNumber}</span></div>
-              <p className="mt-5 text-[11px] font-extrabold text-emerald-300">Pesanan diterima</p><h2 className="mt-1 text-[25px] font-extrabold tracking-[-.04em]">Pesanan berhasil!</h2><p className="mt-2 text-[12px] font-medium leading-relaxed text-white/58">Pesanan sudah masuk ke {currentBranch.name}. Silakan tetap di meja dan pantau statusnya.</p>
-              <div className="mt-5 grid grid-cols-2 gap-2"><div className="rounded-2xl border border-white/10 bg-white/[.07] p-3"><p className="text-[10px] font-extrabold text-white/35">Order</p><p className="mt-1 text-[12px] font-extrabold text-[var(--so-brand-weak)]">{liveSubmittedOrder?.orderNumber}</p></div><div className="rounded-2xl border border-white/10 bg-white/[.07] p-3"><p className="text-[10px] font-extrabold text-white/35">Meja</p><p className="mt-1 text-[12px] font-extrabold text-[var(--so-brand-weak)]">{selectedTable}</p></div></div>
+              </span><div className="flex items-center gap-2">{renderThemeToggle('hero')}<span className="rounded-full border border-white/15 bg-white/[.10] px-3 py-1.5 text-[11px] font-extrabold text-white/85">{liveSubmittedOrder?.orderNumber}</span></div></div>
+              <p className="mt-5 text-[11px] font-extrabold text-emerald-300">Pesanan diterima</p><h2 className="mt-1 text-[25px] font-extrabold tracking-[-.04em]">Pesanan berhasil!</h2><p className="mt-2 text-[12px] font-medium leading-relaxed text-white/70">Pesanan sudah masuk ke {currentBranch.name}. Silakan tetap di meja dan pantau statusnya.</p>
+              <div className="mt-5 grid grid-cols-2 gap-2"><div className="rounded-2xl border border-white/12 bg-white/[.08] p-3"><p className="text-[10px] font-extrabold text-white/60">Order</p><p className="mt-1 text-[12px] font-extrabold text-[var(--so-brand-weak)]">{liveSubmittedOrder?.orderNumber}</p></div><div className="rounded-2xl border border-white/12 bg-white/[.08] p-3"><p className="text-[10px] font-extrabold text-white/60">Meja</p><p className="mt-1 text-[12px] font-extrabold text-[var(--so-brand-weak)]">{selectedTable}</p></div></div>
             </section>
 
             <section className="so-card so5-card-rise mt-4 p-4" style={{ ['--d' as string]: '140ms' }}>
@@ -1351,7 +1412,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
               <button type="button" onClick={() => void handleShare()} className="so-action-card"><Share2 className="h-5 w-5 text-[var(--so-text-soft)]" /><span>Bagikan Pesanan</span></button>
             </section>
 
-            <button type="button" onClick={handleResetToLanding} className="mt-3 flex w-full items-center justify-center gap-2 rounded-[1.25rem] bg-[var(--so-ink)] py-4 text-[12px] font-extrabold text-white shadow-[0_10px_24px_rgba(15,23,42,.12)] transition active:scale-[.988]"><Home className="h-4 w-4" /> Kembali ke Landing Page</button>
+            <button type="button" onClick={handleResetToLanding} className="mt-3 flex w-full items-center justify-center gap-2 rounded-[1.25rem] border border-[var(--so-border-strong)] bg-[var(--so-ink)] py-4 text-[12px] font-extrabold text-white shadow-[0_10px_24px_rgba(15,23,42,.12)] transition active:scale-[.988]"><Home className="h-4 w-4" /> Kembali ke Landing Page</button>
             {googleReviewUrl && <a href={googleReviewUrl} target="_blank" rel="noreferrer" className="mt-3 flex items-center justify-center gap-1.5 py-2 text-[11px] font-bold text-[var(--so-text-muted)]">Bagikan pengalaman makanmu <ExternalLink className="h-3 w-3" /></a>}
           </main>
         )}
@@ -1369,6 +1430,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         visualMode="SELF_ORDER"
         allowQuantity={!editingCartItemId}
         darkMode={isDarkTheme}
+        themeStyle={themeStyle as React.CSSProperties}
       />
     </div>
   );

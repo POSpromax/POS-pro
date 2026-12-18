@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { LandingPromo } from '../../types/pos';
-import { optimizeCloudinaryImage } from '../../utils/imageUrl';
+import { optimizeLandingBackgroundImage } from '../../utils/imageUrl';
 import { safeExternalUrl } from '../../utils/landingCustomization';
 
 const AUTOPLAY_MS = 5500;
@@ -96,7 +96,7 @@ export const LandingPromoCarousel: React.FC<{ promos: LandingPromo[]; title: str
           const photo = promo.imageUrl;
           const body = photo ? (
             <>
-              <img src={optimizeCloudinaryImage(photo, 720)} alt="" loading={i === 0 ? 'eager' : 'lazy'} decoding="async" className="so-promo-photo absolute inset-0 h-full w-full object-cover" />
+              <img src={optimizeLandingBackgroundImage(photo, 500)} alt="" loading="lazy" fetchPriority="low" decoding="async" className="so-promo-photo absolute inset-0 h-full w-full object-cover" />
               <span className="absolute inset-0 bg-[linear-gradient(180deg,rgba(0,0,0,0)_35%,rgba(0,0,0,.7)_100%)]" />
               <span className="relative mt-auto block max-w-[82%] p-4 text-left text-white">
                 {promo.badge && <span className="so5-promo-badge">{promo.badge}</span>}
@@ -117,7 +117,7 @@ export const LandingPromoCarousel: React.FC<{ promos: LandingPromo[]; title: str
               </span>
               <span aria-hidden="true" className="so5-promo-dish">
                 {fallbackImage
-                  ? <img src={optimizeCloudinaryImage(fallbackImage, 360)} alt="" loading="lazy" decoding="async" />
+                  ? <img src={optimizeLandingBackgroundImage(fallbackImage, 200)} alt="" loading="lazy" fetchPriority="low" decoding="async" />
                   : <BowlGlyph className="so5-promo-dish-glyph" />}
               </span>
             </>

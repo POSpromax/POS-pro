@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { HeroPhoto } from '../../utils/landingCustomization';
-import { optimizeCloudinaryImage } from '../../utils/imageUrl';
+import { optimizeLandingBackgroundImage } from '../../utils/imageUrl';
 import { BowlGlyph } from './LandingPromoCarousel';
 import { reducedMotion } from './selfOrderMotion';
 
@@ -18,6 +18,8 @@ export const HeroSlideshow: React.FC<{ photos: HeroPhoto[]; className?: string }
   const [prev, setPrev] = useState<number | null>(null);
   const [paused, setPaused] = useState(false);
   const [cycle, setCycle] = useState(0);
+  const [firstLoaded, setFirstLoaded] = useState(false);
+  const [warmSlides, setWarmSlides] = useState<Record<number, true>>({ 0: true });
   const count = photos.length;
   const activeRef = useRef(0);
   activeRef.current = active;
@@ -32,7 +34,24 @@ export const HeroSlideshow: React.FC<{ photos: HeroPhoto[]; className?: string }
   useEffect(() => {
     setActive(0);
     setPrev(null);
+    setFirstLoaded(false);
+    setWarmSlides({ 0: true });
   }, [count]);
+
+  // Preload bertahap: saat awal buka landing page hanya unduh slide ke-1 agar hemat kuota,
+  // slide berikutnya baru dihangatkan satu per satu setelah slide pertama tampil.
+  useEffect(() => {
+    if (!count) return;
+    setWarmSlides((current) => {
+      const nextIndex = (active + 1) % count;
+      const needActive = !current[active];
+      const needNext = firstLoaded && count > 1 && !current[nextIndex];
+      if (!needActive && !needNext) return current;
+      const updated: Record<number, true> = { ...current, [active]: true };
+      if (firstLoaded && count > 1) updated[nextIndex] = true;
+      return updated;
+    });
+  }, [active, count, firstLoaded]);
 
   useEffect(() => {
     if (count < 2 || paused || reducedMotion()) return undefined;
@@ -63,17 +82,21 @@ export const HeroSlideshow: React.FC<{ photos: HeroPhoto[]; className?: string }
     >
       {photos.map((photo, index) => {
         const state = index === active ? 'active' : index === prev ? 'prev' : 'idle';
+        const shouldMount = index === 0 || index === active || index === prev || Boolean(warmSlides[index]);
+        if (!shouldMount) return null;
         return (
           <img
             key={photo.key}
-            src={optimizeCloudinaryImage(photo.src, 900)}
+            src={optimizeLandingBackgroundImage(photo.src, 560)}
             alt={state === 'active' ? photo.alt : ''}
             aria-hidden={state !== 'active'}
             data-state={state}
             data-first={cycle === 0 && index === 0 ? 'true' : undefined}
-            loading={index === 0 || index === (active + 1) % count ? 'eager' : 'lazy'}
-            fetchPriority={index === 0 ? 'high' : 'auto'}
+            loading={index === 0 ? 'eager' : 'lazy'}
+            fetchPriority={index === 0 ? 'high' : 'low'}
             decoding="async"
+            onLoad={index === 0 ? () => setFirstLoaded(true) : undefined}
+            onError={index === 0 ? () => setFirstLoaded(true) : undefined}
             className="so5-slide"
           />
         );
