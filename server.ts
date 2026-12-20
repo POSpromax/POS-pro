@@ -51,17 +51,19 @@ async function startServer() {
       supabasePublicKey: Boolean(process.env.SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY),
       supabaseServerKey: Boolean(process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY)
     };
-    // Cloudinary hanya untuk unggah foto menu. Tanpa itu POS tetap melayani,
-    // jadi jangan laporkan seluruh sistem sebagai mati.
-    const optional = {
+    // Sejak migration 075 semua unggahan media (selfie, lampiran izin, foto
+    // menu, branding, avatar) memakai Supabase Storage VPS. Kredensial
+    // Cloudinary lama hanya untuk membaca URL lama — bukan syarat kesiapan,
+    // jadi jangan laporkan sistem "degraded" hanya karena ini kosong.
+    const legacy = {
       cloudinaryCredentials: Boolean(process.env.CLOUDINARY_URL || (process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET && process.env.CLOUDINARY_CLOUD_NAME))
     };
     const ready = Object.values(required).every(Boolean);
-    const degraded = ready && !Object.values(optional).every(Boolean);
     res.status(ready ? 200 : 503);
     res.json({
-      status: ready ? (degraded ? 'degraded' : 'ready') : 'configuration_required',
-      checks: { ...required, ...optional }
+      status: ready ? 'ready' : 'configuration_required',
+      checks: { ...required, ...legacy },
+      mediaStorage: 'supabase-storage',
     });
   });
 

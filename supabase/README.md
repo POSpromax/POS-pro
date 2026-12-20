@@ -124,3 +124,27 @@ Supabase self-hosted). Migration ini memberi `service_role` hak eksplisit pada
 enam tabel baru + RPC `approve_shift_swap`, lalu memuat ulang schema cache
 PostgREST. Tanpa ini API server bisa menjawab "table not found in schema cache"
 walau tabelnya ada.
+
+## Migration 073-077 (HR satu pintu, notifikasi, media VPS, gap-fill)
+
+- `202612140073_hr_notifications.sql` — kotak notifikasi HR (`hr_notifications`) untuk
+  izin, kasbon, tukar shift; realtime + RLS per penerima.
+- `202612150074_hr_payroll_tenant_home.sql` — **satu rumah HR per tenant**:
+  payroll, kebijakan HR, profil gaji, dan periode gaji dibaca/ditulis di satu
+  cabang HR; absensi tetap tercatat di cabang tempat absen. Lihat
+  `docs/PANDUAN-MIGRASI-074-PAYROLL-SATU.md` dan `docs/AUDIT-HR-SINKRONISASI-2026-12-15.md`.
+- `202612150075_media_storage_bucket.sql` — bucket `media` di Supabase Storage VPS
+  (menggantikan Cloudinary) untuk selfie, lampiran izin, foto menu, branding, avatar.
+  `src/services/cloudinaryMedia.ts` memakai bucket ini; `src/utils/imageUrl.ts`
+  mengubah URL Storage menjadi endpoint render/imgproxy (WebP, lebar terbatas).
+- `202612150076_gapfill_public_route_and_indexes.sql` — susulan bagian migration 022
+  yang belum ada di VPS: `branch_operational_config.public_order_slug` + indeks
+  performa pesanan aktif/pembayaran per shift.
+- `202612150077_hr_notification_devices.sql` — token perangkat APK untuk notifikasi
+  HR native (disimpan sebagai hash SHA-256; hanya server yang membaca).
+
+Nomor 071–072 sengaja dipesan untuk blok audit lain dan tidak dipakai di sini.
+
+Status produksi 19 Desember 2026: seluruh migration **060–077** terverifikasi aktif
+di database VPS (`ggsupply-supabase-zaht9r-db-1`); rincian di
+`docs/AUDIT-TOTAL-KESIAPAN-AKHIR-POS-PRO-2026-12-19.md`.
