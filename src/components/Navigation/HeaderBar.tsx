@@ -103,11 +103,11 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   return (
     <header
       id="app-header-bar"
-      className="z-20 flex h-14 shrink-0 select-none items-center justify-between gap-2 sm:gap-3 rounded-2xl border px-2.5 sm:px-3.5 font-sans transition-all duration-200"
+      className="z-20 flex h-14 shrink-0 select-none items-center justify-between gap-2 border-b px-3 sm:gap-3 sm:px-5 font-sans backdrop-blur-md transition-colors duration-200"
       style={{
-        background: 'var(--surface-card)',
+        background: 'rgba(255, 255, 255, 0.92)',
         borderColor: 'var(--panel-border)',
-        boxShadow: 'var(--shadow-sm)',
+        boxShadow: '0 1px 2px rgba(15, 23, 42, 0.025), 0 4px 16px -4px rgba(15, 23, 42, 0.04)',
         color: 'var(--text-primary)',
       }}
     >
@@ -160,11 +160,13 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       )}
 
       {isOwnerMode && (
-        <div className="ml-auto flex min-w-0 items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1.5">
-          <Store className="h-4 w-4 shrink-0 text-amber-700" />
-          <div className="hidden min-w-0 sm:block">
-            <p className="text-[9px] font-black uppercase tracking-wider text-amber-700">Konteks cabang</p>
-            <p className="max-w-40 truncate text-[11px] font-bold text-amber-950">{currentBranch.name}</p>
+        <div className="mx-auto flex min-w-0 items-center gap-2.5 rounded-full border border-[var(--panel-border)] bg-[var(--surface-secondary)] py-1 pl-2.5 pr-1.5 shadow-[var(--shadow-xs)]">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-100/80 text-emerald-700">
+            <Store className="h-3.5 w-3.5" />
+          </span>
+          <div className="hidden min-w-0 md:block">
+            <p className="text-[8.5px] font-extrabold uppercase tracking-wider text-[var(--text-tertiary)] leading-none">Konteks Cabang</p>
+            <p className="mt-0.5 max-w-44 truncate text-[11px] font-bold text-[var(--text-primary)] leading-none">{currentBranch.name}</p>
           </div>
           <select
             value={currentBranch.id}
@@ -172,7 +174,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               const branch = branches.find((item) => item.id === event.target.value);
               if (branch) onSelectBranch(branch);
             }}
-            className="max-w-44 rounded-lg border border-amber-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-800 outline-none focus:border-amber-400 focus:ring-2 focus:ring-amber-200/60"
+            className="max-w-40 cursor-pointer rounded-full border border-[var(--panel-border)] bg-white px-3 py-1 text-[11px] font-extrabold text-[var(--primary-text)] shadow-2xs outline-none transition hover:border-[var(--primary-border)] focus:border-[var(--primary)] focus:ring-2 focus:ring-emerald-500/15"
             aria-label="Pilih konteks cabang Owner"
           >
             {branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.code || branch.name}</option>)}
@@ -385,15 +387,14 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
       {/* ── OWNER mode right ─────────────────────────────── */}
       {isOwnerMode && onSwitchPortal && (
-        <div className="flex items-center gap-2 ml-auto">
+        <div className="flex items-center gap-2 shrink-0">
           {rightSlot}
           <button
             type="button"
             onClick={() => onSwitchPortal('KASIR')}
-            className="flex items-center gap-1.5 text-white font-extrabold text-xs px-4 py-2 rounded-full transition-all cursor-pointer"
-            style={{ background: '#047857', color: '#ffffff' }}
+            className="ui-button ui-button-primary !min-h-9 !rounded-full !px-4 text-xs"
           >
-            <Store className="h-4 w-4 text-white" />
+            <Store className="h-3.5 w-3.5 text-white" />
             <span className="hidden sm:inline text-white">Terminal POS Kasir</span>
             <span className="sm:hidden text-white">Kasir</span>
           </button>

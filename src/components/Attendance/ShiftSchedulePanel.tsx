@@ -267,22 +267,23 @@ export const ShiftSchedulePanel: React.FC<Props> = ({ branchId, branchName, canM
         </div>
       )}
 
-      <div className="overflow-x-auto rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-card)]">
-        <table className="min-w-[760px] w-full border-collapse text-left">
+      <div className="ui-worksheet-card">
+        <div className="ui-worksheet-scroll">
+        <table className="ui-worksheet min-w-[760px] text-left">
           <thead>
-            <tr className="border-b border-[var(--panel-border)]">
-              <th className="sticky left-0 z-10 bg-[var(--surface-card)] px-3 py-2 text-[10px] font-black uppercase text-[var(--text-tertiary)]">Karyawan</th>
+            <tr>
+              <th className="ui-sticky-col px-3.5 py-2.5 text-[10px] font-extrabold uppercase">Karyawan</th>
               {dates.map((date, index) => (
-                <th key={date} className={`px-2 py-2 text-center text-[10px] font-black uppercase ${date === today ? 'text-[var(--primary-hover)]' : 'text-[var(--text-tertiary)]'}`}>
-                  {DAY_LABELS[index]}<span className="ml-1 inline-block rounded-full bg-[var(--surface-secondary)] px-1.5 text-[10px]">{dayNumber(date)}</span>
+                <th key={date} className={`px-2 py-2.5 text-center text-[10px] font-extrabold uppercase ${date === today ? 'text-[var(--primary)]' : 'text-[var(--text-secondary)]'}`}>
+                  {DAY_LABELS[index]}<span className={`ml-1 inline-block rounded-full px-1.5 py-0.5 text-[10px] ${date === today ? 'bg-[var(--primary-soft)] text-[var(--primary-text)]' : 'bg-[var(--surface-secondary)] text-[var(--text-secondary)]'}`}>{dayNumber(date)}</span>
                 </th>
               ))}
             </tr>
           </thead>
           <tbody>
             {(data?.staff || []).map((staff) => (
-              <tr key={staff.userId} className="border-b border-[var(--panel-border)] last:border-0">
-                <td className="sticky left-0 z-10 bg-[var(--surface-card)] px-3 py-2">
+              <tr key={staff.userId}>
+                <td className="ui-sticky-col px-3.5 py-2.5">
                   <p className="text-xs font-bold text-[var(--text-primary)]">{staff.name}</p>
                   <p className="text-[10px] font-semibold uppercase text-[var(--text-tertiary)]">{staff.role}</p>
                 </td>
@@ -319,6 +320,7 @@ export const ShiftSchedulePanel: React.FC<Props> = ({ branchId, branchName, canM
             )}
           </tbody>
         </table>
+        </div>
       </div>
 
       {canManage && pendingSwaps.length > 0 && (

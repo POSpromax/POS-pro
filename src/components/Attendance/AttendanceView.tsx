@@ -3,6 +3,7 @@ import { Camera, MapPin, UserCheck, Delete, CheckCircle2, Clock, Video, ShieldCh
 import { AttendanceRecord, Branch, RestaurantProfile, UserAccount } from '../../types/pos';
 import { cloudReadiness } from '../../lib/runtimeEnv';
 import { uploadImage } from '../../services/cloudinaryMedia';
+import { optimizeCloudinaryImage } from '../../utils/imageUrl';
 import { DBStorage } from '../../services/dbStorage';
 import { AttendanceHrPanel } from './AttendanceHrPanel';
 import { fetchAttendanceContext, type AttendanceContext } from '../../services/attendanceService';
@@ -41,6 +42,33 @@ const effectiveWorkDays = (staff: UserAccount, profile: RestaurantProfile): numb
   const offDays = new Set((profile.weeklyOffDays || []).filter((day) => day >= 0 && day <= 6));
   return WEEK_DAYS.map((day) => day.day).filter((day) => !offDays.has(day));
 };
+
+/**
+ * Jam berjalan dipisahkan ke komponen memo sendiri supaya detak 1 detik TIDAK
+ * me-rerender seluruh halaman Presensi & matriks ribuan sel saat sedang di-scroll.
+ */
+const LiveAttendanceClock = React.memo(({ branchName }: { branchName: string }) => {
+  const [nowTs, setNowTs] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowTs(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <div className="flex w-full items-center gap-3 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-card)] px-4 py-2.5 shadow-[var(--card-shadow)] sm:w-auto">
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--primary-soft)] text-[var(--primary)]">
+        <Clock className="h-4 w-4" />
+      </span>
+      <div className="ml-auto text-right sm:ml-0">
+        <p className="font-mono text-base font-extrabold leading-none tracking-tight text-[var(--text-primary)] tabular-nums sm:text-lg">
+          {nowTs.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+        </p>
+        <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-tertiary)]">
+          {nowTs.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short' })} · {branchName}
+        </p>
+      </div>
+    </div>
+  );
+});
 
 export const AttendanceView: React.FC<AttendanceViewProps> = ({
   attendanceRecords,
@@ -86,14 +114,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [attendanceContext, setAttendanceContext] = useState<AttendanceContext | null>(null);
   const [selectedLocationId, setSelectedLocationId] = useState('');
 
-  // Jam berjalan (live) + ringkasan presensi terakhir untuk layar sukses.
-  const [nowTs, setNowTs] = useState(() => new Date());
+  // Ringkasan presensi terakhir untuk layar sukses + kontrol daftar harian tanpa nested scroll.
   const [lastSaved, setLastSaved] = useState<AttendanceRecord | null>(null);
   const [successWorkMinutes, setSuccessWorkMinutes] = useState<number | null>(null);
-  useEffect(() => {
-    const timer = window.setInterval(() => setNowTs(new Date()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const [showAllTodayActivity, setShowAllTodayActivity] = useState(false);
 
   // Live WebCam Streaming States & Refs
   const [isCameraActive, setIsCameraActive] = useState(false);
@@ -556,38 +580,72 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     onShowToast('Presensi Tersimpan', `${clockType === 'CLOCK_IN' ? 'CLOCK IN' : 'CLOCK OUT'} berhasil untuk ${selectedStaff.name}!`);
   };
 
+  const canViewAllBranchesToday = useMemo(
+    () => ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(activeUser.role) && !terminalMode,
+    [activeUser.role, terminalMode],
+  );
+  const visibleTodayActivity = useMemo(() => {
+    const today = new Date().toDateString();
+    return attendanceRecords
+      .filter((record) =>
+        new Date(record.timestamp).toDateString() === today
+        && record.role !== 'OWNER'
+        && record.role !== 'SUPER_OWNER'
+        && (canViewAllBranchesToday || record.staffId === activeUser.id),
+      )
+      .slice()
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  }, [attendanceRecords, canViewAllBranchesToday, activeUser.id]);
+  const todayPresentStaffCount = useMemo(
+    () => new Set(visibleTodayActivity.filter((r) => r.type === 'CLOCK_IN').map((r) => r.staffId)).size,
+    [visibleTodayActivity],
+  );
+  const displayedTodayActivity = showAllTodayActivity ? visibleTodayActivity : visibleTodayActivity.slice(0, 8);
+
   return (
-    <div className="ui-surface flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] font-sans select-none md:p-6 text-[var(--text-primary)]">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 md:mb-6 md:gap-4">
+    <div className="ui-surface flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] font-sans select-none md:px-6 md:pt-5 text-[var(--text-primary)]">
+      <div className="mx-auto w-full max-w-[1600px]">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 md:mb-6 md:gap-4">
         <div>
-          <h1 className="flex items-center gap-2 text-xl font-extrabold tracking-tight text-[var(--text-primary)] md:text-2xl">
-            <UserCheck className="h-7 w-7 text-[var(--primary-hover)]" />
+          <h1 className="flex items-center gap-2.5 text-xl font-extrabold tracking-tight text-[var(--text-primary)] md:text-2xl">
+            <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--primary-soft)] text-[var(--primary)]">
+              <UserCheck className="h-5 w-5" />
+            </span>
             Presensi Karyawan
           </h1>
-          <p className="mt-1 text-xs font-bold text-[var(--text-secondary)]">
-            {terminalMode ? 'Terminal absensi aktif.' : ownerManagementOnly ? 'Mode manajemen — akun Owner tidak dicatat sebagai staff absensi.' : 'Masukkan PIN 6-digit — sistem otomatis mengenali identitas Anda.'}
+          <p className="mt-1 text-xs font-semibold text-[var(--text-secondary)]">
+            {terminalMode ? 'Terminal absensi aktif.' : ownerManagementOnly ? 'Mode manajemen — akun Owner memantau kehadiran lintas cabang.' : 'Masukkan PIN 6-digit — sistem otomatis mengenali identitas Anda.'}
           </p>
         </div>
-        <div className="flex w-full items-center gap-3 rounded-2xl border border-[var(--panel-border)] bg-white px-4 py-2.5 shadow-sm sm:w-auto">
-          <Clock className="h-5 w-5 text-[var(--primary-hover)]" />
-          <div className="ml-auto text-right sm:ml-0">
-            <p className="font-mono text-lg font-black leading-none tracking-tight text-[var(--text-primary)] tabular-nums">
-              {nowTs.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-            </p>
-            <p className="mt-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--text-tertiary)]">
-              {nowTs.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short' })} · {currentBranch.name}
-            </p>
-          </div>
-        </div>
+        <LiveAttendanceClock branchName={currentBranch.name} />
       </div>
 
-      <div className="grid grid-cols-1 gap-4 md:gap-6 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 md:gap-5 lg:grid-cols-3">
         <div className="flex flex-col gap-4">
           {ownerManagementOnly ? (
-            <div className="rounded-2xl border border-blue-200 bg-blue-50 p-6 shadow-sm">
-              <p className="text-[11px] font-black uppercase tracking-wider text-blue-700">Mode Owner</p>
-              <h2 className="mt-1 text-base font-extrabold text-blue-950">Owner tidak menggunakan absensi operasional</h2>
-              <p className="mt-2 text-xs font-semibold leading-relaxed text-blue-800">Gunakan panel di samping untuk memantau presensi staff. Akun Owner/Super Owner tidak masuk rekap kehadiran maupun payroll.</p>
+            <div className="ui-panel relative overflow-hidden p-5">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--primary-soft)] text-[var(--primary)]">
+                  <ShieldCheck className="h-4.5 w-4.5" />
+                </span>
+                <div>
+                  <p className="text-[10px] font-extrabold uppercase tracking-wider text-[var(--primary-text)]">Mode Pemantauan Owner</p>
+                  <h2 className="text-sm font-extrabold text-[var(--text-primary)]">Akun Owner bebas absensi operasional</h2>
+                </div>
+              </div>
+              <p className="mt-3 text-xs font-medium leading-relaxed text-[var(--text-secondary)]">
+                Pantau kehadiran real-time, matriks bulanan, pengajuan izin, kasbon, serta rekap payroll seluruh cabang dari satu layar terpadu.
+              </p>
+              <div className="mt-4 grid grid-cols-2 gap-2.5 border-t border-[var(--panel-border-light)] pt-3.5">
+                <div className="rounded-xl bg-[var(--surface-secondary)] px-3 py-2.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-tertiary)]">Hadir Hari Ini</p>
+                  <p className="mt-1 text-lg font-extrabold tabular-nums text-[var(--primary-text)]">{todayPresentStaffCount} <span className="text-xs font-semibold text-[var(--text-secondary)]">staff</span></p>
+                </div>
+                <div className="rounded-xl bg-[var(--surface-secondary)] px-3 py-2.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-tertiary)]">Aktivitas</p>
+                  <p className="mt-1 text-lg font-extrabold tabular-nums text-[var(--text-primary)]">{visibleTodayActivity.length} <span className="text-xs font-semibold text-[var(--text-secondary)]">log</span></p>
+                </div>
+              </div>
             </div>
           ) : (
             <>
@@ -1003,51 +1061,85 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           )}
         </div>
 
-        <div className="rounded-2xl border border-[var(--panel-border)] bg-white p-6 shadow-sm lg:col-span-2">
-          <h2 className="mb-4 text-base font-bold text-[var(--text-primary)]">
-            {['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(activeUser.role) && !terminalMode
-              ? 'Presensi Staff Hari Ini · Semua Cabang'
-              : 'Presensi Saya Hari Ini'}
-          </h2>
-          <div className="max-h-[500px] space-y-2 overflow-y-auto pr-1">
-            {(() => {
-              const today = new Date().toDateString();
-              const canViewBranch = ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(activeUser.role) && !terminalMode;
-              const visibleRecords = attendanceRecords.filter((record) =>
-                new Date(record.timestamp).toDateString() === today
-                && record.role !== 'OWNER'
-                && record.role !== 'SUPER_OWNER'
-                && (canViewBranch || record.staffId === activeUser.id),
-              );
-              return visibleRecords.length === 0 ? (
-              <p className="py-12 text-center text-xs font-bold text-slate-400">Belum ada aktivitas presensi hari ini</p>
-            ) : (
-              visibleRecords
-                .slice()
-                .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
-                .map((att) => (
-                  <div key={att.id} className="flex items-center justify-between rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-secondary)] p-3.5 shadow-sm">
-                    <div className="flex items-center gap-3">
-                      <div className="h-10 w-10 overflow-hidden rounded-full border border-[var(--panel-border)] shrink-0">
-                        {att.photoUrl ? <img src={att.photoUrl} alt={att.staffName} className="h-full w-full object-cover" /> : <div className="flex h-full w-full items-center justify-center bg-[var(--primary)] text-[11px] font-bold text-white">{att.staffName.slice(0, 2).toUpperCase()}</div>}
-                      </div>
-                      <div>
-                        <p className="text-xs font-bold text-[var(--text-primary)]">{att.staffName} <span className="text-[11px] font-bold text-[var(--primary-hover)]">({att.role})</span></p>
-                        <p className="text-[11px] font-bold text-[var(--text-tertiary)]">{att.location} - Jadwal {att.scheduledStart || '-'}</p>
-                        {att.gpsValidated && <p className="text-[11px] font-bold text-[var(--accent-green)]">GPS Terverifikasi</p>}
-                      </div>
+        <div className="ui-panel p-5 lg:col-span-2">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <h2 className="text-base font-extrabold tracking-tight text-[var(--text-primary)]">
+                {canViewAllBranchesToday
+                  ? 'Presensi Staff Hari Ini · Semua Cabang'
+                  : 'Presensi Saya Hari Ini'}
+              </h2>
+              <span className="rounded-full bg-[var(--surface-secondary)] px-2.5 py-0.5 text-[11px] font-bold tabular-nums text-[var(--text-secondary)]">
+                {visibleTodayActivity.length}
+              </span>
+            </div>
+            {visibleTodayActivity.length > 8 && (
+              <button
+                type="button"
+                onClick={() => setShowAllTodayActivity((prev) => !prev)}
+                className="rounded-full border border-[var(--panel-border)] bg-[var(--surface-secondary)] px-3 py-1 text-[11px] font-bold text-[var(--primary-text)] transition hover:border-[var(--primary-border)] hover:bg-[var(--primary-soft)] cursor-pointer"
+              >
+                {showAllTodayActivity ? 'Ringkas (8 terbaru)' : `Lihat semua (${visibleTodayActivity.length})`}
+              </button>
+            )}
+          </div>
+          {displayedTodayActivity.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[var(--panel-border)] bg-[var(--surface-secondary)]/50 py-12 text-center">
+              <p className="text-xs font-semibold text-[var(--text-tertiary)]">Belum ada aktivitas presensi hari ini</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2.5 xl:grid-cols-2">
+              {displayedTodayActivity.map((att) => (
+                <div
+                  key={att.id}
+                  className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--panel-border-light)] bg-[var(--surface-secondary)]/65 px-3.5 py-3 transition-colors hover:border-[var(--primary-border)] hover:bg-[var(--surface-selected)]/60"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="h-10 w-10 shrink-0 overflow-hidden rounded-full border border-[var(--panel-border)] bg-white">
+                      {att.photoUrl ? (
+                        <img
+                          src={optimizeCloudinaryImage(att.photoUrl, 96)}
+                          alt={att.staffName}
+                          loading="lazy"
+                          decoding="async"
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center bg-[var(--primary)] text-[11px] font-bold text-white">
+                          {att.staffName.slice(0, 2).toUpperCase()}
+                        </div>
+                      )}
                     </div>
-                    <div className="text-right shrink-0">
-                      <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${att.type === 'CLOCK_IN' ? 'bg-[var(--primary-soft)] text-[var(--primary-hover)] border border-[var(--primary-border)]' : 'bg-[var(--primary)] text-white'}`}>
-                        {att.type === 'CLOCK_IN' ? 'CLOCK IN' : 'CLOCK OUT'}
-                      </span>
-                      <p className="mt-1 text-xs font-mono font-bold text-[var(--text-primary)]">{new Date(att.timestamp).toLocaleTimeString('id-ID')}</p>
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-bold text-[var(--text-primary)]">
+                        {att.staffName} <span className="text-[10.5px] font-bold text-[var(--primary-text)]">· {att.role}</span>
+                      </p>
+                      <p className="mt-0.5 truncate text-[11px] font-medium text-[var(--text-secondary)]">
+                        {att.location} · Jadwal {att.scheduledStart || '-'}
+                      </p>
+                      {att.gpsValidated && (
+                        <p className="mt-0.5 text-[10.5px] font-bold text-[var(--accent-green)]">GPS Terverifikasi</p>
+                      )}
                     </div>
                   </div>
-                ))
-              );
-            })()}
-          </div>
+                  <div className="shrink-0 text-right">
+                    <span
+                      className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-extrabold tracking-wide ${
+                        att.type === 'CLOCK_IN'
+                          ? 'border border-[var(--primary-border)] bg-[var(--primary-soft)] text-[var(--primary-text)]'
+                          : 'bg-slate-800 text-white'
+                      }`}
+                    >
+                      {att.type === 'CLOCK_IN' ? 'CLOCK IN' : 'CLOCK OUT'}
+                    </span>
+                    <p className="mt-1 font-mono text-xs font-bold tabular-nums text-[var(--text-primary)]">
+                      {new Date(att.timestamp).toLocaleTimeString('id-ID')}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
       <AttendanceHrPanel
@@ -1058,6 +1150,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         terminalMode={terminalMode}
         onShowToast={onShowToast}
       />
+      </div>
     </div>
   );
 };

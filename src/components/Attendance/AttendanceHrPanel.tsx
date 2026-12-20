@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import type { AttendanceRecord, Branch, UserAccount } from '../../types/pos';
 import { uploadImage } from '../../services/cloudinaryMedia';
+import { optimizeCloudinaryImage } from '../../utils/imageUrl';
 import { ShiftSchedulePanel } from './ShiftSchedulePanel';
 import { AttendanceLocationsPanel } from './AttendanceLocationsPanel';
 import { cloudReadiness } from '../../lib/runtimeEnv';
@@ -41,30 +42,62 @@ interface Props {
 const MANAGEMENT = ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'];
 const money = (value: number) => `Rp ${Number(value || 0).toLocaleString('id-ID')}`;
 const ATTENDANCE_FALLBACK_TIME_ZONE = 'Asia/Jakarta';
+
+// Cache formatter per zona waktu: mencegah pembuatan ribuan instance Intl.DateTimeFormat
+// yang sebelumnya memblokir main thread saat merender & men-scroll matriks 31 hari.
+const dateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const getDateFormatter = (timeZone: string) => {
+  let formatter = dateFormatterCache.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+    });
+    dateFormatterCache.set(timeZone, formatter);
+  }
+  return formatter;
+};
+
+const clockFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const getClockFormatter = (timeZone: string) => {
+  let formatter = clockFormatterCache.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-GB', {
+      timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    });
+    clockFormatterCache.set(timeZone, formatter);
+  }
+  return formatter;
+};
+
 const dateKeyInTimeZone = (timestamp: string, timeZone = ATTENDANCE_FALLBACK_TIME_ZONE) => {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(new Date(timestamp));
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return `${values.year}-${values.month}-${values.day}`;
+  const parts = getDateFormatter(timeZone || ATTENDANCE_FALLBACK_TIME_ZONE).formatToParts(new Date(timestamp));
+  let year = '', month = '', day = '';
+  for (const part of parts) {
+    if (part.type === 'year') year = part.value;
+    else if (part.type === 'month') month = part.value;
+    else if (part.type === 'day') day = part.value;
+  }
+  return `${year}-${month}-${day}`;
 };
 const dateKeyForRecord = (record: AttendanceRecord) => dateKeyInTimeZone(record.timestamp, record.timeZone);
 const clockMinuteInTimeZone = (timestamp: string, timeZone = ATTENDANCE_FALLBACK_TIME_ZONE) => {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date(timestamp));
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return Number(values.hour) * 60 + Number(values.minute);
+  const parts = getClockFormatter(timeZone || ATTENDANCE_FALLBACK_TIME_ZONE).formatToParts(new Date(timestamp));
+  let hour = 0, minute = 0;
+  for (const part of parts) {
+    if (part.type === 'hour') hour = Number(part.value);
+    else if (part.type === 'minute') minute = Number(part.value);
+  }
+  return hour * 60 + minute;
 };
 const currentJakartaDate = () => dateKeyInTimeZone(new Date().toISOString());
 
 // Status kinerja (reward otomatis) dari KPI kehadiran. Dipakai badge di report.
 const performanceStatus = (present: number, attendanceRate: number, punctuality: number, absent: number): { label: string; tone: string } => {
-  if (present === 0) return { label: 'Belum Ada Presensi', tone: 'bg-slate-100 text-slate-500' };
-  if (absent === 0 && attendanceRate >= 95 && punctuality >= 95) return { label: 'Teladan', tone: 'bg-emerald-100 text-emerald-700' };
-  if (attendanceRate >= 85 && punctuality >= 80) return { label: 'Baik', tone: 'bg-sky-100 text-sky-700' };
-  if (attendanceRate >= 70) return { label: 'Cukup', tone: 'bg-amber-100 text-amber-700' };
-  return { label: 'Perlu Perhatian', tone: 'bg-rose-100 text-rose-700' };
+  if (present === 0) return { label: 'Belum Ada Presensi', tone: 'bg-slate-100 text-slate-500 ring-1 ring-inset ring-slate-200/80' };
+  if (absent === 0 && attendanceRate >= 95 && punctuality >= 95) return { label: 'Teladan', tone: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200/80' };
+  if (attendanceRate >= 85 && punctuality >= 80) return { label: 'Baik', tone: 'bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-200/80' };
+  if (attendanceRate >= 70) return { label: 'Cukup', tone: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200/80' };
+  return { label: 'Perlu Perhatian', tone: 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200/80' };
 };
 const DEFAULT_HR_CONFIG: HrConfig = {
   leaveReasons: [
@@ -83,7 +116,7 @@ const DEFAULT_HR_CONFIG: HrConfig = {
   workingDays: [1, 2, 3, 4, 5, 6],
 };
 
-export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, attendanceRecords, terminalMode, onShowToast, initialTab = 'HISTORY' }: Props) {
+export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, attendanceRecords, terminalMode, onShowToast, initialTab = 'HISTORY' }: Props) {
   const canManage = MANAGEMENT.includes(activeUser.role) && !terminalMode;
   const [tab, setTab] = useState<'HISTORY' | 'LEAVE' | 'PAYROLL' | 'SCHEDULE'>(initialTab);
   const [data, setData] = useState<HrData>({ canManage, leaveRequests: [], payrollProfiles: [] });
@@ -213,17 +246,49 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
 
   // Pemantauan absensi gabungan: semua karyawan aktif, tanpa saring cabang.
   const branchStaff = useMemo(() => staffAccounts.filter((staff) => staff.isActive !== false && staff.role !== 'OWNER' && staff.role !== 'SUPER_OWNER'), [staffAccounts]);
-  const recordsByStaff = useMemo(() => {
+  const { recordsByStaff, recordsByStaffAndDate, earliestTrackedDate } = useMemo(() => {
     const grouped = new Map<string, AttendanceRecord[]>();
+    const byDate = new Map<string, Map<string, AttendanceRecord[]>>();
+    let minDate = '9999-12-31';
+
     for (const record of attendanceRecords) {
+      const dKey = dateKeyForRecord(record);
+      if (dKey < minDate) minDate = dKey;
+
       const rows = grouped.get(record.staffId);
       if (rows) rows.push(record);
       else grouped.set(record.staffId, [record]);
+
+      let staffDates = byDate.get(record.staffId);
+      if (!staffDates) {
+        staffDates = new Map<string, AttendanceRecord[]>();
+        byDate.set(record.staffId, staffDates);
+      }
+      const dayRows = staffDates.get(dKey);
+      if (dayRows) dayRows.push(record);
+      else staffDates.set(dKey, [record]);
     }
-    return new Map(branchStaff.map((staff) => [staff.id, grouped.get(staff.id) || []]));
+
+    // Urutkan bucket harian sekali saja di awal (bukan di setiap sel matriks).
+    byDate.forEach((staffDates) => {
+      staffDates.forEach((dayRows) => {
+        if (dayRows.length > 1) {
+          dayRows.sort((a, b) => +new Date(a.timestamp) - +new Date(b.timestamp));
+        }
+      });
+    });
+
+    return {
+      recordsByStaff: new Map(branchStaff.map((staff) => [staff.id, grouped.get(staff.id) || []])),
+      recordsByStaffAndDate: byDate,
+      earliestTrackedDate: minDate,
+    };
   }, [branchStaff, attendanceRecords]);
 
-  const visibleStaff = canManage ? branchStaff : branchStaff.filter((staff) => staff.id === activeUser.id);
+  const visibleStaff = useMemo(
+    () => (canManage ? branchStaff : branchStaff.filter((staff) => staff.id === activeUser.id)),
+    [canManage, branchStaff, activeUser.id],
+  );
   const rangeRecords = useMemo(() => {
     // Gunakan tanggal kalender (bukan UTC timestamp) saat menentukan rentang.
     const selected = new Date(`${attendanceDate}T00:00:00Z`);
@@ -240,6 +305,7 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
       return recordDate >= weekStartKey && recordDate < weekEndKey;
     });
   }, [attendanceDate, attendanceMonth, attendanceRange, attendanceRecords]);
+  const rangeRecordIds = useMemo(() => new Set(rangeRecords.map((r) => r.id)), [rangeRecords]);
 
   const monitoring = useMemo(() => ({
     staff: visibleStaff.length,
@@ -256,106 +322,110 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
 
   // ── Status harian & KPI ──────────────────────────────────────────────────────
   const todayKey = currentJakartaDate();
-  // Tanggal sistem mulai melacak presensi di outlet ini (record paling awal).
-  // Hari sebelum ini tidak boleh dihitung Alpha — sistem belum dipakai.
-  const trackingStart = useMemo(
-    () => (attendanceRecords.length
-      ? attendanceRecords.reduce((min, record) => {
-        const key = dateKeyForRecord(record);
-        return key < min ? key : min;
-      }, '9999-12-31')
-      : todayKey),
-    [attendanceRecords, todayKey],
-  );
+  const trackingStart = attendanceRecords.length ? earliestTrackedDate : todayKey;
   const approvedLeaves = useMemo(() => data.leaveRequests.filter((r) => r.status === 'APPROVED'), [data.leaveRequests]);
+  const approvedLeavesByStaff = useMemo(() => {
+    const map = new Map<string, typeof approvedLeaves>();
+    for (const leaveItem of approvedLeaves) {
+      const list = map.get(leaveItem.user_id);
+      if (list) list.push(leaveItem);
+      else map.set(leaveItem.user_id, [leaveItem]);
+    }
+    return map;
+  }, [approvedLeaves]);
   const workingDaysConfig = data.hrConfig?.workingDays?.length ? data.hrConfig.workingDays : DEFAULT_HR_CONFIG.workingDays;
-  const workDaysFor = (staff: UserAccount): number[] =>
-    (Array.isArray(staff.workDays) && staff.workDays.length ? staff.workDays : workingDaysConfig);
-  const leaveOn = (staffId: string, dateKey: string) =>
-    approvedLeaves.find((r) => r.user_id === staffId && r.start_date <= dateKey && dateKey <= r.end_date);
 
   type DayCode = 'PRESENT' | 'LATE' | 'OPEN' | 'LEAVE' | 'OFF' | 'ABSENT' | 'UPCOMING';
-  const dayStatus = (staff: UserAccount, dateKey: string): {
-    code: DayCode; minutesLate: number; workMinutes: number; clockInMin: number | null; leaveType?: string;
-  } => {
-    const records = (recordsByStaff.get(staff.id) || [])
-      .filter((record) => dateKeyForRecord(record) === dateKey)
-      .slice()
-      .sort((a, b) => +new Date(a.timestamp) - +new Date(b.timestamp));
-    const clockIns = records.filter((record) => record.type === 'CLOCK_IN');
-    if (clockIns.length) {
-      let openClockIn: AttendanceRecord | null = null;
-      let workMinutes = 0;
-      for (const record of records) {
-        if (record.type === 'CLOCK_IN') {
-          openClockIn = record;
-        } else if (openClockIn) {
-          workMinutes += Math.max(0, Math.round((+new Date(record.timestamp) - +new Date(openClockIn.timestamp)) / 60000));
-          openClockIn = null;
-        }
-      }
-      const firstClockIn = clockIns[0];
-      const lateClockIns = clockIns.filter((record) => record.status === 'LATE');
-      const minutesLate = lateClockIns.reduce((sum, record) => sum + Math.max(0, record.minutesLate || 0), 0);
-      const clockInMin = clockMinuteInTimeZone(firstClockIn.timestamp, firstClockIn.timeZone);
-      if (lateClockIns.length) return { code: 'LATE', minutesLate, workMinutes, clockInMin };
-      if (openClockIn) return { code: 'OPEN', minutesLate: 0, workMinutes, clockInMin };
-      return { code: 'PRESENT', minutesLate: 0, workMinutes, clockInMin };
-    }
-    const leave = leaveOn(staff.id, dateKey);
-    if (leave) return { code: 'LEAVE', minutesLate: 0, workMinutes: 0, clockInMin: null, leaveType: leave.leave_type };
-    const dow = new Date(`${dateKey}T00:00:00`).getDay();
-    if (!workDaysFor(staff).includes(dow)) return { code: 'OFF', minutesLate: 0, workMinutes: 0, clockInMin: null };
-    if (dateKey >= todayKey) return { code: 'UPCOMING', minutesLate: 0, workMinutes: 0, clockInMin: null };
-    // Sebelum sistem melacak / sebelum staff bergabung: bukan Alpha (netral).
-    const joinKey = staff.joinDate ? String(staff.joinDate).slice(0, 10) : '';
-    if (dateKey < trackingStart || (joinKey && dateKey < joinKey)) return { code: 'UPCOMING', minutesLate: 0, workMinutes: 0, clockInMin: null };
-    return { code: 'ABSENT', minutesLate: 0, workMinutes: 0, clockInMin: null };
-  };
-
-  const CELL_STYLE: Record<DayCode, { label: string; tone: string; title: string }> = {
-    PRESENT: { label: 'H', tone: 'bg-emerald-100 text-emerald-700', title: 'Hadir lengkap' },
-    LATE: { label: 'T', tone: 'bg-amber-100 text-amber-700', title: 'Terlambat' },
-    OPEN: { label: 'IN', tone: 'bg-sky-100 text-sky-700', title: 'Sudah masuk, belum clock out' },
-    LEAVE: { label: 'I', tone: 'bg-violet-100 text-violet-700', title: 'Izin/Cuti/Sakit (disetujui)' },
-    OFF: { label: 'L', tone: 'bg-slate-100 text-slate-400', title: 'Hari libur' },
-    ABSENT: { label: 'A', tone: 'bg-rose-100 text-rose-700', title: 'Alpha / tanpa keterangan' },
-    UPCOMING: { label: '·', tone: 'bg-slate-50 text-slate-300', title: 'Belum berjalan' },
-  };
-  const matrixCell = (staffId: string, day: number) => {
-    const staff = branchStaff.find((s) => s.id === staffId);
-    if (!staff) return CELL_STYLE.UPCOMING;
-    const status = dayStatus(staff, `${attendanceMonth}-${String(day).padStart(2, '0')}`);
-    const base = CELL_STYLE[status.code];
-    if (status.code === 'LATE') return { ...base, title: `Terlambat ${status.minutesLate} menit` };
-    if (status.code === 'LEAVE') return { ...base, title: `${status.leaveType || 'Izin'} (disetujui)` };
-    return base;
-  };
+  const CELL_STYLE: Record<DayCode, { label: string; tone: string; title: string }> = useMemo(() => ({
+    PRESENT: { label: 'H', tone: 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200/75', title: 'Hadir lengkap' },
+    LATE: { label: 'T', tone: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200/80', title: 'Terlambat' },
+    OPEN: { label: 'IN', tone: 'bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-200/80', title: 'Sudah masuk, belum clock out' },
+    LEAVE: { label: 'I', tone: 'bg-violet-50 text-violet-700 ring-1 ring-inset ring-violet-200/80', title: 'Izin/Cuti/Sakit (disetujui)' },
+    OFF: { label: 'L', tone: 'bg-slate-100/80 text-slate-400', title: 'Hari libur' },
+    ABSENT: { label: 'A', tone: 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200/80', title: 'Alpha / tanpa keterangan' },
+    UPCOMING: { label: '·', tone: 'bg-slate-50/70 text-slate-300', title: 'Belum berjalan' },
+  }), []);
 
   const fmtMinOfDay = (m: number | null) => (m == null ? '—' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
 
-  // KPI kehadiran per staff untuk bulan matriks (attendanceMonth).
-  const staffKpis = useMemo(() => visibleStaff.map((staff) => {
-    let onTime = 0, late = 0, leaveDays = 0, absent = 0, offDays = 0, lateMinutes = 0, workMinutes = 0;
-    const clockInMins: number[] = [];
-    matrixDays.forEach((day) => {
-      const s = dayStatus(staff, `${attendanceMonth}-${String(day).padStart(2, '0')}`);
-      if (s.code === 'PRESENT') { onTime++; workMinutes += s.workMinutes; if (s.clockInMin != null) clockInMins.push(s.clockInMin); }
-      else if (s.code === 'LATE') { late++; lateMinutes += s.minutesLate; workMinutes += s.workMinutes; if (s.clockInMin != null) clockInMins.push(s.clockInMin); }
-      else if (s.code === 'OPEN') { onTime++; if (s.clockInMin != null) clockInMins.push(s.clockInMin); }
-      else if (s.code === 'LEAVE') leaveDays++;
-      else if (s.code === 'ABSENT') absent++;
-      else if (s.code === 'OFF') offDays++;
+  // Precompute Matriks 1 Bulan + KPI Kehadiran sekaligus dalam satu pass O(Staff × 31)
+  // dengan lookup Map O(1), sehingga scroll vertikal halaman 100% bebas beban komputasi.
+  const { matrixRows, staffKpis } = useMemo(() => {
+    const evalDay = (staff: UserAccount, dateKey: string): {
+      code: DayCode; minutesLate: number; workMinutes: number; clockInMin: number | null; leaveType?: string;
+    } => {
+      const records = recordsByStaffAndDate.get(staff.id)?.get(dateKey) || [];
+      const clockIns = records.filter((record) => record.type === 'CLOCK_IN');
+      if (clockIns.length) {
+        let openClockIn: AttendanceRecord | null = null;
+        let workMinutes = 0;
+        for (const record of records) {
+          if (record.type === 'CLOCK_IN') {
+            openClockIn = record;
+          } else if (openClockIn) {
+            workMinutes += Math.max(0, Math.round((+new Date(record.timestamp) - +new Date(openClockIn.timestamp)) / 60000));
+            openClockIn = null;
+          }
+        }
+        const firstClockIn = clockIns[0];
+        const lateClockIns = clockIns.filter((record) => record.status === 'LATE');
+        const minutesLate = lateClockIns.reduce((sum, record) => sum + Math.max(0, record.minutesLate || 0), 0);
+        const clockInMin = clockMinuteInTimeZone(firstClockIn.timestamp, firstClockIn.timeZone);
+        if (lateClockIns.length) return { code: 'LATE', minutesLate, workMinutes, clockInMin };
+        if (openClockIn) return { code: 'OPEN', minutesLate: 0, workMinutes, clockInMin };
+        return { code: 'PRESENT', minutesLate: 0, workMinutes, clockInMin };
+      }
+      const staffLeaves = approvedLeavesByStaff.get(staff.id);
+      const matchedLeave = staffLeaves?.find((r) => r.start_date <= dateKey && dateKey <= r.end_date);
+      if (matchedLeave) return { code: 'LEAVE', minutesLate: 0, workMinutes: 0, clockInMin: null, leaveType: matchedLeave.leave_type };
+      const dow = new Date(`${dateKey}T00:00:00`).getDay();
+      const staffWorkDays = Array.isArray(staff.workDays) && staff.workDays.length ? staff.workDays : workingDaysConfig;
+      if (!staffWorkDays.includes(dow)) return { code: 'OFF', minutesLate: 0, workMinutes: 0, clockInMin: null };
+      if (dateKey >= todayKey) return { code: 'UPCOMING', minutesLate: 0, workMinutes: 0, clockInMin: null };
+      const joinKey = staff.joinDate ? String(staff.joinDate).slice(0, 10) : '';
+      if (dateKey < trackingStart || (joinKey && dateKey < joinKey)) return { code: 'UPCOMING', minutesLate: 0, workMinutes: 0, clockInMin: null };
+      return { code: 'ABSENT', minutesLate: 0, workMinutes: 0, clockInMin: null };
+    };
+
+    const rows: Array<{
+      staff: UserAccount;
+      cells: Array<{ day: number; dateKey: string; label: string; tone: string; title: string }>;
+    }> = [];
+
+    const kpis = visibleStaff.map((staff) => {
+      let onTime = 0, late = 0, leaveDays = 0, absent = 0, offDays = 0, lateMinutes = 0, workMinutes = 0;
+      const clockInMins: number[] = [];
+      const cells = matrixDays.map((day) => {
+        const dateKey = `${attendanceMonth}-${String(day).padStart(2, '0')}`;
+        const s = evalDay(staff, dateKey);
+        if (s.code === 'PRESENT') { onTime++; workMinutes += s.workMinutes; if (s.clockInMin != null) clockInMins.push(s.clockInMin); }
+        else if (s.code === 'LATE') { late++; lateMinutes += s.minutesLate; workMinutes += s.workMinutes; if (s.clockInMin != null) clockInMins.push(s.clockInMin); }
+        else if (s.code === 'OPEN') { onTime++; if (s.clockInMin != null) clockInMins.push(s.clockInMin); }
+        else if (s.code === 'LEAVE') leaveDays++;
+        else if (s.code === 'ABSENT') absent++;
+        else if (s.code === 'OFF') offDays++;
+
+        const base = CELL_STYLE[s.code];
+        const title = s.code === 'LATE'
+          ? `Terlambat ${s.minutesLate} menit`
+          : s.code === 'LEAVE'
+            ? `${s.leaveType || 'Izin'} (disetujui)`
+            : base.title;
+        return { day, dateKey, label: base.label, tone: base.tone, title };
+      });
+      rows.push({ staff, cells });
+
+      const present = onTime + late;
+      const expected = present + absent;
+      const attendanceRate = expected > 0 ? Math.round((present / expected) * 100) : 100;
+      const punctuality = present > 0 ? Math.round((onTime / present) * 100) : 100;
+      const avgClockIn = clockInMins.length ? Math.round(clockInMins.reduce((a, b) => a + b, 0) / clockInMins.length) : null;
+      const status = performanceStatus(present, attendanceRate, punctuality, absent);
+      return { staff, onTime, late, present, leaveDays, absent, offDays, lateMinutes, workHours: workMinutes / 60, attendanceRate, punctuality, avgClockIn, status };
     });
-    const present = onTime + late;
-    const expected = present + absent; // hari kerja terlewat yang seharusnya hadir (izin dikecualikan)
-    const attendanceRate = expected > 0 ? Math.round((present / expected) * 100) : 100;
-    const punctuality = present > 0 ? Math.round((onTime / present) * 100) : 100;
-    const avgClockIn = clockInMins.length ? Math.round(clockInMins.reduce((a, b) => a + b, 0) / clockInMins.length) : null;
-    const status = performanceStatus(present, attendanceRate, punctuality, absent);
-    return { staff, onTime, late, present, leaveDays, absent, offDays, lateMinutes, workHours: workMinutes / 60, attendanceRate, punctuality, avgClockIn, status };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [visibleStaff, matrixDays, attendanceMonth, recordsByStaff, approvedLeaves, data.hrConfig, todayKey]);
+
+    return { matrixRows: rows, staffKpis: kpis };
+  }, [visibleStaff, matrixDays, attendanceMonth, recordsByStaffAndDate, approvedLeavesByStaff, workingDaysConfig, todayKey, trackingStart, CELL_STYLE]);
 
   const saveHrPolicy = async () => {
     if (scopeAll) { onShowToast('Mode Konsolidasi', 'Pindah ke OUTLET INI untuk mengubah kebijakan HR.'); return; }
@@ -617,17 +687,22 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
   const detailRecords = detailStaff ? (recordsByStaff.get(detailStaff.id) || []).filter((record) => !detailDateKey || dateKeyForRecord(record) === detailDateKey).slice().sort((a, b) => +new Date(b.timestamp) - +new Date(a.timestamp)) : [];
 
   return (
-    <section className="mt-6 rounded-2xl border border-[var(--panel-border)] bg-white p-4 shadow-sm md:p-6">
+    <section className="ui-panel mt-5 p-4 md:mt-6 md:p-6">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <div><h2 className="text-lg font-bold text-[var(--text-primary)]">Kehadiran & HR</h2><p className="text-xs font-semibold text-slate-500">Riwayat, izin, kasbon, dan penggajian dikelola satu untuk semua cabang.</p></div>
-                {canManage && (
-          <span className="rounded-2xl bg-[var(--surface-secondary)] px-3 py-2 text-[11px] font-bold text-slate-500">Semua cabang</span>
-        )}
-        <div className="flex rounded-2xl bg-[var(--surface-secondary)] p-1 text-[11px] font-bold">
-          <button onClick={() => setTab('HISTORY')} className={`rounded-xl px-3 py-2 ${tab === 'HISTORY' ? 'bg-[var(--primary)] text-white' : 'text-slate-500'}`}>DETAIL ABSEN</button>
-          {canManage && <button onClick={() => setTab('SCHEDULE')} className={`rounded-xl px-3 py-2 ${tab === 'SCHEDULE' ? 'bg-[var(--primary)] text-white' : 'text-slate-500'}`}>JADWAL SHIFT</button>}
-          <button onClick={() => setTab('LEAVE')} className={`rounded-xl px-3 py-2 ${tab === 'LEAVE' ? 'bg-[var(--primary)] text-white' : 'text-slate-500'}`}>IZIN & KASBON</button>
-          {canManage && <button onClick={() => setTab('PAYROLL')} className={`rounded-xl px-3 py-2 ${tab === 'PAYROLL' ? 'bg-[var(--primary)] text-white' : 'text-slate-500'}`}>PAYROLL</button>}
+        <div>
+          <div className="flex items-center gap-2">
+            <h2 className="text-lg font-extrabold tracking-tight text-[var(--text-primary)]">Kehadiran & HR</h2>
+            {canManage && (
+              <span className="rounded-full border border-[var(--primary-border)] bg-[var(--primary-soft)] px-2.5 py-0.5 text-[10px] font-extrabold text-[var(--primary-text)]">Semua cabang</span>
+            )}
+          </div>
+          <p className="mt-0.5 text-xs font-medium text-[var(--text-secondary)]">Riwayat matriks, izin, kasbon, dan penggajian terintegrasi dalam satu workspace.</p>
+        </div>
+        <div className="flex flex-wrap rounded-full border border-[var(--panel-border)] bg-[var(--surface-secondary)] p-1 text-[11px] font-bold">
+          <button type="button" onClick={() => setTab('HISTORY')} className={`rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'HISTORY' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>Detail Absen</button>
+          {canManage && <button type="button" onClick={() => setTab('SCHEDULE')} className={`rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'SCHEDULE' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>Jadwal Shift</button>}
+          <button type="button" onClick={() => setTab('LEAVE')} className={`rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'LEAVE' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>Izin & Kasbon</button>
+          {canManage && <button type="button" onClick={() => setTab('PAYROLL')} className={`rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'PAYROLL' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>Payroll</button>}
         </div>
       </div>
       {error && <div className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs font-bold text-amber-800">{error}</div>}
@@ -650,15 +725,18 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
       )}
 
       {tab === 'HISTORY' && <div className="space-y-5">
-        <div className="flex flex-wrap items-end justify-between gap-3 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-card)] p-4">
-          <div><p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Periode monitoring</p><h3 className="mt-1 text-sm font-bold">Matriks Kehadiran · Semua Cabang</h3></div>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-secondary)]/75 px-4 py-3.5">
+          <div>
+            <p className="text-[10px] font-extrabold uppercase tracking-wider text-[var(--text-tertiary)]">Periode Monitoring</p>
+            <h3 className="mt-0.5 text-sm font-extrabold text-[var(--text-primary)]">Matriks Kehadiran · Semua Cabang</h3>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex rounded-xl bg-slate-100 p-1 text-[10px] font-bold">
-              {(['MONTH', 'WEEK', 'DATE'] as const).map((range) => <button key={range} type="button" onClick={() => setAttendanceRange(range)} className={`rounded-lg px-3 py-2 ${attendanceRange === range ? 'bg-white text-[var(--primary-hover)] shadow-sm' : 'text-slate-400'}`}>{range === 'MONTH' ? 'Bulan' : range === 'WEEK' ? 'Minggu' : 'Tanggal'}</button>)}
+            <div className="flex rounded-full border border-[var(--panel-border)] bg-white p-1 text-[11px] font-bold">
+              {(['MONTH', 'WEEK', 'DATE'] as const).map((range) => <button key={range} type="button" onClick={() => setAttendanceRange(range)} className={`rounded-full px-3 py-1.5 transition-colors cursor-pointer ${attendanceRange === range ? 'bg-[var(--primary-soft)] text-[var(--primary-text)]' : 'text-[var(--text-tertiary)] hover:text-[var(--text-primary)]'}`}>{range === 'MONTH' ? 'Bulan' : range === 'WEEK' ? 'Minggu' : 'Tanggal'}</button>)}
             </div>
             {attendanceRange === 'MONTH'
-              ? <input type="month" value={attendanceMonth} onChange={(event) => setAttendanceMonth(event.target.value)} className="ui-input w-auto text-xs" />
-              : <input type="date" value={attendanceDate} onChange={(event) => setAttendanceDate(event.target.value)} className="ui-input w-auto text-xs" />}
+              ? <input type="month" value={attendanceMonth} onChange={(event) => setAttendanceMonth(event.target.value)} className="ui-input !min-h-9 !rounded-full !bg-white w-auto text-xs font-semibold" />
+              : <input type="date" value={attendanceDate} onChange={(event) => setAttendanceDate(event.target.value)} className="ui-input !min-h-9 !rounded-full !bg-white w-auto text-xs font-semibold" />}
           </div>
         </div>
 
@@ -669,42 +747,96 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
             { label: 'Kejadian telat', value: monitoring.late, icon: Clock3, tone: 'bg-amber-50 text-amber-700' },
             { label: 'Total menit telat', value: monitoring.lateMinutes, icon: Clock3, tone: 'bg-orange-50 text-orange-700' },
             { label: 'Izin menunggu', value: monitoring.pendingLeave, icon: AlertTriangle, tone: 'bg-rose-50 text-rose-700' },
-          ].map((metric) => <div key={metric.label} className="rounded-2xl border border-[var(--panel-border)] bg-white p-4"><div className={`flex h-10 w-10 items-center justify-center rounded-xl ${metric.tone}`}><metric.icon className="h-4 w-4" /></div><p className="mt-4 text-2xl font-black tabular-nums">{metric.value}</p><p className="mt-1 text-[10px] font-black uppercase tracking-wider text-slate-400">{metric.label}</p></div>)}
+          ].map((metric) => (
+            <div key={metric.label} className="ui-card flex items-center justify-between gap-3 p-4">
+              <div>
+                <p className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-tertiary)]">{metric.label}</p>
+                <p className="mt-1.5 text-2xl font-extrabold tracking-tight tabular-nums text-[var(--text-primary)]">{metric.value}</p>
+              </div>
+              <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${metric.tone}`}>
+                <metric.icon className="h-4.5 w-4.5" />
+              </div>
+            </div>
+          ))}
         </div>
 
-        {attendanceRange === 'MONTH' && <div className="overflow-hidden rounded-2xl border border-[var(--panel-border)] bg-white">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--panel-border)] p-4"><div><h3 className="text-sm font-bold">Matriks 1 Bulan</h3><p className="mt-1 text-[10px] font-semibold text-slate-400 flex flex-wrap gap-x-2.5 gap-y-1"><span><b className="text-emerald-600">H</b> Hadir</span><span><b className="text-amber-600">T</b> Telat</span><span><b className="text-sky-600">IN</b> Belum clock-out</span><span><b className="text-violet-600">I</b> Izin/Cuti/Sakit</span><span><b className="text-slate-400">L</b> Libur</span><span><b className="text-rose-600">A</b> Alpha</span></p></div><span className="rounded-full bg-slate-100 px-3 py-1.5 text-[10px] font-bold text-slate-500">{attendanceMonth}</span></div>
-          <div className="overflow-x-auto">
-            <table className="min-w-max border-collapse text-[10px]">
-              <thead><tr className="bg-slate-50"><th className="sticky left-0 z-10 min-w-44 border-b border-r border-slate-200 bg-slate-50 px-3 py-2 text-left font-black">Karyawan</th>{matrixDays.map((day) => <th key={day} className="h-9 w-9 border-b border-slate-200 text-center font-black text-slate-400">{day}</th>)}</tr></thead>
-              <tbody>{visibleStaff.map((staff) => <tr key={staff.id} className="border-b border-slate-100 last:border-0"><td className="sticky left-0 z-10 border-r border-slate-200 bg-white px-3 py-2"><button type="button" onClick={() => openStaffDetail(staff)} className="text-left"><span className="block max-w-36 truncate font-black">{staff.name}</span><span className="text-[9px] font-bold text-slate-400">{staff.role}</span></button></td>{matrixDays.map((day) => { const cell = matrixCell(staff.id, day); const dateKey = `${attendanceMonth}-${String(day).padStart(2, '0')}`; return <td key={day} className="p-1 text-center"><button type="button" onClick={() => openStaffDetail(staff, dateKey)} title={`${cell.title} · klik untuk detail & selfie`} aria-label={`${staff.name} tanggal ${day}: ${cell.title}`} className={`flex h-7 w-full min-w-7 items-center justify-center rounded-lg font-black transition hover:ring-2 hover:ring-[var(--primary)] ${cell.tone}`}>{cell.label}</button></td>; })}</tr>)}</tbody>
-            </table>
-          </div>
-        </div>}
-
-        {/* ── Tabel KPI Kehadiran per Staff (bulan matriks) ── */}
-        <div className="overflow-hidden rounded-2xl border border-[var(--panel-border)] bg-white">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--panel-border)] p-4">
-            <div>
-              <h3 className="text-sm font-bold">KPI Kehadiran per Staff</h3>
-              <p className="mt-1 text-[10px] font-semibold text-slate-400">Ringkasan kinerja kehadiran bulan {attendanceMonth}. Kehadiran% = hadir ÷ hari kerja terlewat (izin dikecualikan).</p>
+        {attendanceRange === 'MONTH' && (
+          <div className="ui-worksheet-card">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--panel-border)] px-4 py-3.5">
+              <div>
+                <h3 className="text-sm font-extrabold text-[var(--text-primary)]">Worksheet Matriks 1 Bulan</h3>
+                <p className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[10.5px] font-semibold text-[var(--text-secondary)]">
+                  <span><b className="text-emerald-600">H</b> Hadir</span>
+                  <span><b className="text-amber-600">T</b> Telat</span>
+                  <span><b className="text-sky-600">IN</b> Belum clock-out</span>
+                  <span><b className="text-violet-600">I</b> Izin/Sakit</span>
+                  <span><b className="text-slate-400">L</b> Libur</span>
+                  <span><b className="text-rose-600">A</b> Alpha</span>
+                </p>
+              </div>
+              <span className="rounded-full border border-[var(--panel-border)] bg-[var(--surface-secondary)] px-3 py-1 text-[11px] font-bold tabular-nums text-[var(--text-secondary)]">{attendanceMonth}</span>
+            </div>
+            <div className="ui-worksheet-scroll">
+              <table className="ui-worksheet text-[10.5px]">
+                <thead>
+                  <tr>
+                    <th className="ui-sticky-col min-w-44 px-3.5 py-2.5 text-left">Karyawan</th>
+                    {matrixDays.map((day) => <th key={day} className="h-9 w-9 text-center font-bold">{day}</th>)}
+                  </tr>
+                </thead>
+                <tbody>
+                  {matrixRows.map(({ staff, cells }) => (
+                    <tr key={staff.id}>
+                      <td className="ui-sticky-col px-3.5 py-2">
+                        <button type="button" onClick={() => openStaffDetail(staff)} className="text-left cursor-pointer group">
+                          <span className="block max-w-36 truncate font-bold text-[var(--text-primary)] group-hover:text-[var(--primary)]">{staff.name}</span>
+                          <span className="text-[9.5px] font-semibold text-[var(--text-tertiary)]">{staff.role}</span>
+                        </button>
+                      </td>
+                      {cells.map((cell) => (
+                        <td key={cell.day} className="p-1 text-center">
+                          <button
+                            type="button"
+                            onClick={() => openStaffDetail(staff, cell.dateKey)}
+                            title={`${cell.title} · klik untuk detail & selfie`}
+                            aria-label={`${staff.name} tanggal ${cell.day}: ${cell.title}`}
+                            className={`ui-matrix-cell ${cell.tone}`}
+                          >
+                            {cell.label}
+                          </button>
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
-          <div className="overflow-x-auto">
-            <table className="min-w-max border-collapse text-[11px]" style={{ fontVariantNumeric: 'tabular-nums' }}>
+        )}
+
+        {/* ── Tabel KPI Kehadiran per Staff (bulan matriks) ── */}
+        <div className="ui-worksheet-card">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--panel-border)] px-4 py-3.5">
+            <div>
+              <h3 className="text-sm font-extrabold text-[var(--text-primary)]">Worksheet KPI Kehadiran Staff</h3>
+              <p className="mt-0.5 text-[11px] font-medium text-[var(--text-secondary)]">Ringkasan kinerja kehadiran bulan {attendanceMonth}. Kehadiran% = hadir ÷ hari kerja terlewat (izin dikecualikan).</p>
+            </div>
+          </div>
+          <div className="ui-worksheet-scroll">
+            <table className="ui-worksheet text-[11.5px]">
               <thead>
-                <tr className="bg-slate-50 text-[9px] font-black uppercase tracking-wider text-slate-400">
-                  <th className="sticky left-0 z-10 min-w-40 border-b border-r border-slate-200 bg-slate-50 px-3 py-2.5 text-left">Karyawan</th>
-                  <th className="border-b border-slate-200 px-3 py-2.5 text-center">Hadir</th>
-                  <th className="border-b border-slate-200 px-3 py-2.5 text-center">Telat</th>
-                  <th className="border-b border-slate-200 px-3 py-2.5 text-center">Izin</th>
-                  <th className="border-b border-slate-200 px-3 py-2.5 text-center">Alpha</th>
-                  <th className="border-b border-slate-200 px-3 py-2.5 text-center">Kehadiran</th>
-                  <th className="border-b border-slate-200 px-3 py-2.5 text-center">Tepat Waktu</th>
-                  <th className="border-b border-slate-200 px-3 py-2.5 text-center">Rata² Masuk</th>
-                  <th className="border-b border-slate-200 px-3 py-2.5 text-center">Jam Kerja</th>
-                  <th className="border-b border-slate-200 px-3 py-2.5 text-center">Menit Telat</th>
-                  <th className="border-b border-slate-200 px-3 py-2.5 text-center">Status</th>
+                <tr className="uppercase tracking-wider">
+                  <th className="ui-sticky-col min-w-44 px-3.5 py-2.5 text-left">Karyawan</th>
+                  <th className="px-3 py-2.5 text-center">Hadir</th>
+                  <th className="px-3 py-2.5 text-center">Telat</th>
+                  <th className="px-3 py-2.5 text-center">Izin</th>
+                  <th className="px-3 py-2.5 text-center">Alpha</th>
+                  <th className="px-3 py-2.5 text-center">Kehadiran</th>
+                  <th className="px-3 py-2.5 text-center">Tepat Waktu</th>
+                  <th className="px-3 py-2.5 text-center">Rata² Masuk</th>
+                  <th className="px-3 py-2.5 text-center">Jam Kerja</th>
+                  <th className="px-3 py-2.5 text-center">Menit Telat</th>
+                  <th className="px-3 py-2.5 text-center">Status</th>
                 </tr>
               </thead>
               <tbody>
@@ -712,27 +844,27 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
                   const rateTone = k.attendanceRate >= 90 ? 'text-emerald-600' : k.attendanceRate >= 75 ? 'text-amber-600' : 'text-rose-600';
                   const punctTone = k.punctuality >= 90 ? 'text-emerald-600' : k.punctuality >= 75 ? 'text-amber-600' : 'text-rose-600';
                   return (
-                    <tr key={k.staff.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50/60">
-                      <td className="sticky left-0 z-10 border-r border-slate-200 bg-white px-3 py-2">
-                        <button type="button" onClick={() => setDetailStaff(k.staff)} className="text-left">
-                          <span className="block max-w-36 truncate font-black text-[var(--text-primary)]">{k.staff.name}</span>
-                          <span className="text-[9px] font-bold text-slate-400">{k.staff.role}</span>
+                    <tr key={k.staff.id}>
+                      <td className="ui-sticky-col px-3.5 py-2.5">
+                        <button type="button" onClick={() => setDetailStaff(k.staff)} className="text-left cursor-pointer group">
+                          <span className="block max-w-36 truncate font-bold text-[var(--text-primary)] group-hover:text-[var(--primary)]">{k.staff.name}</span>
+                          <span className="text-[9.5px] font-semibold text-[var(--text-tertiary)]">{k.staff.role}</span>
                         </button>
                       </td>
-                      <td className="px-3 py-2 text-center font-bold text-emerald-600">{k.onTime}</td>
-                      <td className="px-3 py-2 text-center font-bold text-amber-600">{k.late}</td>
-                      <td className="px-3 py-2 text-center font-bold text-violet-600">{k.leaveDays}</td>
-                      <td className="px-3 py-2 text-center font-bold text-rose-600">{k.absent}</td>
-                      <td className={`px-3 py-2 text-center font-black ${rateTone}`}>{k.attendanceRate}%</td>
-                      <td className={`px-3 py-2 text-center font-black ${punctTone}`}>{k.punctuality}%</td>
-                      <td className="px-3 py-2 text-center font-mono text-slate-600">{fmtMinOfDay(k.avgClockIn)}</td>
-                      <td className="px-3 py-2 text-center font-mono text-slate-600">{k.workHours > 0 ? `${k.workHours.toFixed(1)} j` : '—'}</td>
-                      <td className="px-3 py-2 text-center font-mono text-slate-600">{k.lateMinutes}</td>
-                      <td className="px-3 py-2 text-center"><span className={`rounded-full px-2 py-0.5 text-[9px] font-black uppercase tracking-wider ${k.status.tone}`}>{k.status.label}</span></td>
+                      <td className="px-3 py-2.5 text-center font-bold text-emerald-600">{k.onTime}</td>
+                      <td className="px-3 py-2.5 text-center font-bold text-amber-600">{k.late}</td>
+                      <td className="px-3 py-2.5 text-center font-bold text-violet-600">{k.leaveDays}</td>
+                      <td className="px-3 py-2.5 text-center font-bold text-rose-600">{k.absent}</td>
+                      <td className={`px-3 py-2.5 text-center font-extrabold ${rateTone}`}>{k.attendanceRate}%</td>
+                      <td className={`px-3 py-2.5 text-center font-extrabold ${punctTone}`}>{k.punctuality}%</td>
+                      <td className="px-3 py-2.5 text-center font-mono text-slate-600">{fmtMinOfDay(k.avgClockIn)}</td>
+                      <td className="px-3 py-2.5 text-center font-mono text-slate-600">{k.workHours > 0 ? `${k.workHours.toFixed(1)} j` : '—'}</td>
+                      <td className="px-3 py-2.5 text-center font-mono text-slate-600">{k.lateMinutes}</td>
+                      <td className="px-3 py-2.5 text-center"><span className={`inline-block rounded-full px-2.5 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wider ${k.status.tone}`}>{k.status.label}</span></td>
                     </tr>
                   );
                 })}
-                {staffKpis.length === 0 && <tr><td colSpan={11} className="p-6 text-center text-slate-400">Belum ada data staff.</td></tr>}
+                {staffKpis.length === 0 && <tr><td colSpan={11} className="p-6 text-center text-[var(--text-tertiary)]">Belum ada data staff.</td></tr>}
               </tbody>
             </table>
           </div>
@@ -740,10 +872,10 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
 
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {visibleStaff.map((staff) => {
-            const records = (recordsByStaff.get(staff.id) || []).filter((record) => rangeRecords.some((visible) => visible.id === record.id));
+            const records = (recordsByStaff.get(staff.id) || []).filter((record) => rangeRecordIds.has(record.id));
             const last = records.slice().sort((a, b) => +new Date(b.timestamp) - +new Date(a.timestamp))[0];
             const kpi = staffKpis.find((k) => k.staff.id === staff.id);
-            return <button key={staff.id} onClick={() => setDetailStaff(staff)} className="flex items-center gap-3 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-card)] p-4 text-left transition hover:border-[var(--primary)] hover:bg-[var(--brand-100)]/40"><div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--primary)] font-bold text-white">{staff.name.slice(0, 2).toUpperCase()}</div><div className="min-w-0 flex-1"><div className="flex items-center gap-1.5"><p className="truncate text-sm font-bold">{staff.name}</p>{kpi && <span className={`shrink-0 rounded-full px-2 py-0.5 text-[8px] font-black uppercase tracking-wider ${kpi.status.tone}`}>{kpi.status.label}</span>}</div><p className="text-[11px] font-bold text-slate-400">{staff.role} · {records.filter((record) => record.type === 'CLOCK_IN').length} hari hadir</p><p className={`mt-1 truncate text-[11px] font-bold ${last ? 'text-[var(--primary-hover)]' : 'text-slate-400'}`}>{last ? `${last.type.replace('_', ' ')} · ${new Date(last.timestamp).toLocaleString('id-ID')}` : 'Belum ada presensi pada periode'}</p></div><ChevronRight className="h-4 w-4 text-slate-400" /></button>;
+            return <button key={staff.id} type="button" onClick={() => setDetailStaff(staff)} className="ui-card ui-card-interactive flex items-center gap-3 p-4 text-left"><div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--primary-soft)] font-extrabold text-[var(--primary-text)]">{staff.name.slice(0, 2).toUpperCase()}</div><div className="min-w-0 flex-1"><div className="flex items-center gap-1.5"><p className="truncate text-sm font-bold text-[var(--text-primary)]">{staff.name}</p>{kpi && <span className={`shrink-0 rounded-full px-2 py-0.5 text-[8.5px] font-extrabold uppercase tracking-wider ${kpi.status.tone}`}>{kpi.status.label}</span>}</div><p className="mt-0.5 text-[11px] font-medium text-[var(--text-tertiary)]">{staff.role} · {records.filter((record) => record.type === 'CLOCK_IN').length} hari hadir</p><p className={`mt-1 truncate text-[11px] font-semibold ${last ? 'text-[var(--primary-text)]' : 'text-[var(--text-tertiary)]'}`}>{last ? `${last.type.replace('_', ' ')} · ${new Date(last.timestamp).toLocaleString('id-ID')}` : 'Belum ada presensi pada periode'}</p></div><ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" /></button>;
           })}
         </div>
       </div>}
@@ -1090,7 +1222,7 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
                     {record.photoUrl ? (
                       <a href={record.photoUrl} target="_blank" rel="noopener noreferrer" title="Buka selfie ukuran penuh"
                         className="block h-16 w-16 shrink-0 overflow-hidden rounded-xl border" style={{ borderColor: 'var(--panel-border)' }}>
-                        <img src={record.photoUrl} alt={`Selfie ${detailStaff.name}`} loading="lazy" className="h-full w-full object-cover" />
+                        <img src={optimizeCloudinaryImage(record.photoUrl, 160)} alt={`Selfie ${detailStaff.name}`} loading="lazy" decoding="async" className="h-full w-full object-cover" />
                       </a>
                     ) : (
                       <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border text-center text-[9px] font-bold leading-tight"
@@ -1316,4 +1448,4 @@ export function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, at
       })()}
     </section>
   );
-}
+});
