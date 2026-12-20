@@ -329,7 +329,9 @@
   border-radius: var(--card-radius-lg);
   background: var(--surface-card);
   box-shadow: var(--card-shadow);
-  contain: layout style;
+  /* Isolasi paint/layout: repaint hover/scroll di dalam worksheet tidak
+     memaksa seluruh halaman ikut di-layout ulang. */
+  contain: layout style paint;
 }
 .ui-worksheet-scroll {
   overflow-x: auto;
@@ -357,8 +359,10 @@
 .ui-worksheet tbody tr:last-child td {
   border-bottom: 0;
 }
-.ui-worksheet tbody tr:hover td {
-  background: #f7fbf9;
+@media (hover: hover) and (pointer: fine) {
+  .ui-worksheet tbody tr:hover td {
+    background: #f7fbf9;
+  }
 }
 .ui-worksheet .ui-sticky-col {
   position: sticky;
@@ -372,8 +376,10 @@
   background: #f8faf9;
   z-index: 12;
 }
-.ui-worksheet tbody tr:hover .ui-sticky-col {
-  background: #f7fbf9;
+@media (hover: hover) and (pointer: fine) {
+  .ui-worksheet tbody tr:hover .ui-sticky-col {
+    background: #f7fbf9;
+  }
 }
 .ui-matrix-cell {
   display: inline-flex;

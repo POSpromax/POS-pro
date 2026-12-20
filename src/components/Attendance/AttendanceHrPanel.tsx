@@ -89,6 +89,27 @@ const clockMinuteInTimeZone = (timestamp: string, timeZone = ATTENDANCE_FALLBACK
   }
   return hour * 60 + minute;
 };
+
+// Cache per objek record: record yang sama dipakai beberapa kali (grouping,
+// filter rentang, matriks, detail). Menghindari formatToParts berulang.
+const recordDateKeyCache = new WeakMap<AttendanceRecord, string>();
+const recordClockMinuteCache = new WeakMap<AttendanceRecord, number>();
+const cachedRecordDateKey = (record: AttendanceRecord) => {
+  let value = recordDateKeyCache.get(record);
+  if (value === undefined) {
+    value = dateKeyForRecord(record);
+    recordDateKeyCache.set(record, value);
+  }
+  return value;
+};
+const cachedRecordClockMinute = (record: AttendanceRecord) => {
+  let value = recordClockMinuteCache.get(record);
+  if (value === undefined) {
+    value = clockMinuteInTimeZone(record.timestamp, record.timeZone);
+    recordClockMinuteCache.set(record, value);
+  }
+  return value;
+};
 const currentJakartaDate = () => dateKeyInTimeZone(new Date().toISOString());
 
 // Status kinerja (reward otomatis) dari KPI kehadiran. Dipakai badge di report.
@@ -252,7 +273,7 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
     let minDate = '9999-12-31';
 
     for (const record of attendanceRecords) {
-      const dKey = dateKeyForRecord(record);
+      const dKey = cachedRecordDateKey(record);
       if (dKey < minDate) minDate = dKey;
 
       const rows = grouped.get(record.staffId);
@@ -290,6 +311,9 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
     [canManage, branchStaff, activeUser.id],
   );
   const rangeRecords = useMemo(() => {
+    // Data rentang hanya dipakai tab Detail Absen; tab lain tidak perlu memfilter
+    // ribuan record setiap kali panel dirender.
+    if (tab !== 'HISTORY') return [];
     // Gunakan tanggal kalender (bukan UTC timestamp) saat menentukan rentang.
     const selected = new Date(`${attendanceDate}T00:00:00Z`);
     const weekStart = new Date(selected);
@@ -299,25 +323,48 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
     const weekStartKey = weekStart.toISOString().slice(0, 10);
     const weekEndKey = weekEnd.toISOString().slice(0, 10);
     return attendanceRecords.filter((record) => {
-      const recordDate = dateKeyForRecord(record);
+      const recordDate = cachedRecordDateKey(record);
       if (attendanceRange === 'MONTH') return recordDate.slice(0, 7) === attendanceMonth;
       if (attendanceRange === 'DATE') return recordDate === attendanceDate;
       return recordDate >= weekStartKey && recordDate < weekEndKey;
     });
-  }, [attendanceDate, attendanceMonth, attendanceRange, attendanceRecords]);
-  const rangeRecordIds = useMemo(() => new Set(rangeRecords.map((r) => r.id)), [rangeRecords]);
+  }, [tab, attendanceDate, attendanceMonth, attendanceRange, attendanceRecords]);
 
-  const monitoring = useMemo(() => ({
-    staff: visibleStaff.length,
-    present: new Set(rangeRecords.filter((record) => record.type === 'CLOCK_IN').map((record) => record.staffId)).size,
-    late: rangeRecords.filter((record) => record.type === 'CLOCK_IN' && record.status === 'LATE').length,
-    lateMinutes: rangeRecords.filter((record) => record.type === 'CLOCK_IN' && record.status === 'LATE').reduce((sum, record) => sum + (record.minutesLate || 0), 0),
-    pendingLeave: data.leaveRequests.filter((request) => request.status === 'PENDING').length,
-  }), [data.leaveRequests, rangeRecords, visibleStaff.length]);
+  const monitoring = useMemo(() => {
+    // Satu lintasan atas rangeRecords (sebelumnya filter+map diulang 3x).
+    const presentStaff = new Set<string>();
+    let late = 0;
+    let lateMinutes = 0;
+    for (const record of rangeRecords) {
+      if (record.type !== 'CLOCK_IN') continue;
+      presentStaff.add(record.staffId);
+      if (record.status === 'LATE') {
+        late += 1;
+        lateMinutes += Math.max(0, record.minutesLate || 0);
+      }
+    }
+    return {
+      staff: visibleStaff.length,
+      present: presentStaff.size,
+      late,
+      lateMinutes,
+      pendingLeave: data.leaveRequests.filter((request) => request.status === 'PENDING').length,
+    };
+  }, [data.leaveRequests, rangeRecords, visibleStaff.length]);
 
   const matrixDays = useMemo(() => {
     const [year, month] = attendanceMonth.split('-').map(Number);
     return Array.from({ length: new Date(year, month, 0).getDate() }, (_, index) => index + 1);
+  }, [attendanceMonth]);
+
+  // Hari-dalam-minggu per tanggal dihitung sekali per bulan, bukan new Date()
+  // untuk setiap sel (staff × hari) saat matriks dibangun.
+  const dayOfWeekByDay = useMemo(() => {
+    const [year, month] = attendanceMonth.split('-').map(Number);
+    const map = new Map<number, number>();
+    const totalDays = new Date(year, month, 0).getDate();
+    for (let day = 1; day <= totalDays; day += 1) map.set(day, new Date(year, month - 1, day).getDay());
+    return map;
   }, [attendanceMonth]);
 
   // ── Status harian & KPI ──────────────────────────────────────────────────────
@@ -351,6 +398,10 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
   // Precompute Matriks 1 Bulan + KPI Kehadiran sekaligus dalam satu pass O(Staff × 31)
   // dengan lookup Map O(1), sehingga scroll vertikal halaman 100% bebas beban komputasi.
   const { matrixRows, staffKpis } = useMemo(() => {
+    // Matriks & KPI hanya dirender di tab Detail Absen. Saat pengguna berada di
+    // Jadwal Shift / Izin & Kasbon / Payroll, jangan buang waktu membangun 31
+    // hari × N staff sel yang tidak dilihat.
+    const matrixStaff = tab === 'HISTORY' ? visibleStaff : [];
     const evalDay = (staff: UserAccount, dateKey: string): {
       code: DayCode; minutesLate: number; workMinutes: number; clockInMin: number | null; leaveType?: string;
     } => {
@@ -370,7 +421,7 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
         const firstClockIn = clockIns[0];
         const lateClockIns = clockIns.filter((record) => record.status === 'LATE');
         const minutesLate = lateClockIns.reduce((sum, record) => sum + Math.max(0, record.minutesLate || 0), 0);
-        const clockInMin = clockMinuteInTimeZone(firstClockIn.timestamp, firstClockIn.timeZone);
+        const clockInMin = cachedRecordClockMinute(firstClockIn);
         if (lateClockIns.length) return { code: 'LATE', minutesLate, workMinutes, clockInMin };
         if (openClockIn) return { code: 'OPEN', minutesLate: 0, workMinutes, clockInMin };
         return { code: 'PRESENT', minutesLate: 0, workMinutes, clockInMin };
@@ -378,7 +429,7 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
       const staffLeaves = approvedLeavesByStaff.get(staff.id);
       const matchedLeave = staffLeaves?.find((r) => r.start_date <= dateKey && dateKey <= r.end_date);
       if (matchedLeave) return { code: 'LEAVE', minutesLate: 0, workMinutes: 0, clockInMin: null, leaveType: matchedLeave.leave_type };
-      const dow = new Date(`${dateKey}T00:00:00`).getDay();
+      const dow = dayOfWeekByDay.get(Number(dateKey.slice(-2))) ?? 0;
       const staffWorkDays = Array.isArray(staff.workDays) && staff.workDays.length ? staff.workDays : workingDaysConfig;
       if (!staffWorkDays.includes(dow)) return { code: 'OFF', minutesLate: 0, workMinutes: 0, clockInMin: null };
       if (dateKey >= todayKey) return { code: 'UPCOMING', minutesLate: 0, workMinutes: 0, clockInMin: null };
@@ -392,7 +443,7 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
       cells: Array<{ day: number; dateKey: string; label: string; tone: string; title: string }>;
     }> = [];
 
-    const kpis = visibleStaff.map((staff) => {
+    const kpis = matrixStaff.map((staff) => {
       let onTime = 0, late = 0, leaveDays = 0, absent = 0, offDays = 0, lateMinutes = 0, workMinutes = 0;
       const clockInMins: number[] = [];
       const cells = matrixDays.map((day) => {
@@ -425,7 +476,28 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
     });
 
     return { matrixRows: rows, staffKpis: kpis };
-  }, [visibleStaff, matrixDays, attendanceMonth, recordsByStaffAndDate, approvedLeavesByStaff, workingDaysConfig, todayKey, trackingStart, CELL_STYLE]);
+  }, [tab, visibleStaff, matrixDays, dayOfWeekByDay, attendanceMonth, recordsByStaffAndDate, approvedLeavesByStaff, workingDaysConfig, todayKey, trackingStart, CELL_STYLE]);
+
+  // Ringkasan per staff dihitung SEKALI dalam satu lintasan (bukan filter +
+  // sort + find untuk tiap kartu pada setiap render). Kartu memakai lookup O(1).
+  const staffSummaryById = useMemo(() => {
+    const map = new Map<string, { presentCount: number; last?: AttendanceRecord }>();
+    for (const record of rangeRecords) {
+      const current = map.get(record.staffId) || { presentCount: 0 };
+      if (record.type === 'CLOCK_IN') current.presentCount += 1;
+      const previousLast = current.last;
+      if (!previousLast || +new Date(record.timestamp) > +new Date(previousLast.timestamp)) {
+        current.last = record;
+      }
+      map.set(record.staffId, current);
+    }
+    return map;
+  }, [rangeRecords]);
+
+  const kpiByStaffId = useMemo(
+    () => new Map(staffKpis.map((kpi) => [kpi.staff.id, kpi])),
+    [staffKpis],
+  );
 
   const saveHrPolicy = async () => {
     if (scopeAll) { onShowToast('Mode Konsolidasi', 'Pindah ke OUTLET INI untuk mengubah kebijakan HR.'); return; }
@@ -608,14 +680,14 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
 
     // Hitung menit terlambat dari attendance bulan terpilih
     const staffRecords = (recordsByStaff.get(staff.id) || []).filter((r) => {
-      return dateKeyForRecord(r).slice(0, 7) === period;
+      return cachedRecordDateKey(r).slice(0, 7) === period;
     });
     const lateMinutes = staffRecords
       .filter((r) => r.type === 'CLOCK_IN' && r.status === 'LATE')
       .reduce((sum, record) => sum + Math.max(0, record.minutesLate || 0), 0);
     const attendanceCount = new Set(staffRecords
       .filter((record) => record.type === 'CLOCK_IN')
-      .map(dateKeyForRecord)).size;
+      .map(cachedRecordDateKey)).size;
 
     // Kasbon yang dipotong bulan ini
     const kasbonDeduction = (data.kasbonRecords || [])
@@ -684,7 +756,15 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
   };
 
   const visibleLeaves = canManage ? data.leaveRequests : data.leaveRequests.filter((item) => item.user_id === activeUser.id);
-  const detailRecords = detailStaff ? (recordsByStaff.get(detailStaff.id) || []).filter((record) => !detailDateKey || dateKeyForRecord(record) === detailDateKey).slice().sort((a, b) => +new Date(b.timestamp) - +new Date(a.timestamp)) : [];
+  const detailRecords = useMemo(
+    () => (detailStaff
+      ? (recordsByStaff.get(detailStaff.id) || [])
+        .filter((record) => !detailDateKey || cachedRecordDateKey(record) === detailDateKey)
+        .slice()
+        .sort((a, b) => +new Date(b.timestamp) - +new Date(a.timestamp))
+      : []),
+    [detailStaff, detailDateKey, recordsByStaff],
+  );
 
   return (
     <section className="ui-panel mt-5 p-4 md:mt-6 md:p-6">
@@ -872,10 +952,10 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
 
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {visibleStaff.map((staff) => {
-            const records = (recordsByStaff.get(staff.id) || []).filter((record) => rangeRecordIds.has(record.id));
-            const last = records.slice().sort((a, b) => +new Date(b.timestamp) - +new Date(a.timestamp))[0];
-            const kpi = staffKpis.find((k) => k.staff.id === staff.id);
-            return <button key={staff.id} type="button" onClick={() => setDetailStaff(staff)} className="ui-card ui-card-interactive flex items-center gap-3 p-4 text-left"><div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--primary-soft)] font-extrabold text-[var(--primary-text)]">{staff.name.slice(0, 2).toUpperCase()}</div><div className="min-w-0 flex-1"><div className="flex items-center gap-1.5"><p className="truncate text-sm font-bold text-[var(--text-primary)]">{staff.name}</p>{kpi && <span className={`shrink-0 rounded-full px-2 py-0.5 text-[8.5px] font-extrabold uppercase tracking-wider ${kpi.status.tone}`}>{kpi.status.label}</span>}</div><p className="mt-0.5 text-[11px] font-medium text-[var(--text-tertiary)]">{staff.role} · {records.filter((record) => record.type === 'CLOCK_IN').length} hari hadir</p><p className={`mt-1 truncate text-[11px] font-semibold ${last ? 'text-[var(--primary-text)]' : 'text-[var(--text-tertiary)]'}`}>{last ? `${last.type.replace('_', ' ')} · ${new Date(last.timestamp).toLocaleString('id-ID')}` : 'Belum ada presensi pada periode'}</p></div><ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" /></button>;
+            const summary = staffSummaryById.get(staff.id);
+            const last = summary?.last;
+            const kpi = kpiByStaffId.get(staff.id);
+            return <button key={staff.id} type="button" onClick={() => setDetailStaff(staff)} className="ui-card ui-card-interactive flex items-center gap-3 p-4 text-left"><div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--primary-soft)] font-extrabold text-[var(--primary-text)]">{staff.name.slice(0, 2).toUpperCase()}</div><div className="min-w-0 flex-1"><div className="flex items-center gap-1.5"><p className="truncate text-sm font-bold text-[var(--text-primary)]">{staff.name}</p>{kpi && <span className={`shrink-0 rounded-full px-2 py-0.5 text-[8.5px] font-extrabold uppercase tracking-wider ${kpi.status.tone}`}>{kpi.status.label}</span>}</div><p className="mt-0.5 text-[11px] font-medium text-[var(--text-tertiary)]">{staff.role} · {summary?.presentCount || 0} hari hadir</p><p className={`mt-1 truncate text-[11px] font-semibold ${last ? 'text-[var(--primary-text)]' : 'text-[var(--text-tertiary)]'}`}>{last ? `${last.type.replace('_', ' ')} · ${new Date(last.timestamp).toLocaleString('id-ID')}` : 'Belum ada presensi pada periode'}</p></div><ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" /></button>;
           })}
         </div>
       </div>}

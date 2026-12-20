@@ -46,7 +46,11 @@ const effectiveWorkDays = (staff: UserAccount, profile: RestaurantProfile): numb
 /**
  * Jam berjalan dipisahkan ke komponen memo sendiri supaya detak 1 detik TIDAK
  * me-rerender seluruh halaman Presensi & matriks ribuan sel saat sedang di-scroll.
+ * Formatter di-cache sekali agar tidak membuat Intl baru setiap detik.
  */
+const liveClockTimeFormatter = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const liveClockDateFormatter = new Intl.DateTimeFormat('id-ID', { weekday: 'long', day: 'numeric', month: 'short' });
+
 const LiveAttendanceClock = React.memo(({ branchName }: { branchName: string }) => {
   const [nowTs, setNowTs] = useState(() => new Date());
   useEffect(() => {
@@ -60,10 +64,10 @@ const LiveAttendanceClock = React.memo(({ branchName }: { branchName: string }) 
       </span>
       <div className="ml-auto text-right sm:ml-0">
         <p className="font-mono text-base font-extrabold leading-none tracking-tight text-[var(--text-primary)] tabular-nums sm:text-lg">
-          {nowTs.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+          {liveClockTimeFormatter.format(nowTs)}
         </p>
         <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-tertiary)]">
-          {nowTs.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short' })} · {branchName}
+          {liveClockDateFormatter.format(nowTs)} · {branchName}
         </p>
       </div>
     </div>
