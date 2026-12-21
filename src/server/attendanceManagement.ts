@@ -247,7 +247,8 @@ export async function handleAttendanceRequest(
 
       // Rencana hari ini lintas cabang (karyawan bisa 3 lokasi) + sesi yang
       // sudah tercatat hari itu, agar layar absensi menampilkan timeline utuh.
-      const [planResult, daySessionsResult, rulesResult] = await Promise.all([
+      const workDateWeekday = new Date(`${workDate}T12:00:00Z`).getUTCDay();
+      const [planResult, legacyPlanResult, daySessionsResult, rulesResult] = await Promise.all([
         admin
           .from('staff_shift_assignments')
           .select('id,branch_id,label,starts_at,ends_at,status')
@@ -255,6 +256,14 @@ export async function handleAttendanceRequest(
           .eq('work_date', workDate)
           .in('status', ['SCHEDULED', 'SWAPPED'])
           .order('starts_at', { ascending: true }),
+        // Fallback jadwal absen dari pengaturan karyawan (staff_schedules mingguan:
+        // shiftStart/shiftEnd/workDays) bila HR belum mengisi Jadwal Shift per tanggal.
+        admin
+          .from('staff_schedules')
+          .select('id,branch_id,starts_at,ends_at')
+          .eq('user_id', userId)
+          .eq('weekday', workDateWeekday)
+          .is('effective_date', null),
         admin
           .from('attendance_sessions')
           .select('id,clock_in_at,clock_out_at,branch_in,branch_out,location_in,location_out,status,minutes_late')
@@ -264,8 +273,30 @@ export async function handleAttendanceRequest(
           .order('clock_in_at', { ascending: true }),
         admin.from('branch_hr_config').select('schedule_rules').eq('branch_id', await resolveHrBranchId(admin, profile.tenant_id, payload.branchId)).maybeSingle(),
       ]);
+      const shiftLabelFor = (startsAt: string) => {
+        const hour = Number(String(startsAt || '').split(':')[0]);
+        return hour < 11 ? 'PAGI' : hour < 15 ? 'SIANG' : 'SORE';
+      };
+      const explicitPlans = planResult.data || [];
+      // Jadwal mingguan biasanya disalin ke setiap cabang tempat staf menjadi
+      // anggota; untuk konteks layar absen cabang ini, tampilkan satu rencana
+      // (cabang aktif lebih diutamakan) agar tidak muncul duplikat.
+      const legacyRowsAll = legacyPlanResult.data || [];
+      const legacyPreferred = legacyRowsAll.filter((row: any) => row.branch_id === payload.branchId);
+      const legacyRows = legacyPreferred.length ? legacyPreferred : legacyRowsAll;
+      const legacyPlans = explicitPlans.length === 0
+        ? legacyRows.map((row: any) => ({
+            id: `legacy-${row.id}`,
+            branch_id: row.branch_id,
+            label: shiftLabelFor(row.starts_at),
+            starts_at: String(row.starts_at).slice(0, 5),
+            ends_at: String(row.ends_at).slice(0, 5),
+            status: 'SCHEDULED',
+          }))
+        : [];
+      const effectivePlans = explicitPlans.length ? explicitPlans : legacyPlans;
       const involvedBranchIds = [...new Set([
-        ...(planResult.data || []).map((row: any) => row.branch_id),
+        ...effectivePlans.map((row: any) => row.branch_id),
         ...(daySessionsResult.data || []).flatMap((row: any) => [row.branch_in, row.branch_out]),
         sessionResult.data?.[0]?.branch_in,
       ].filter(Boolean))];
@@ -278,7 +309,7 @@ export async function handleAttendanceRequest(
       if (openSession?.branch_in) {
         openSession = { ...openSession, branchName: branchNames.get(String(openSession.branch_in)) || null };
       }
-      const dayPlans = (planResult.data || []).map((row: any) => ({
+      const dayPlans = effectivePlans.map((row: any) => ({
         id: row.id,
         branchId: row.branch_id,
         branchName: branchNames.get(row.branch_id) || null,
@@ -287,6 +318,12 @@ export async function handleAttendanceRequest(
         endsAt: row.ends_at,
         status: row.status,
       }));
+      // assignment untuk layar absensi: utamakan assignment per tanggal; jika
+      // tidak ada, pakai jadwal dari pengaturan karyawan (legacy plan).
+      const assignmentForToday = (assignmentResult.error ? null : assignmentResult.data)
+        || effectivePlans.find((row: any) => row.branch_id === payload.branchId)
+        || effectivePlans[0]
+        || null;
       const todaySessions = (daySessionsResult.data || []).map((row: any) => ({
         id: row.id,
         clockInAt: row.clock_in_at,
@@ -317,7 +354,7 @@ export async function handleAttendanceRequest(
             ),
             locationsReady: !locationResult.error,
             openSession,
-            assignment: assignmentResult.error ? null : (assignmentResult.data || null),
+            assignment: assignmentForToday,
             branchName: branch.name,
             dayPlans,
             todaySessions,

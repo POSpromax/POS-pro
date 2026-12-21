@@ -8,6 +8,7 @@ import {
   acknowledgeDisciplineWarning, issueDisciplineWarning, updateDisciplineWarning,
 } from '../../services/hrService';
 import { listCloudAttendance } from '../../services/attendanceService';
+import type { ShiftAssignment } from '../../services/scheduleService';
 import {
   DEFAULT_DISCIPLINE_RULES, DISCIPLINE_RULE_LABEL, describeDisciplineTrigger, evaluateStaffDiscipline,
   normalizeDisciplineRules, type DisciplineEvaluation, type DisciplineLevelAction, type DisciplineRules,
@@ -24,6 +25,10 @@ interface DisciplinePanelProps {
   workingDays: number[];
   canManage: boolean;
   currentBranch: Branch;
+  /** Jadwal per tanggal bulan terpilih (bila sudah dimuat) → menentukan hari kerja vs OFF. */
+  scheduleAssignments?: ShiftAssignment[];
+  /** true setelah jadwal bulan terpilih selesai dimuat (auto-terbit menunggu ini). */
+  scheduleReady?: boolean;
   onSaveRules: (rules: DisciplineRules) => Promise<void>;
   onRefresh: () => Promise<void> | void;
   onShowToast: (title: string, message: string) => void;
@@ -62,7 +67,7 @@ const Toggle = ({ checked, onChange, label, hint }: { checked: boolean; onChange
 
 export const DisciplinePanel: React.FC<DisciplinePanelProps> = ({
   activeUser, staffAccounts, attendanceRecords, leaveRequests, warnings, disciplineReady, rules,
-  workingDays, canManage, currentBranch, onSaveRules, onRefresh, onShowToast,
+  workingDays, canManage, currentBranch, scheduleAssignments = [], scheduleReady = true, onSaveRules, onRefresh, onShowToast,
 }) => {
   const liveRules = useMemo(() => normalizeDisciplineRules(rules), [rules]);
   const [draft, setDraft] = useState<DisciplineRules>(() => normalizeDisciplineRules(rules));
@@ -155,8 +160,9 @@ export const DisciplinePanel: React.FC<DisciplinePanelProps> = ({
       joinDate: staff.joinDate || null,
       trackingStart,
       rules: liveRules,
+      assignments: scheduleAssignments,
     }));
-  }, [canManage, evaluationStaff, month, todayKey, recordsByStaff, leaveRequests, workingDays, trackingStart, liveRules]);
+  }, [canManage, evaluationStaff, month, todayKey, recordsByStaff, leaveRequests, workingDays, trackingStart, liveRules, scheduleAssignments]);
 
   const evaluationByStaff = useMemo(
     () => new Map(evaluations.map((item) => [item.staffId, item])),
@@ -253,14 +259,14 @@ export const DisciplinePanel: React.FC<DisciplinePanelProps> = ({
     // selesai dimuat. Bulan lama/ belum lengkap harus diterbitkan manual agar
     // tidak salah menuduh karyawan karena data terpotong.
     if (!canManage || !disciplineReady || !liveRules.enabled || !liveRules.autoWarn) return;
-    if (loadingMonth || monthLoadFailed || loadedMonth !== month || month !== currentMonth) return;
+    if (loadingMonth || monthLoadFailed || loadedMonth !== month || month !== currentMonth || !scheduleReady) return;
     if (pendingEvaluations.length === 0) return;
     const key = `${month}:${pendingEvaluations.map((item) => warningKey(item.staffId, month, item.suggestedLevel)).join('|')}`;
     if (autoRunKeyRef.current === key) return;
     autoRunKeyRef.current = key;
     void issueAllPending(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canManage, disciplineReady, liveRules.enabled, liveRules.autoWarn, month, currentMonth, loadingMonth, monthLoadFailed, loadedMonth, pendingEvaluations.length]);
+  }, [canManage, disciplineReady, liveRules.enabled, liveRules.autoWarn, month, currentMonth, loadingMonth, monthLoadFailed, loadedMonth, scheduleReady, pendingEvaluations.length]);
 
   const saveRules = async () => {
     setSaving(true);
@@ -547,6 +553,7 @@ export const DisciplinePanel: React.FC<DisciplinePanelProps> = ({
             <p className="mt-2 text-[9.5px] font-semibold leading-snug text-[var(--text-tertiary)]">
               KPI: skor 100 − (4×telat) − (menit telat/10) − (12×alpha) − (6×lupa clock-out). Level tertinggi yang memenuhi ambang dipakai untuk peringatan.
               {loadingMonth || loadedMonth !== month ? ' Memuat data absensi bulan ini…' : ''}
+              {!scheduleReady ? ' Memuat jadwal shift bulan ini…' : ''}
               {monthLoadFailed ? ' Data absensi bulan ini gagal dimuat — evaluasi memakai data yang tersedia (30 hari terakhir). Coba Segarkan.' : ''}
             </p>
           </div>

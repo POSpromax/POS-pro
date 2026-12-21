@@ -240,6 +240,8 @@ export interface EvaluateDisciplineParams {
   joinDate?: string | null;
   trackingStart?: string | null;
   rules: DisciplineRules;
+  /** Jadwal per tanggal (067): bila ada, menggantikan pola hari kerja mingguan. */
+  assignments?: Array<{ user_id?: string; work_date?: string; status?: string }>;
 }
 
 const monthLabel = (month: string) => {
@@ -263,6 +265,17 @@ export const evaluateStaffDiscipline = (params: EvaluateDisciplineParams): Disci
     const list = recordsByDate.get(key);
     if (list) list.push(record);
     else recordsByDate.set(key, [record]);
+  }
+
+  // Jadwal per tanggal (bila diisi HR) menentukan hari kerja/OFF sebenarnya;
+  // fallback ke pola mingguan pengaturan karyawan (workDays) untuk hari tanpa
+  // assignment. OFF/CANCELLED tidak dihitung alpha; shift di hari libur tetap
+  // dihitung sebagai hari kerja terjadwal.
+  const assignmentStatusByDate = new Map<string, string>();
+  for (const assignment of params.assignments || []) {
+    if (assignment.user_id && assignment.user_id !== params.staffId) continue;
+    if (!assignment.work_date || !assignment.work_date.startsWith(`${params.month}-`)) continue;
+    assignmentStatusByDate.set(assignment.work_date, String(assignment.status || 'SCHEDULED').toUpperCase());
   }
 
   let lateCount = 0;
@@ -290,8 +303,11 @@ export const evaluateStaffDiscipline = (params: EvaluateDisciplineParams): Disci
     }
     const coveredByLeave = approvedLeaves.some((leave) => leave.start_date <= dateKey && dateKey <= leave.end_date);
     if (coveredByLeave) continue;
-    const dow = new Date(`${dateKey}T00:00:00`).getDay();
-    if (!workDays.includes(dow)) continue;
+    const explicitStatus = assignmentStatusByDate.get(dateKey);
+    const scheduledOnDay = explicitStatus !== undefined
+      ? explicitStatus !== 'OFF' && explicitStatus !== 'CANCELLED'
+      : workDays.includes(new Date(`${dateKey}T00:00:00`).getDay());
+    if (!scheduledOnDay) continue;
     scheduledDays += 1;
     if (dateKey >= params.todayKey) continue;
     if (trackingStart && dateKey < trackingStart) continue;

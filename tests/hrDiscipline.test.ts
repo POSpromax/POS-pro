@@ -100,6 +100,38 @@ test('aturan dinonaktifkan → tidak ada peringatan', () => {
   assert.notEqual(result.kpi.tone, 'bad');
 });
 
+test('jadwal per tanggal menentukan hari kerja vs OFF untuk alpha', () => {
+  // Selasa (hari kerja pengaturan): 1, 8, 15 Des. 1 & 8 dijadwalkan OFF,
+  // 15 tetap masuk; plus shift tambahan di Rabu 3 Des (di luar workDays).
+  const result = evaluateStaffDiscipline(base({
+    staffWorkDays: [2],
+    workingDays: [2],
+    assignments: [
+      { user_id: 'u1', work_date: '2026-12-01', status: 'OFF' },
+      { user_id: 'u1', work_date: '2026-12-08', status: 'OFF' },
+      { user_id: 'u1', work_date: '2026-12-15', status: 'SCHEDULED' },
+      { user_id: 'u1', work_date: '2026-12-03', status: 'SCHEDULED' },
+    ],
+  }));
+  assert.equal(result.metrics.absentCount, 2); // 15 Des + 3 Des
+  assert.equal(result.suggestedLevel, 2);
+});
+
+test('jadwal per tanggal menimpa pola mingguan: hari libur yang dijadwalkan tetap dihitung', () => {
+  const result = evaluateStaffDiscipline(base({
+    staffWorkDays: [2],
+    workingDays: [2],
+    assignments: [
+      { user_id: 'u1', work_date: '2026-12-01', status: 'OFF' },
+      { user_id: 'u1', work_date: '2026-12-08', status: 'OFF' },
+      { user_id: 'u1', work_date: '2026-12-15', status: 'OFF' },
+      { user_id: 'u1', work_date: '2026-12-03', status: 'SCHEDULED' }, // Kamis, di luar workDays
+    ],
+  }));
+  assert.equal(result.metrics.absentCount, 1);
+  assert.equal(result.suggestedLevel, 1);
+});
+
 test('metrik telat dalam menit dapat menjadi pemicu sendiri', () => {
   const custom: DisciplineRules = normalizeDisciplineRules({
     ...DEFAULT_DISCIPLINE_RULES,
