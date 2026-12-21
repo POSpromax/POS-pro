@@ -127,7 +127,7 @@ export const SuperOwnerDashboardView: React.FC<SuperOwnerDashboardViewProps> = (
   };
 
   return (
-    <div className="ui-surface flex-1 overflow-y-auto font-sans select-none" style={{ padding: '20px 20px 32px' }}>
+    <div className="ui-surface flex-1 overflow-y-auto font-sans select-none px-4 pb-28 pt-4 sm:px-5 sm:pt-5 md:pb-8">
 
       {/* ── PAGE HEADER ─────────────────────────────────────── */}
       <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -158,19 +158,65 @@ export const SuperOwnerDashboardView: React.FC<SuperOwnerDashboardViewProps> = (
         </div>
       </div>
 
+      {/* ── VIEW MODE TOGGLE + OUTLET FILTER (di atas KPI agar selalu terlihat) ── */}
+      <div className="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        {/* Segmented tabs — orange variant for dashboard */}
+        <div className="ui-tabs ui-tabs-orange">
+          <button
+            type="button"
+            onClick={() => setViewMode('COMBINED')}
+            aria-pressed={viewMode === 'COMBINED'}
+            className={`ui-tab flex items-center gap-1.5${viewMode === 'COMBINED' ? ' ui-tab-active' : ''}`}
+          >
+            <Layers className="h-3 w-3" />
+            Gabungan
+          </button>
+          <button
+            type="button"
+            onClick={() => { setViewMode('PER_OUTLET'); if (!selectedOutletId) setSelectedOutletId(currentBranch.id); }}
+            aria-pressed={viewMode === 'PER_OUTLET'}
+            className={`ui-tab flex items-center gap-1.5${viewMode === 'PER_OUTLET' ? ' ui-tab-active' : ''}`}
+          >
+            <BarChart3 className="h-3 w-3" />
+            Per Outlet
+          </button>
+        </div>
+
+        {/* Outlet chips — only in PER_OUTLET mode */}
+        {viewMode === 'PER_OUTLET' && (
+          <div className="flex items-center gap-2 overflow-x-auto scrollbar-none">
+            {branches.map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => setSelectedOutletId(b.id)}
+                aria-pressed={selectedOutletId === b.id}
+                className={`whitespace-nowrap rounded-full border px-3 py-1.5 text-[11px] font-bold transition cursor-pointer ${
+                  selectedOutletId === b.id
+                    ? 'border-[var(--primary-border)] bg-[var(--primary-soft)] text-[var(--primary-text)]'
+                    : 'border-[var(--panel-border)] bg-white text-[var(--text-secondary)] hover:border-[var(--panel-border-strong)]'
+                }`}
+              >
+                {b.name.replace('Bakso Ujo - ', '')}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* ── TOP KPI ROW ─────────────────────────────────────── */}
       {/* Hero card (orange gradient) + 3 white stat cards, Salesify-style  */}
-      <div className="mb-5 grid gap-3 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-5 grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
         {/* Hero: Total Omset */}
-        <div className="ui-card-feature sm:col-span-2 xl:col-span-1 flex flex-col justify-between gap-3" style={{ padding: '20px 22px', minHeight: '130px' }}>
+        <div className="ui-card-feature flex min-w-0 flex-col justify-between gap-3" style={{ padding: '18px 20px', minHeight: '130px' }}>
           <div className="flex items-center justify-between">
             <p className="ui-stat-label">Omset Hari Ini</p>
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/20">
               <DollarSign className="h-4 w-4 text-white" />
             </div>
           </div>
-          <div>
-            <p className="ui-stat-value" style={{ fontSize: '26px' }}>
+          <div className="min-w-0">
+            <p className="ui-stat-value break-words" style={{ fontSize: 'clamp(22px, 2.1vw, 30px)', lineHeight: 1.15 }} title={`Rp ${totalOmset.toLocaleString('id-ID')}`}>
               Rp {totalOmset.toLocaleString('id-ID')}
             </p>
             <div className="mt-2 flex items-center gap-1.5">
@@ -231,46 +277,6 @@ export const SuperOwnerDashboardView: React.FC<SuperOwnerDashboardViewProps> = (
         </div>
       </div>
 
-      {/* ── VIEW MODE TOGGLE + OUTLET FILTER ────────────────── */}
-      <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        {/* Segmented tabs — orange variant for dashboard */}
-        <div className="ui-tabs ui-tabs-orange">
-          <button
-            onClick={() => setViewMode('COMBINED')}
-            className={`ui-tab flex items-center gap-1.5${viewMode === 'COMBINED' ? ' ui-tab-active' : ''}`}
-          >
-            <Layers className="h-3 w-3" />
-            Gabungan
-          </button>
-          <button
-            onClick={() => { setViewMode('PER_OUTLET'); if (!selectedOutletId) setSelectedOutletId(currentBranch.id); }}
-            className={`ui-tab flex items-center gap-1.5${viewMode === 'PER_OUTLET' ? ' ui-tab-active' : ''}`}
-          >
-            <BarChart3 className="h-3 w-3" />
-            Per Outlet
-          </button>
-        </div>
-
-        {/* Outlet chips — only in PER_OUTLET mode */}
-        {viewMode === 'PER_OUTLET' && (
-          <div className="flex items-center gap-2 overflow-x-auto scrollbar-none">
-            {branches.map((b) => (
-              <button
-                key={b.id}
-                onClick={() => setSelectedOutletId(b.id)}
-                className={`whitespace-nowrap rounded-full border px-3 py-1.5 text-[11px] font-bold transition cursor-pointer ${
-                  selectedOutletId === b.id
-                    ? 'border-[var(--primary-border)] bg-[var(--primary-soft)] text-[var(--primary-text)]'
-                    : 'border-[var(--panel-border)] bg-white text-[var(--text-secondary)] hover:border-[var(--panel-border-strong)]'
-                }`}
-              >
-                {b.name.replace('Bakso Ujo - ', '')}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
       {/* ── PER-OUTLET COMPARISON TABLE ─────────────────────── */}
       {viewMode === 'PER_OUTLET' && (
         <div className="ui-card mb-5" style={{ padding: '20px 22px' }}>
@@ -307,7 +313,7 @@ export const SuperOwnerDashboardView: React.FC<SuperOwnerDashboardViewProps> = (
                         cursor: 'pointer',
                         background: isActive ? 'var(--primary-soft)' : undefined,
                       }}
-                      className="transition-colors hover:bg-[var(--surface-secondary)]"
+                      className="cursor-pointer transition-colors hover:bg-[var(--surface-secondary)]"
                     >
                       <td className="py-2.5 px-2">
                         <div className="flex items-center gap-2">
@@ -342,7 +348,7 @@ export const SuperOwnerDashboardView: React.FC<SuperOwnerDashboardViewProps> = (
       )}
 
       {/* ── MAIN CONTENT GRID: Navigation + Branch Status ───── */}
-      <div className="mb-5 grid gap-4 xl:grid-cols-[1fr_1.3fr]">
+      <div className="mb-5 grid gap-4 lg:grid-cols-[1fr_1.3fr]">
 
         {/* LEFT: Owner Navigation */}
         <div className="ui-card" style={{ padding: '20px 22px' }}>
@@ -366,10 +372,8 @@ export const SuperOwnerDashboardView: React.FC<SuperOwnerDashboardViewProps> = (
                   key={card.title}
                   type="button"
                   onClick={() => card.tab === '__add' ? setIsAddModalOpen(true) : onNavigateTab(card.tab)}
-                  className="group flex w-full items-start gap-3 rounded-xl border text-left transition cursor-pointer active:scale-[0.99]"
-                  style={{ padding: '12px 14px', borderColor: 'var(--panel-border)', background: 'var(--surface-secondary)' }}
-                  onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.borderColor = 'var(--primary)'; (e.currentTarget as HTMLElement).style.background = 'var(--surface-card)'; }}
-                  onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.borderColor = 'var(--panel-border)'; (e.currentTarget as HTMLElement).style.background = 'var(--surface-secondary)'; }}
+                  className="group flex w-full items-start gap-3 rounded-xl border border-[var(--panel-border)] bg-[var(--surface-secondary)] text-left transition-colors duration-150 cursor-pointer active:scale-[0.99] hover:border-[var(--primary)] hover:bg-[var(--surface-card)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]/30"
+                  style={{ padding: '12px 14px' }}
                 >
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl" style={{ background: 'var(--primary)', color: '#fff' }}>
                     <Icon className="h-4 w-4" />

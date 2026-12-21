@@ -303,9 +303,31 @@ if (typeof window !== 'undefined' && !cloudReadiness.supabase && demoModeAllowed
 }
 
 const RouteFallback = () => (
-  <div className="flex flex-1 items-center justify-center bg-[#f5f5f4] text-sm font-bold text-stone-500">
-    <span className="mr-3 h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-emerald-600" />
-    Memuat modul…
+  <div className="flex-1 overflow-hidden bg-[#f5f5f4] p-4 sm:p-5" aria-busy="true" aria-label="Memuat modul">
+    <span className="sr-only">Memuat modul…</span>
+    <div className="mb-5 flex items-end justify-between gap-3">
+      <div className="w-full max-w-md space-y-2">
+        <div className="h-2.5 w-24 animate-pulse rounded-full bg-slate-200" />
+        <div className="h-7 w-56 max-w-[70%] animate-pulse rounded-lg bg-slate-200" />
+        <div className="h-3 w-80 max-w-full animate-pulse rounded-full bg-slate-100" />
+      </div>
+      <div className="hidden shrink-0 gap-2 sm:flex">
+        <div className="h-10 w-24 animate-pulse rounded-xl bg-white ring-1 ring-slate-200" />
+        <div className="h-10 w-32 animate-pulse rounded-xl bg-slate-200" />
+      </div>
+    </div>
+    <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {[0, 1, 2, 3].map((item) => (
+        <div
+          key={item}
+          className={`min-h-[130px] animate-pulse rounded-2xl border border-slate-200 ${item === 0 ? 'bg-emerald-900/10' : 'bg-white'}`}
+        />
+      ))}
+    </div>
+    <div className="grid gap-4 lg:grid-cols-[1fr_1.3fr]">
+      <div className="min-h-[260px] animate-pulse rounded-2xl border border-slate-200 bg-white" />
+      <div className="min-h-[260px] animate-pulse rounded-2xl border border-slate-200 bg-white" />
+    </div>
   </div>
 );
 
@@ -371,9 +393,9 @@ const AudioUnlockPill: React.FC<{ enabled: boolean }> = ({ enabled }) => {
     <button
       type="button"
       onClick={() => { unlockAudioNow(); playSelfOrderAlertSound('Customer Order', false); }}
-      className="fixed bottom-24 left-1/2 z-[80] -translate-x-1/2 animate-pulse rounded-full bg-amber-500 px-5 py-3 text-sm font-black text-white shadow-[0_12px_32px_rgba(245,158,11,.45)] ring-4 ring-amber-200"
+      className="fixed bottom-24 left-1/2 z-[80] flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-2xl border border-amber-300 bg-white/95 px-4 py-2.5 text-[12px] font-extrabold text-amber-900 shadow-[0_12px_32px_rgba(245,158,11,.22)] backdrop-blur animate-fadeIn"
     >
-      🔔 Ketuk untuk mengaktifkan suara notifikasi pesanan
+      <span aria-hidden="true">🔔</span> Ketuk untuk mengaktifkan suara notifikasi pesanan
     </button>
   );
 };
@@ -3051,7 +3073,9 @@ export default function App() {
   return (
     <div className="app-shell flex h-screen h-[100dvh] w-full overflow-hidden font-sans antialiased">
       <PWAUpdatePrompt />
-      <AudioUnlockPill enabled={profile.soundNotificationsEnabled !== false} />
+      {/* Suara notifikasi hanya relevan di portal kasir/KDS; jangan menutupi
+          dashboard/konfigurasi owner dengan pill yang berkedip terus. */}
+      <AudioUnlockPill enabled={profile.soundNotificationsEnabled !== false && systemPortal === 'KASIR'} />
       {toastNotification && (
         // Ditaruh di tengah bawah: tombol aksi kasir ada di sisi bawah layar,
         // notifikasi di pojok atas terlalu jauh dari pandangan dan terlewat.

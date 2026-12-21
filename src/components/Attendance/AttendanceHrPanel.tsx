@@ -555,7 +555,10 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
       if (!staffWorkDays.includes(dow)) return null;
       const startsAt = String(staff.shiftStart || '').slice(0, 5);
       const endsAt = String(staff.shiftEnd || '').slice(0, 5);
-      const scheduledBranchIds = staff.branchIds?.length ? staff.branchIds : [currentBranch.id];
+      // Abaikan id cabang lama/tak dikenal (mis. data lama) agar sel tidak
+      // menampilkan kode acak; pakai cabang aktif sebagai fallback.
+      const knownBranches = (staff.branchIds || []).filter((branchId) => branchLabelById.has(branchId));
+      const scheduledBranchIds = knownBranches.length ? knownBranches : [currentBranch.id];
       return {
         label: startsAt ? shiftLabelFromTimes(startsAt, endsAt) : 'KERJA',
         startsAt,
@@ -584,11 +587,17 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
       const locationCodes = locationIds.map((branchId) => branchShort(branchId));
       const locationNames = locationIds.map((branchId) => branchNameById.get(branchId) || branchShort(branchId));
       const locationText = locationCodes.length
-        ? locationCodes.length > 2
-          ? `${locationCodes.slice(0, 2).join('+')}+${locationCodes.length - 2}`
-          : locationCodes.join('+')
+        ? locationCodes.length > 1
+          ? `${locationCodes[0]}+${locationCodes.length - 1}`
+          : locationCodes[0]
         : '';
-      const shiftText = shift?.hasTime ? `${shift.startsAt}–${shift.endsAt}` : '';
+      // Format ringkas: jam bulat "08:00" → "08" agar rentang muat satu baris.
+      const compactTime = (value: string) => {
+        const [hours, minutes] = String(value || '').split(':');
+        if (!hours) return '';
+        return minutes === '00' ? hours : `${hours}:${minutes}`;
+      };
+      const shiftText = shift?.hasTime ? `${compactTime(shift.startsAt)}–${compactTime(shift.endsAt)}` : '';
       const scheduledText = shift?.shifts?.length
         ? shift.shifts.map((item) => `${branchShort(item.branchId)} ${item.label} ${item.startsAt}–${item.endsAt}`.trim()).join('; ')
         : '';
@@ -1135,7 +1144,16 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
                 <thead>
                   <tr>
                     <th className="ui-sticky-col min-w-44 px-3.5 py-2.5 text-left">Karyawan</th>
-                    {matrixDays.map((day) => <th key={day} className="h-9 w-9 text-center font-bold">{day}</th>)}
+                    {matrixDays.map((day) => {
+                      const isToday = `${attendanceMonth}-${String(day).padStart(2, '0')}` === todayKey;
+                      return (
+                        <th key={day} className={`h-10 w-11 text-center font-bold ${isToday ? 'text-[var(--primary-text)]' : ''}`}>
+                          <span className={isToday ? 'inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--primary)] text-[10px] font-black text-white' : ''}>
+                            {day}
+                          </span>
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
                 <tbody>
@@ -1148,7 +1166,7 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
                         </button>
                       </td>
                       {cells.map((cell) => (
-                        <td key={cell.day} className="p-1 text-center align-top">
+                        <td key={cell.day} className="px-1 py-1.5 text-center align-top">
                           <button
                             type="button"
                             onClick={() => openStaffDetail(staff, cell.dateKey)}
@@ -1159,12 +1177,12 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
                             {cell.label}
                           </button>
                           {cell.locationText && (
-                            <span className="mt-0.5 block text-[7px] font-black leading-none text-[var(--primary-text)]">
+                            <span className="mx-auto mt-1 block w-fit max-w-[52px] truncate whitespace-nowrap rounded-md bg-[var(--primary-soft)] px-1.5 py-[2px] text-[8px] font-black leading-none text-[var(--primary-text)]">
                               {cell.locationText}
                             </span>
                           )}
                           {cell.shiftText && (
-                            <span className="mt-0.5 block text-[7.5px] font-bold leading-none tabular-nums text-[var(--text-tertiary)]">
+                            <span className="mt-0.5 block whitespace-nowrap text-[8px] font-bold leading-none tabular-nums text-[var(--text-secondary)]">
                               {cell.shiftText}
                             </span>
                           )}

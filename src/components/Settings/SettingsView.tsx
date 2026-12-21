@@ -11,6 +11,7 @@ import {
   Shield,
   Database,
   Save,
+  Search,
   Check,
   Plus,
   ChevronDown,
@@ -302,6 +303,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     shiftStart: string; shiftEnd: string; workDays: number[]; isActive: boolean;
   }>>>({});
   const [staffQuickSavingId, setStaffQuickSavingId] = useState<string | null>(null);
+  const [staffQuickSearch, setStaffQuickSearch] = useState('');
 
   const staffQuickValue = (staff: UserAccount) => ({
     shiftStart: staff.shiftStart || '08:00',
@@ -320,6 +322,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return next;
   });
   const staffQuickDirtyIds = Object.keys(staffQuickEdits).filter((id) => staffAccounts.some((staff) => staff.id === id));
+  const staffQuickFiltered = staffAccounts.filter((staff) => {
+    const needle = staffQuickSearch.trim().toLowerCase();
+    if (!needle) return true;
+    const branchText = (staff.branchIds || [])
+      .map((branchId) => {
+        const branch = branches.find((item) => item.id === branchId);
+        return `${branch?.code || ''} ${branch?.name || ''}`;
+      })
+      .join(' ');
+    return `${staff.name} ${staff.role} ${branchText}`.toLowerCase().includes(needle);
+  });
 
   const saveStaffQuickRow = async (staff: UserAccount, options?: { silent?: boolean }): Promise<boolean> => {
     const value = staffQuickValue(staff);
@@ -1946,7 +1959,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         Atur jam shift, hari kerja, dan status aktif langsung dari tabel. Jadwal absen otomatis membaca pengaturan ini bila belum ada Jadwal Shift per tanggal.
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative">
+                        <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-tertiary)]" />
+                        <input
+                          type="text"
+                          value={staffQuickSearch}
+                          onChange={(event) => setStaffQuickSearch(event.target.value)}
+                          placeholder="Cari nama / role / outlet…"
+                          aria-label="Cari karyawan di tabel pengaturan"
+                          className="ui-input h-8 w-[200px] !pl-8 text-[11px]"
+                        />
+                      </div>
                       <span className="rounded-full bg-[var(--surface-secondary)] px-2.5 py-1 text-[10px] font-bold text-[var(--text-secondary)]">
                         {staffQuickDirtyIds.length} perubahan belum disimpan
                       </span>
@@ -1974,10 +1998,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </tr>
                       </thead>
                       <tbody>
-                        {staffAccounts.map((stf) => {
+                        {staffQuickFiltered.map((stf) => {
                           const value = staffQuickValue(stf);
                           const dirty = Boolean(staffQuickEdits[stf.id]);
                           const saving = staffQuickSavingId === stf.id;
+                          const outletLabels = [...new Set(
+                            (stf.branchIds?.length ? stf.branchIds : [currentBranch.id])
+                              .map((branchId) => branches.find((item) => item.id === branchId))
+                              .filter(Boolean)
+                              .map((branch) => branch!.code || branch!.name),
+                          )];
+                          if (!outletLabels.length) outletLabels.push(currentBranch.code || currentBranch.name);
                           return (
                             <tr key={stf.id} className={dirty ? 'bg-amber-50/60' : undefined}>
                               <td className="px-3 py-2.5">
@@ -1986,14 +2017,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               </td>
                               <td className="px-3 py-2.5">
                                 <div className="flex flex-wrap gap-1">
-                                  {(stf.branchIds?.length ? stf.branchIds : [currentBranch.id]).map((branchId) => {
-                                    const branch = branches.find((item) => item.id === branchId);
-                                    return (
-                                      <span key={branchId} className="rounded bg-[var(--surface-secondary)] px-1.5 py-0.5 text-[9px] font-black text-[var(--text-secondary)]">
-                                        {branch?.code || branch?.name || branchId.slice(0, 6)}
-                                      </span>
-                                    );
-                                  })}
+                                  {outletLabels.map((label) => (
+                                    <span key={label} className="rounded bg-[var(--surface-secondary)] px-1.5 py-0.5 text-[9px] font-black text-[var(--text-secondary)]">
+                                      {label}
+                                    </span>
+                                  ))}
                                 </div>
                               </td>
                               <td className="px-3 py-2.5">
@@ -2075,10 +2103,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             </tr>
                           );
                         })}
-                        {staffAccounts.length === 0 && (
+                        {staffQuickFiltered.length === 0 && (
                           <tr>
                             <td colSpan={7} className="px-3 py-6 text-center text-[11px] font-semibold text-[var(--text-tertiary)]">
-                              Belum ada karyawan. Tambahkan lewat form di bawah.
+                              {staffAccounts.length === 0 ? 'Belum ada karyawan. Tambahkan lewat form di bawah.' : 'Tidak ada karyawan yang cocok dengan pencarian.'}
                             </td>
                           </tr>
                         )}

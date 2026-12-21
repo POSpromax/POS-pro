@@ -140,7 +140,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <>
     {menuOpen && <div aria-hidden="true" className="fixed inset-0 z-[79] bg-slate-900/15 backdrop-blur-[1px]" />}
-    <div ref={quickAccessRef} className={`pointer-events-none fixed bottom-3 left-3 z-[80] flex flex-col items-start gap-2 md:bottom-4 md:left-4 font-sans select-none ${suspended ? 'hidden' : ''}`}>
+    {/* Desktop: menu dibuka dari tombol hamburger di HeaderBar (pojok kiri
+        atas). Launcher mengambang hanya untuk layar kecil agar tidak menutupi
+        tab/kartu di kiri bawah halaman (mis. toggle Gabungan/Per Outlet). */}
+    <div ref={quickAccessRef} className={`pointer-events-none fixed bottom-3 left-3 z-[80] flex flex-col items-start gap-2 font-sans select-none md:bottom-auto md:left-4 md:top-[88px] ${suspended ? 'hidden' : ''}`}>
       <div
         id="quick-access-menu"
         className={`flex max-h-[calc(100dvh-6rem)] w-[236px] flex-col-reverse gap-1 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl transition-all duration-200 ${
@@ -223,7 +226,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         id="btn-quick-access"
         type="button"
         onClick={() => onMenuOpenChange(!menuOpen)}
-        className={`pointer-events-auto group relative flex h-[54px] w-[54px] items-center justify-center rounded-2xl border text-white transition duration-200 hover:-translate-y-0.5 active:scale-95 cursor-pointer border-[#047857] bg-gradient-to-b from-[#059669] to-[#047857] shadow-[0_8px_24px_rgba(4,120,87,0.32)]`}
+        className={`pointer-events-auto group relative flex h-[54px] w-[54px] items-center justify-center rounded-2xl border text-white transition duration-200 hover:-translate-y-0.5 active:scale-95 cursor-pointer border-[#047857] bg-gradient-to-b from-[#059669] to-[#047857] shadow-[0_8px_24px_rgba(4,120,87,0.32)] md:hidden`}
         aria-label={menuOpen ? 'Tutup quick access menu' : 'Buka quick access menu'}
         aria-expanded={menuOpen}
         aria-controls="quick-access-menu"
