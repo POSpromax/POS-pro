@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { isGroupApplicable, getMissingRequiredCondiments, type MissingRequiredCondiment } from '../../utils/condimentUtils';
+import React, { useState, useEffect } from 'react';
+import { isGroupApplicable } from '../../utils/condimentUtils';
 import { formatOrderLabel } from '../../utils/orderNumber';
 import { buildFifoRankMap, formatFifoRank, sortOrdersFifo, sortOrdersNewestFirst } from '../../utils/orderQueue';
 import { optimizeCloudinaryImage } from '../../utils/imageUrl';
@@ -211,7 +211,9 @@ interface CashierViewProps {
   searchTerm: string;
   condimentGroups?: CondimentGroup[];
   onOpenCheckoutModal: (order: Partial<Order>) => void;
-  onSaveHoldOrder: (order: Order) => void;
+  // Promise<boolean>: true = tersimpan; false = gagal/ditolak. Keranjang hanya
+  // dikosongkan setelah true agar input kasir tidak hilang saat server menolak.
+  onSaveHoldOrder: (order: Order) => void | Promise<boolean | void>;
   onVoidOrder?: (orderId: string, reason: string) => void | Promise<void>;
   onPrintPreBill: (order: Order) => void;
   onSelectExistingOrderToEdit: (order: Order) => void;
@@ -303,10 +305,6 @@ export const CashierView: React.FC<CashierViewProps> = ({
   // Condiment Selection Modal State
   const [activeItemForCondiment, setActiveItemForCondiment] = useState<MenuItem | null>(null);
   const [isCondimentModalOpen, setIsCondimentModalOpen] = useState<boolean>(false);
-  // Mode perbaikan topping: item keranjang yang sedang dilengkapi wajib topping.
-  const [toppingFixItemId, setToppingFixItemId] = useState<string | null>(null);
-  // true = setelah topping wajib lengkap, otomatis lanjut ke modal pembayaran.
-  const [pendingAfterToppings, setPendingAfterToppings] = useState<'PAY' | 'SAVE' | null>(null);
   const [manualItemSource, setManualItemSource] = useState<MenuItem | null>(null);
   const [manualItemDraft, setManualItemDraft] = useState({ name: '', price: '', notes: '' });
 
@@ -443,8 +441,6 @@ export const CashierView: React.FC<CashierViewProps> = ({
 
   const handleClearCart = () => {
     setCartItems([]);
-    setToppingFixItemId(null);
-    setPendingAfterToppings(null);
     setCustomerName('Guest');
     setSelectedTable('-');
     setMerchantChannel(undefined);
@@ -492,8 +488,6 @@ export const CashierView: React.FC<CashierViewProps> = ({
 
   const handleLoadExistingOrder = (order: Order) => {
     setCurrentEditingOrderId(order.id);
-    setToppingFixItemId(null);
-    setPendingAfterToppings(null);
     setCartItems(consolidateCartItems(order.items || []));
     setCustomerName(order.customerName || 'Guest');
     const loadedMerchant = resolveOrderMerchantChannel(order);
@@ -546,31 +540,8 @@ export const CashierView: React.FC<CashierViewProps> = ({
   // Condiments Trigger Modal Handler
   const handleOpenCondimentModal = (item: MenuItem) => {
     if (isPaidOrder) return;
-    setToppingFixItemId(null);
     setActiveItemForCondiment(item);
     setIsCondimentModalOpen(true);
-  };
-
-  /**
-   * Buka modal untuk melengkapi topping wajib pada item keranjang yang sudah
-   * ada (mis. item ditambahkan saat saklar Topping OFF, atau order lama dimuat
-   * setelah aturan wajib diaktifkan). Item manual tidak punya master menu —
-   * pakai menu semu dari nama/kategori keranjang agar aturan tetap cocok.
-   */
-  const openToppingGap = (gap: MissingRequiredCondiment): boolean => {
-    const cartItem = cartItems.find((item) => item.id === gap.itemId);
-    if (!cartItem) return false;
-    const menu = menuItems.find((item) => String(item.id) === String(cartItem.menuId)) || ({
-      id: cartItem.menuId,
-      name: cartItem.menuName,
-      category: cartItem.category,
-      price: cartItem.price,
-      image: '',
-    } as MenuItem);
-    setToppingFixItemId(cartItem.id);
-    setActiveItemForCondiment(menu);
-    setIsCondimentModalOpen(true);
-    return true;
   };
 
   const handleOpenManualItem = (item: MenuItem) => {
@@ -607,24 +578,6 @@ export const CashierView: React.FC<CashierViewProps> = ({
   const menuBaseTotal = Math.max(0, subtotal - discountAmount + taxAmount);
   const parsedMerchantGross = merchantChannel ? Math.floor(Number(merchantGrossInput) || 0) : 0;
   const total = merchantChannel && parsedMerchantGross > 0 ? parsedMerchantGross : menuBaseTotal;
-
-  // Topping wajib yang belum dipilih (aturan sama dengan validasi server).
-  // Dipakai untuk membimbing kasir sebelum membuka pembayaran.
-  const toppingGaps = useMemo(
-    () => getMissingRequiredCondiments(cartItems, menuItems, condimentGroups || [], isCondimentsEnabled),
-    [cartItems, menuItems, condimentGroups, isCondimentsEnabled],
-  );
-  // Referensi awal untuk modal perbaikan harus stabil; jika array dibuat ulang
-  // setiap render, pilihan kasir di dalam modal akan ter-reset.
-  const toppingFixInitial = useMemo(
-    () => (toppingFixItemId
-      ? cartItems.find((item) => item.id === toppingFixItemId)?.selectedCondiments || []
-      : []),
-    [toppingFixItemId, cartItems],
-  );
-  const toppingFixInitialNotes = toppingFixItemId
-    ? (cartItems.find((item) => item.id === toppingFixItemId)?.notes || '')
-    : '';
 
   // Order masuk Riwayat hanya bila SUDAH SELESAI (dapur menyelesaikan / kasir
   // menekan "Selesai Pesanan") atau dibatalkan. Order yang baru dibayar (LUNAS)
@@ -715,28 +668,6 @@ export const CashierView: React.FC<CashierViewProps> = ({
     cashierName: activeUser.name,
     condimentsEnabled: isCondimentsEnabled,
   });
-
-  // Setelah topping wajib dilengkapi, lanjutkan otomatis ke aksi yang tadi
-  // diminta kasir (Bayar / Simpan); bila masih ada item lain yang kurang, buka
-  // modal item berikutnya berurutan. Kasir bisa membatalkan dengan menutup modal.
-  useEffect(() => {
-    if (!pendingAfterToppings) return;
-    if (toppingGaps.length > 0) {
-      if (!isCondimentModalOpen && !openToppingGap(toppingGaps[0])) {
-        setPendingAfterToppings(null);
-      }
-      return;
-    }
-    const action = pendingAfterToppings;
-    setPendingAfterToppings(null);
-    if (action === 'SAVE') {
-      onSaveHoldOrder(buildCurrentOrderDraft() as Order);
-      handleClearCart();
-    } else {
-      onOpenCheckoutModal(buildCurrentOrderDraft());
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingAfterToppings, toppingGaps, isCondimentModalOpen]);
 
   // Gerbang shift: dirender SETELAH semua hook dipanggil (mencegah React #310).
   if (!isShiftActiveForCurrentContext) {
@@ -1050,26 +981,6 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   Topping {isCondimentsEnabled ? 'aktif' : 'nonaktif'}
                 </span>
               </div>
-
-              {toppingGaps.length > 0 && !isPaidOrder && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPendingAfterToppings(null);
-                    openToppingGap(toppingGaps[0]);
-                  }}
-                  className="flex w-full items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-2 text-left text-[10px] font-bold text-amber-900 transition-colors hover:bg-amber-100"
-                  title="Lengkapi topping wajib agar pesanan bisa disimpan/dibayar"
-                >
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <Filter className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">
-                      {toppingGaps.length} topping wajib belum dipilih · {toppingGaps[0].itemName}
-                    </span>
-                  </span>
-                  <span className="shrink-0 rounded-lg bg-amber-900 px-2 py-0.5 text-[9px] font-black text-white">Lengkapi</span>
-                </button>
-              )}
 
               {isPaidOrder && (
                 <div className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-[10px] font-black uppercase tracking-wide text-slate-600" role="status">
@@ -1441,14 +1352,13 @@ export const CashierView: React.FC<CashierViewProps> = ({
                     if (confirmBeforeSaveOrder && pendingConfirm !== 'SAVE') { setPendingConfirm('SAVE'); return; }
                     if (!acquireSubmitLock()) return;
                     setPendingConfirm(null);
-                    if (toppingGaps.length > 0) {
-                      setPendingAfterToppings('SAVE');
-                      openToppingGap(toppingGaps[0]);
-                      return;
-                    }
                     const draft = buildCurrentOrderDraft() as Order;
-                    onSaveHoldOrder(draft);
-                    handleClearCart();
+                    // Tunggu hasil simpan: jangan kosongkan keranjang bila server
+                    // menolak/masih offline, agar pesanan kasir tidak hilang.
+                    void (async () => {
+                      const saved = await onSaveHoldOrder(draft);
+                      if (saved !== false) handleClearCart();
+                    })();
                   }}
                   className="flex flex-1 items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-white px-3.5 py-3 text-xs font-extrabold text-[#111827] transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
                 >
@@ -1475,14 +1385,6 @@ export const CashierView: React.FC<CashierViewProps> = ({
                       if (confirmBeforePayment && pendingConfirm !== 'PAY') { setPendingConfirm('PAY'); return; }
                       setPendingConfirm(null);
                       if (!acquireSubmitLock()) return;
-                      // Jangan buka pembayaran bila masih ada topping wajib yang
-                      // kosong (server akan menolak 400). Arahkan kasir melengkapi
-                      // dulu, lalu modal pembayaran terbuka otomatis.
-                      if (toppingGaps.length > 0) {
-                        setPendingAfterToppings('PAY');
-                        openToppingGap(toppingGaps[0]);
-                        return;
-                      }
                       onOpenCheckoutModal(buildCurrentOrderDraft());
                     }}
                     className="col-span-full flex flex-1 items-center justify-center gap-2 rounded-2xl px-4 py-3 text-xs font-extrabold text-white shadow-sm transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
@@ -1511,38 +1413,13 @@ export const CashierView: React.FC<CashierViewProps> = ({
         onClose={() => {
           setIsCondimentModalOpen(false);
           setActiveItemForCondiment(null);
-          setToppingFixItemId(null);
-          setPendingAfterToppings(null);
         }}
         menuItem={activeItemForCondiment}
         condimentGroups={condimentGroups || []}
-        initialSelectedCondiments={toppingFixItemId ? toppingFixInitial : undefined}
-        initialNotes={toppingFixItemId ? toppingFixInitialNotes : undefined}
         onConfirm={(menuItem, selectedCondiments, notes, extraPrice) => {
           if (isPaidOrder) {
             setIsCondimentModalOpen(false);
             setActiveItemForCondiment(null);
-            setToppingFixItemId(null);
-            return;
-          }
-          // Mode perbaikan: lengkapi item keranjang yang sudah ada, jangan
-          // menambah baris baru. Setelah ini effect antrean topping akan
-          // melanjutkan ke gap berikutnya atau ke pembayaran.
-          if (toppingFixItemId) {
-            const fixingId = toppingFixItemId;
-            setCartItems((prev) => prev.map((item) => {
-              if (item.id !== fixingId) return item;
-              const baseMenu = menuItems.find((menu) => String(menu.id) === String(item.menuId));
-              return {
-                ...item,
-                price: (baseMenu ? baseMenu.price : item.price) + extraPrice,
-                notes: notes || undefined,
-                selectedCondiments: selectedCondiments.length > 0 ? selectedCondiments : undefined,
-              };
-            }));
-            setIsCondimentModalOpen(false);
-            setActiveItemForCondiment(null);
-            setToppingFixItemId(null);
             return;
           }
           setCartItems((prev) => consolidateCartItems([

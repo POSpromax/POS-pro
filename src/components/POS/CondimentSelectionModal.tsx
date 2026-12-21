@@ -85,19 +85,26 @@ const defaultCampurOptions = (group: CondimentGroup) => {
     .map((option) => option.name);
 };
 
-const isGroupRequired = (
+/**
+ * Kapan grup topping WAJIB dipilih.
+ *
+ * - POS kasir: SELALU opsional. Saklar Topping hanya mengatur apakah modal
+ *   pilihan muncul; kasir tidak boleh terblokir saat bayar/simpan meskipun
+ *   grup ditandai wajib. (Keputusan pemilik 21 Des 2026.)
+ * - Self Order: aturan wajib tetap berlaku (KUAH/ISIAN + grup required).
+ */
+export const isGroupRequired = (
   group: CondimentGroup,
   isSelfOrder: boolean,
 ): boolean => {
+  if (!isSelfOrder) return false;
   const configuredRequired =
     group.required === true ||
     group.isRequired === true ||
     Number(group.minSelect || 0) > 0;
 
-  // KUAH and ISIAN are hard safety rules for QR Self Order. Generic groups
-  // still follow Settings (e.g. topping can remain MULTIPLE + OPSIONAL).
   const role = resolveSelfOrderRole(group);
-  return configuredRequired || (isSelfOrder && (role === 'BROTH' || role === 'FILLING'));
+  return configuredRequired || role === 'BROTH' || role === 'FILLING';
 };
 
 const isSingleGroup = (group: CondimentGroup): boolean =>

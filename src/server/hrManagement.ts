@@ -802,12 +802,15 @@ export async function handleHrRequest(
       .neq('branch_id', payload.branchId)
       .eq('is_active', true);
     const multiBranchPayroll = new Set((otherProfiles || []).map((row: any) => row.user_id));
-    const { data: tenantBranchRows } = await admin.from('branches').select('id').eq('tenant_id', profile.tenant_id);
+    const { data: tenantBranchRows } = await admin.from('branches').select('id,timezone').eq('tenant_id', profile.tenant_id);
     const tenantBranchIds = (tenantBranchRows || []).map((row: any) => row.id);
-    const [usersResult, attendanceResult, schedulesResult, advancesResult, adjustmentsResult] = await Promise.all([
+    const branchTimeZoneById = new Map<string, string>(
+      (tenantBranchRows || []).map((row: any) => [row.id, row.timezone || timeZone]),
+    );
+    const [usersResult, attendanceResult, schedulesResult, assignmentsResult, advancesResult, adjustmentsResult] = await Promise.all([
       admin.from('user_profiles').select('user_id,display_name').in('user_id', staffIds),
       admin.from('attendance_events')
-        .select('user_id,branch_id,event_type,occurred_at,schedule_id')
+        .select('user_id,branch_id,event_type,occurred_at,schedule_id,assignment_id')
         .eq('tenant_id', profile.tenant_id)
         .in('user_id', staffIds)
         .in('event_type', ['CLOCK_IN', 'CLOCK_OUT'])
@@ -815,17 +818,40 @@ export async function handleHrRequest(
         .lt('occurred_at', bounds.to)
         .order('occurred_at', { ascending: true }),
       admin.from('staff_schedules').select('id,starts_at,ends_at,grace_minutes,spans_midnight').in('branch_id', tenantBranchIds.length ? tenantBranchIds : [payload.branchId]),
-      admin.from('staff_advances').select('user_id,amount').eq('branch_id', payload.branchId).eq('deduct_month', period).eq('status', 'APPROVED'),
+      // Jadwal per tanggal (067) menggantikan pola mingguan untuk karyawan yang
+      // memakai Jadwal Shift: payroll WAJIB membaca assignment agar telat/lembur
+      // tidak dihitung nol hanya karena event tidak membawa schedule_id lama.
+      admin.from('staff_shift_assignments')
+        .select('id,user_id,starts_at,ends_at,spans_midnight,grace_minutes')
+        .eq('tenant_id', profile.tenant_id)
+        .in('user_id', staffIds)
+        .gte('work_date', `${period}-01`)
+        .lte('work_date', `${period}-31`),
+      // Kasbon lintas cabang: baris menyimpan cabang asal pengajuan (audit
+      // trail), tetapi potongan payroll tenant harus mengambil SEMUA kasbon
+      // APPROVED karyawan pada bulan potong — bukan hanya yang diajukan di
+      // cabang HR. Tanpa ini kasbon dari cabang lain tidak pernah dipotong.
+      admin.from('staff_advances').select('user_id,amount').eq('tenant_id', profile.tenant_id).in('user_id', staffIds).eq('deduct_month', period).eq('status', 'APPROVED'),
       admin.from('payroll_adjustments').select('user_id,bonus').eq('branch_id', payload.branchId).eq('period', period),
     ]);
     if (attendanceResult.error || schedulesResult.error || advancesResult.error) return fail(500, 'Data pendukung payroll tidak dapat dihitung');
+    // Tabel assignment opsional bila migrasi 067 belum ada (data lama tetap jalan).
+    const assignmentRows = assignmentsResult.error && ['42P01', '42703', 'PGRST205'].includes(assignmentsResult.error.code || '')
+      ? []
+      : (assignmentsResult.data || []);
 
     const names = new Map((usersResult.data || []).map((row: any) => [row.user_id, row.display_name]));
     const schedules = new Map((schedulesResult.data || []).map((row: any) => [row.id, row]));
+    const assignments = new Map((assignmentRows || []).map((row: any) => [row.id, row]));
+    const resolveEventSchedule = (event: any) => (
+      event.assignment_id ? assignments.get(event.assignment_id) : undefined
+    ) || (event.schedule_id ? schedules.get(event.schedule_id) : undefined);
     const bonusByStaff = new Map<string, number>((adjustmentsResult.data || []).map((row: any) => [row.user_id, Number(row.bonus || 0)]));
     // lateDayMinutes: menit telat PER HARI (untuk penalty bertingkat per kejadian).
     const attendanceByStaff = new Map<string, { dates: Set<string>; lateMinutes: number; overtimeMinutes: number; lateDayMinutes: number[] }>();
-    const openClockInByStaff = new Map<string, any>();
+    // Tumpukan CLOCK_IN terbuka per staff: mendukung beberapa sesi dalam sehari
+    // (mis. pindah cabang pagi→sore) tanpa saling menimpa.
+    const openClockInsByStaff = new Map<string, any[]>();
     const policyGrace = Number(hrConfig?.late_penalty_grace_minutes || 0);
 
     const scheduleDurationMinutes = (schedule: any) => {
@@ -843,14 +869,18 @@ export async function handleHrRequest(
     ));
     for (const event of payrollEvents) {
       const stats = attendanceByStaff.get(event.user_id) || { dates: new Set<string>(), lateMinutes: 0, overtimeMinutes: 0, lateDayMinutes: [] as number[] };
+      // Karyawan rolling bisa absen di cabang dengan zona waktu berbeda; pakai
+      // zona cabang event (fallback zona cabang HR).
+      const eventTimeZone = branchTimeZoneById.get(event.branch_id) || timeZone;
+      const openStack = openClockInsByStaff.get(event.user_id) || [];
 
       if (event.event_type === 'CLOCK_IN') {
         // Only CLOCK_IN belonging to this local payroll month contributes attendance/late stats.
-        if (localPeriod(event.occurred_at, timeZone) === period) {
-          stats.dates.add(localDateKey(event.occurred_at, timeZone));
-          const schedule = event.schedule_id ? schedules.get(event.schedule_id) : undefined;
+        if (localPeriod(event.occurred_at, eventTimeZone) === period) {
+          stats.dates.add(localDateKey(event.occurred_at, eventTimeZone));
+          const schedule = resolveEventSchedule(event);
           if (schedule?.starts_at) {
-            const local = localParts(event.occurred_at, timeZone);
+            const local = localParts(event.occurred_at, eventTimeZone);
             const eventMinutes = local.hour * 60 + local.minute;
             const [startHour, startMinute] = String(schedule.starts_at).split(':').map(Number);
             const startMinutes = startHour * 60 + startMinute;
@@ -860,20 +890,22 @@ export async function handleHrRequest(
             const dayLate = Math.max(0, delta - grace);
             if (dayLate > 0) { stats.lateMinutes += dayLate; stats.lateDayMinutes.push(dayLate); }
           }
-          openClockInByStaff.set(event.user_id, event);
+          openStack.push(event);
+          openClockInsByStaff.set(event.user_id, openStack);
         }
       } else if (event.event_type === 'CLOCK_OUT') {
-        const clockIn = openClockInByStaff.get(event.user_id);
+        // Pasangkan dengan CLOCK_IN terakhir yang masih terbuka (LIFO).
+        const clockIn = openStack.pop();
         if (clockIn) {
+          openClockInsByStaff.set(event.user_id, openStack);
           const actualMinutes = Math.round((new Date(event.occurred_at).getTime() - new Date(clockIn.occurred_at).getTime()) / 60000);
-          const schedule = clockIn.schedule_id ? schedules.get(clockIn.schedule_id) : undefined;
+          const schedule = resolveEventSchedule(clockIn);
           const scheduledMinutes = scheduleDurationMinutes(schedule);
           if (actualMinutes > 0 && actualMinutes <= 36 * 60 && scheduledMinutes > 0) {
             const dayOvertime = Math.max(0, actualMinutes - scheduledMinutes);
             // Lembur hanya dihitung bila mencapai ambang (mis. >= 30 menit).
             if (dayOvertime >= overtimeThreshold) stats.overtimeMinutes += dayOvertime;
           }
-          openClockInByStaff.delete(event.user_id);
         }
       }
       attendanceByStaff.set(event.user_id, stats);
@@ -984,8 +1016,10 @@ export async function handleHrRequest(
     if (error || !periodRow) return fail(409, 'Payroll harus FINALIZED sebelum ditandai dibayar');
     const [{ data: snapshots }, { data: advances, error: advancesError }] = await Promise.all([
       admin.from('payroll_snapshots').select('user_id,kasbon_deduction').eq('payroll_period_id', periodRow.id),
+      // Cocokkan kasbon lintas cabang (lihat catatan FINALIZE_PAYROLL_PERIOD):
+      // potongan payroll diambil dari seluruh cabang asal pengajuan.
       admin.from('staff_advances').select('id,user_id,amount').eq('tenant_id', profile.tenant_id)
-        .eq('branch_id', payload.branchId).eq('deduct_month', payload.period).eq('status', 'APPROVED'),
+        .eq('deduct_month', payload.period).eq('status', 'APPROVED'),
     ]);
     if (advancesError) return fail(500, 'Kasbon periode ini tidak dapat dicocokkan ke snapshot payroll');
     const snapshotDeductions = new Map((snapshots || []).map((row: any) => [row.user_id, Number(row.kasbon_deduction || 0)]));

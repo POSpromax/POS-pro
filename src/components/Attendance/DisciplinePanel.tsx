@@ -7,6 +7,7 @@ import type { DisciplineWarning, LeaveRequest } from '../../services/hrService';
 import {
   acknowledgeDisciplineWarning, issueDisciplineWarning, updateDisciplineWarning,
 } from '../../services/hrService';
+import { listCloudAttendance } from '../../services/attendanceService';
 import {
   DEFAULT_DISCIPLINE_RULES, DISCIPLINE_RULE_LABEL, describeDisciplineTrigger, evaluateStaffDiscipline,
   normalizeDisciplineRules, type DisciplineEvaluation, type DisciplineLevelAction, type DisciplineRules,
@@ -66,6 +67,11 @@ export const DisciplinePanel: React.FC<DisciplinePanelProps> = ({
   const liveRules = useMemo(() => normalizeDisciplineRules(rules), [rules]);
   const [draft, setDraft] = useState<DisciplineRules>(() => normalizeDisciplineRules(rules));
   const [month, setMonth] = useState(() => jakartaTodayKey().slice(0, 7));
+  const [monthRecords, setMonthRecords] = useState<AttendanceRecord[] | null>(null);
+  const [loadedMonth, setLoadedMonth] = useState('');
+  const [loadingMonth, setLoadingMonth] = useState(true);
+  const [monthLoadFailed, setMonthLoadFailed] = useState(false);
+  const [monthVersion, setMonthVersion] = useState(0);
   const [saving, setSaving] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [showAllWarnings, setShowAllWarnings] = useState(() => !canManage);
@@ -79,24 +85,57 @@ export const DisciplinePanel: React.FC<DisciplinePanelProps> = ({
   );
 
   const todayKey = jakartaTodayKey();
+  const currentMonth = todayKey.slice(0, 7);
+
+  // Ambil data absensi LENGKAP untuk bulan yang dipilih. Data yang dimuat App
+  // hanya 30 hari terakhir; tanpa ini evaluasi bulan lama tidak akurat (alpha
+  // tidak terhitung) dan awal bulan bisa terpotong.
+  useEffect(() => {
+    let cancelled = false;
+    const [year, monthNumber] = month.split('-').map(Number);
+    if (!year || !monthNumber) return undefined;
+    const fromIso = new Date(Date.UTC(year, monthNumber - 1, 1) - 7 * 3600_000).toISOString();
+    const toIso = new Date(Date.UTC(year, monthNumber, 1) - 7 * 3600_000).toISOString();
+    setLoadingMonth(true);
+    setMonthLoadFailed(false);
+    setLoadedMonth('');
+    setMonthRecords(null);
+    void listCloudAttendance(currentBranch.id, undefined, 'ALL', { from: fromIso, to: toIso })
+      .then((rows) => {
+        if (cancelled) return;
+        setMonthRecords(rows);
+        setLoadedMonth(month);
+        setLoadingMonth(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setMonthRecords(null);
+        setMonthLoadFailed(true);
+        setLoadedMonth(month);
+        setLoadingMonth(false);
+      });
+    return () => { cancelled = true; };
+  }, [month, monthVersion, currentBranch.id, activeUser.id]);
+
+  const evaluationRecords = monthRecords ?? attendanceRecords;
   const trackingStart = useMemo(() => {
     let min = '';
-    for (const record of attendanceRecords) {
+    for (const record of [...(monthRecords || []), ...attendanceRecords]) {
       const dateKey = new Date(record.timestamp).toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
       if (!min || dateKey < min) min = dateKey;
     }
-    return min || todayKey;
-  }, [attendanceRecords, todayKey]);
+    return min || `${month}-01`;
+  }, [monthRecords, attendanceRecords, todayKey, month]);
 
   const recordsByStaff = useMemo(() => {
     const map = new Map<string, AttendanceRecord[]>();
-    for (const record of attendanceRecords) {
+    for (const record of evaluationRecords) {
       const list = map.get(record.staffId);
       if (list) list.push(record);
       else map.set(record.staffId, [record]);
     }
     return map;
-  }, [attendanceRecords]);
+  }, [evaluationRecords]);
 
   const evaluationStaff = useMemo(
     () => (canManage ? eligibleStaff : eligibleStaff.filter((staff) => staff.id === activeUser.id)),
@@ -177,7 +216,7 @@ export const DisciplinePanel: React.FC<DisciplinePanelProps> = ({
   };
 
   const issueAllPending = async (silent = false) => {
-    if (!pendingEvaluations.length) return;
+    if (!pendingEvaluations.length || loadingMonth || monthLoadFailed || loadedMonth !== month) return;
     setBusyKey('ALL');
     let issued = 0;
     try {
@@ -210,14 +249,18 @@ export const DisciplinePanel: React.FC<DisciplinePanelProps> = ({
   // Evaluasi otomatis: hanya sekali per kombinasi bulan+daftar pending, memakai
   // aturan yang SUDAH tersimpan (bukan draft yang belum disimpan).
   useEffect(() => {
+    // Auto-terbit hanya untuk bulan berjalan & setelah data absensi bulan itu
+    // selesai dimuat. Bulan lama/ belum lengkap harus diterbitkan manual agar
+    // tidak salah menuduh karyawan karena data terpotong.
     if (!canManage || !disciplineReady || !liveRules.enabled || !liveRules.autoWarn) return;
+    if (loadingMonth || monthLoadFailed || loadedMonth !== month || month !== currentMonth) return;
     if (pendingEvaluations.length === 0) return;
     const key = `${month}:${pendingEvaluations.map((item) => warningKey(item.staffId, month, item.suggestedLevel)).join('|')}`;
     if (autoRunKeyRef.current === key) return;
     autoRunKeyRef.current = key;
     void issueAllPending(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canManage, disciplineReady, liveRules.enabled, liveRules.autoWarn, month, pendingEvaluations.length]);
+  }, [canManage, disciplineReady, liveRules.enabled, liveRules.autoWarn, month, currentMonth, loadingMonth, monthLoadFailed, loadedMonth, pendingEvaluations.length]);
 
   const saveRules = async () => {
     setSaving(true);
@@ -421,12 +464,12 @@ export const DisciplinePanel: React.FC<DisciplinePanelProps> = ({
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <input type="month" value={month} onChange={(event) => setMonth(event.target.value)} className="ui-input h-9 w-auto text-[11px] font-bold" />
-                <button type="button" onClick={() => void Promise.resolve(onRefresh())} className="inline-flex h-9 items-center gap-1 rounded-lg border border-[var(--panel-border)] bg-white px-2.5 text-[10px] font-black text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+                <button type="button" onClick={() => { setMonthVersion((value) => value + 1); void Promise.resolve(onRefresh()); }} className="inline-flex h-9 items-center gap-1 rounded-lg border border-[var(--panel-border)] bg-white px-2.5 text-[10px] font-black text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
                   <RefreshCw className="h-3.5 w-3.5" /> Segarkan
                 </button>
                 {pendingEvaluations.length > 0 && (
                   <button
-                    type="button" disabled={busyKey === 'ALL' || !disciplineReady}
+                    type="button" disabled={busyKey === 'ALL' || !disciplineReady || loadingMonth || loadedMonth !== month}
                     onClick={() => void issueAllPending(false)}
                     className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-rose-700 px-3 text-[10px] font-black text-white hover:bg-rose-800 disabled:opacity-50"
                   >
@@ -481,7 +524,7 @@ export const DisciplinePanel: React.FC<DisciplinePanelProps> = ({
                             <span className="inline-flex items-center gap-1 text-[9px] font-black text-emerald-700"><CheckCircle2 className="h-3.5 w-3.5" /> Terbit</span>
                           ) : (
                             <button
-                              type="button" disabled={busyKey === warningKey(evaluation.staffId, month, evaluation.suggestedLevel) || !disciplineReady}
+                              type="button" disabled={busyKey === warningKey(evaluation.staffId, month, evaluation.suggestedLevel) || !disciplineReady || loadingMonth || loadedMonth !== month}
                               onClick={() => void issueOne(evaluation)}
                               className="rounded-lg bg-rose-700 px-2.5 py-1.5 text-[9.5px] font-black text-white hover:bg-rose-800 disabled:opacity-50"
                             >
@@ -503,6 +546,8 @@ export const DisciplinePanel: React.FC<DisciplinePanelProps> = ({
             </div>
             <p className="mt-2 text-[9.5px] font-semibold leading-snug text-[var(--text-tertiary)]">
               KPI: skor 100 − (4×telat) − (menit telat/10) − (12×alpha) − (6×lupa clock-out). Level tertinggi yang memenuhi ambang dipakai untuk peringatan.
+              {loadingMonth || loadedMonth !== month ? ' Memuat data absensi bulan ini…' : ''}
+              {monthLoadFailed ? ' Data absensi bulan ini gagal dimuat — evaluasi memakai data yang tersedia (30 hari terakhir). Coba Segarkan.' : ''}
             </p>
           </div>
         </div>
@@ -576,7 +621,7 @@ export const DisciplinePanel: React.FC<DisciplinePanelProps> = ({
 
       {canManage && (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--panel-border)] bg-[var(--surface-secondary)]/60 px-3 py-2 text-[9.5px] font-semibold text-[var(--text-tertiary)]">
-          <Award className="h-3.5 w-3.5" /> Evaluasi memakai data absensi tersinkron ({attendanceRecords.length.toLocaleString('id-ID')} record) + izin disetujui + hari kerja. Cabut akses/putus kerja hanya berjalan setelah Anda konfirmasi.
+          <Award className="h-3.5 w-3.5" /> Evaluasi memakai data absensi {month} ({evaluationRecords.length.toLocaleString('id-ID')} record) + izin disetujui + hari kerja. Cabut akses/putus kerja hanya berjalan setelah Anda konfirmasi.
         </div>
       )}
     </div>

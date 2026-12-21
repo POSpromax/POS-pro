@@ -22,18 +22,15 @@ Dua masalah ditangani dalam satu putaran audit:
 - Sebelumnya tombol **Bayar** langsung membuka `PaymentModal`; 400 baru muncul setelah server menolak. Tidak ada penanda di keranjang dan tidak ada jalur memperbaiki item yang sudah ada.
 - Angka **Rp 0** pada modal pembayaran tidak otomatis bug: bisa order dengan diskon 100% (mis. staff eating) — yang memblokir adalah 400 topping wajib. Yang diperbaiki adalah alur validasinya.
 
-### Perbaikan
+### Perbaikan (revisi kebijakan 21 Des sore)
 
-- Helper bersama **`getMissingRequiredCondiments()`** di `src/utils/condimentUtils.ts` — memakai aturan yang sama dengan server (grup aktif, berlaku untuk menu, required/minSelect). Kini dipakai sebelum Bayar/Simpan.
-- Cashier (`src/components/POS/CashierView.tsx`):
-  - Banner di keranjang: **“N topping wajib belum dipilih · {nama item}”** + tombol **Lengkapi**.
-  - Menekan **Bayar** atau **Simpan** dengan topping kurang tidak lagi mengirim request → membuka modal topping untuk item pertama yang kurang, dalam **mode perbaikan item keranjang** (memperbarui item yang ada, bukan menambah item baru).
-  - Setelah disimpan, modal membuka gap berikutnya; bila semua lengkap, aksi yang tadi diminta (**Bayar** → buka PaymentModal; **Simpan** → simpan order) berjalan otomatis.
-  - Modal memakai `initialSelectedCondiments` yang **stabil** (useMemo) agar pilihan tidak ter-reset saat render.
-  - Menutup modal membatalkan antrean perbaikan (tidak memaksa).
-- Server: pesan error diperjelas menjadi **`{grup} wajib dipilih untuk {nama menu}`** sehingga error lain di masa depan langsung menunjuk item.
-- Tidak mengubah aturan bisnis: topping wajib tetap wajib saat Topping ON; saklar Topping OFF tetap melewati aturan (perilaku lama).
-- Test baru: `tests/condimentPreflight.test.ts` (6 test) — gap terdeteksi, lolos bila terpilih, opsional tidak menghalangi, saklar OFF, multi-item, minSelect > 1.
+Keputusan pemilik: **di POS kasir topping tidak wajib ON/OFF dan tidak boleh memblokir pembayaran** — kasir boleh melewatkan topping. Aturan wajib hanya untuk **Self Order**.
+
+- Server (`src/server/orderManagement.ts`): validasi `wajib dipilih` dan `minimum pilihan` hanya berlaku bila `source === 'SELF_ORDER'`. Checkout POS tidak lagi 400 karena topping; `max` dan validasi opsi tetap dijaga.
+- Modal (`CondimentSelectionModal.tsx`): `isGroupRequired(group, false) = false` — POS boleh menambah item tanpa memilih topping walau grup diset wajib; Self Order tetap wajib (KUAH/ISIAN + required/minSelect).
+- CashierView: preflight blocking dari commit sebelumnya **dicabut**; tombol Bayar/Simpan kembali langsung memproses. Saklar Topping hanya mengatur apakah modal pilihan ditawarkan — bukan syarat bayar.
+- Perbaikan alur terkait: **Simpan** kini menunggu hasil server; keranjang hanya dikosongkan bila server mengonfirmasi sukses (`handleSaveHoldOrder` mengembalikan boolean), sehingga input kasir tidak hilang saat offline/gagal.
+- Test kebijakan: `tests/condimentPolicy.test.ts` (POS selalu opsional; Self Order tetap wajib).
 
 ## 3. Referensi & prinsip disiplin
 
@@ -109,10 +106,10 @@ Evaluasi bulanan (otomatis saat tab Disiplin dibuka / tombol Segarkan)
 | `src/components/Attendance/DisciplinePanel.tsx` | UI aturan, evaluasi KPI, riwayat, tindak lanjut, konfirmasi karyawan |
 | `src/components/Attendance/AttendanceHrPanel.tsx` | Tab Disiplin, banner peringatan, simpan aturan |
 | `src/components/Navigation/HrNotificationBell.tsx` | Routing notifikasi ke tab Disiplin |
-| `src/utils/condimentUtils.ts` | `getMissingRequiredCondiments` |
-| `src/components/POS/CashierView.tsx` | Preflight topping, mode perbaikan item, banner, auto-lanjut Bayar/Simpan |
-| `src/server/orderManagement.ts` | Pesan 400 menyebut nama menu |
-| `tests/condimentPreflight.test.ts`, `tests/hrDiscipline.test.ts` | 6 + 7 test baru |
+| `src/components/POS/CashierView.tsx` | Preflight blocking topping dicabut (kebijakan final: POS opsional); Simpan menunggu hasil server sebelum mengosongkan keranjang |
+| `src/components/POS/CondimentSelectionModal.tsx` | `isGroupRequired(..., false) = false` → POS boleh lewat topping; Self Order tetap wajib |
+| `src/server/orderManagement.ts` | Validasi wajib/min hanya Self Order; pesan 400 menyebut nama menu |
+| `tests/condimentPolicy.test.ts`, `tests/hrDiscipline.test.ts` | 2 + 7 test baru |
 
 ## 6. Validasi
 

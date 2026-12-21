@@ -507,6 +507,9 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
 
   const saveHrPolicy = async () => {
     if (scopeAll) { onShowToast('Mode Konsolidasi', 'Pindah ke OUTLET INI untuk mengubah kebijakan HR.'); return; }
+    // Jangan menimpa kebijakan yang sudah ada dengan draft default saat data
+    // HR belum selesai dimuat.
+    if (!data.hrConfig) { onShowToast('Data HR Belum Siap', 'Tunggu data HR selesai dimuat lalu coba lagi.'); return; }
     setLoading(true);
     try {
       await saveHrConfig({ branchId: currentBranch.id, ...hrConfigDraft });
@@ -524,6 +527,7 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
   // Simpan aturan disiplin lewat kanal kebijakan HR yang sama (satu cabang HR).
   const saveDisciplineRules = async (nextRules: DisciplineRules) => {
     if (scopeAll) throw new Error('Pindah ke OUTLET INI untuk mengubah aturan disiplin.');
+    if (!data.hrConfig) throw new Error('Data HR belum selesai dimuat. Tunggu sebentar lalu coba lagi.');
     const normalized = normalizeDisciplineRules(nextRules);
     await saveHrConfig({ branchId: currentBranch.id, ...hrConfigDraft, disciplineRules: normalized });
     setHrConfigDraft((current) => ({ ...current, disciplineRules: normalized }));

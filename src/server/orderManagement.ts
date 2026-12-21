@@ -789,7 +789,11 @@ export async function handleOrderRequest(
       if (names.length === 0) continue;
       if (!applicable) return fail(400, `${group.name} tidak berlaku untuk menu ini`);
       if (names.length > Number(group.max_select || 1)) return fail(400, `Pilihan ${group.name} melebihi batas`);
-      if (names.length < Number(group.min_select || 0)) return fail(400, `${group.name} belum memenuhi jumlah pilihan minimum`);
+      // Minimum pilihan hanya ditegakkan untuk Self Order (QR). Di POS kasir,
+      // topping selalu opsional agar pembayaran tidak terblokir.
+      if (source === 'SELF_ORDER' && names.length < Number(group.min_select || 0)) {
+        return fail(400, `${group.name} belum memenuhi jumlah pilihan minimum`);
+      }
       if (names.length > 0) selectedGroupIds.add(group.id);
       for (const name of names) {
         const key = `${group.id}:${String(name).trim().toLocaleLowerCase('id-ID')}`;
@@ -815,7 +819,7 @@ export async function handleOrderRequest(
             ? 'FILLING'
             : 'NONE';
       const requiredForSelfOrder = source === 'SELF_ORDER' && (selfOrderRole === 'BROTH' || selfOrderRole === 'FILLING');
-      if (condimentsEnabled && applicable && (group.required || Number(group.min_select || 0) > 0 || requiredForSelfOrder) && !selectedGroupIds.has(group.id)) {
+      if (source === 'SELF_ORDER' && condimentsEnabled && applicable && (group.required || Number(group.min_select || 0) > 0 || requiredForSelfOrder) && !selectedGroupIds.has(group.id)) {
         return fail(400, `${group.name} wajib dipilih untuk ${menu.name}`);
       }
     }

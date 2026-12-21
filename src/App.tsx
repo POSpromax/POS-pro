@@ -2126,18 +2126,18 @@ export default function App() {
     ]);
   };
 
-  const handleSaveHoldOrder = async (draftOrder: Order) => {
-    if (!ensureOpenShift('menyimpan transaksi')) return;
+  const handleSaveHoldOrder = async (draftOrder: Order): Promise<boolean> => {
+    if (!ensureOpenShift('menyimpan transaksi')) return false;
     const persistedOrder = orders.find((order) => order.id === draftOrder.id);
     if (persistedOrder?.paymentStatus === 'PAID' || persistedOrder?.status === 'CANCELLED') {
       showPushToast('Pesanan Terkunci', 'Pesanan lunas atau dibatalkan tidak dapat diubah. Buat order baru untuk transaksi berikutnya.');
-      return;
+      return false;
     }
     let saved = draftOrder;
     if (cloudReadiness.supabase) {
       if (!isOnline) {
         showPushToast('Order Belum Disimpan', 'Terminal offline. Sambungkan internet lalu coba kembali.');
-        return;
+        return false;
       }
       try {
         saved = await submitCloudOrder(draftOrder);
@@ -2149,7 +2149,7 @@ export default function App() {
       } catch (error) {
         setIsShiftStatusLoading(false);
         showPushToast('Order Gagal Disimpan', error instanceof Error ? error.message : 'Cloud belum menerima transaksi. Silakan coba kembali.');
-        return;
+        return false;
       }
     } else {
       saved = DBStorage.saveOrder(draftOrder, isOnline);
@@ -2159,6 +2159,7 @@ export default function App() {
       setCurrentShift(DBStorage.getCurrentShift());
     }
     showPushToast('Pesanan Disimpan', `Order ${formatOrderLabel(saved)} masuk antrean. Buka lewat Queue POS untuk melanjutkan.`);
+    return true;
   };
 
   const handleOpenCheckoutModal = (draftOrder: Partial<Order>) => {
