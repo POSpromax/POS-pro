@@ -14,6 +14,7 @@ import {
 } from '../../utils/hrDiscipline';
 import { cloudReadiness } from '../../lib/runtimeEnv';
 import { loadSchedule, type ShiftAssignment } from '../../services/scheduleService';
+import { listCloudBranches } from '../../services/branchService';
 import {
   buildWhatsAppSlipUrl,
   calculatePayslip,
@@ -161,6 +162,9 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
   // pengaturan karyawan (shiftStart/shiftEnd/workDays) bila belum ada assignment.
   const [scheduleAssignments, setScheduleAssignments] = useState<ShiftAssignment[]>([]);
   const [scheduleLoadedMonth, setScheduleLoadedMonth] = useState('');
+  // Daftar cabang untuk penanda lokasi (kode BGR-01/BGR-02) pada matriks gabungan.
+  const [branchList, setBranchList] = useState<Branch[]>([]);
+  const [matrixBranchFilter, setMatrixBranchFilter] = useState<string>('ALL');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const refreshInFlight = useRef(false);
@@ -335,6 +339,29 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
     }
     return map;
   }, [scheduleAssignments]);
+
+  useEffect(() => {
+    if (!cloudReadiness.supabase) return undefined;
+    let cancelled = false;
+    void listCloudBranches()
+      .then((list) => { if (!cancelled) setBranchList(list); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
+
+  const branchLabelById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const branch of branchList) map.set(branch.id, branch.code || branch.name);
+    map.set(currentBranch.id, currentBranch.code || currentBranch.name);
+    return map;
+  }, [branchList, currentBranch]);
+  const branchNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const branch of branchList) map.set(branch.id, branch.name);
+    map.set(currentBranch.id, currentBranch.name);
+    return map;
+  }, [branchList, currentBranch]);
+
   const { recordsByStaff, recordsByStaffAndDate, earliestTrackedDate } = useMemo(() => {
     const grouped = new Map<string, AttendanceRecord[]>();
     const byDate = new Map<string, Map<string, AttendanceRecord[]>>();
@@ -378,6 +405,21 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
     () => (canManage ? branchStaff : branchStaff.filter((staff) => staff.id === activeUser.id)),
     [canManage, branchStaff, activeUser.id],
   );
+  // Filter cabang opsional: default ALL = matriks gabungan semua cabang.
+  const matrixVisibleStaff = useMemo(() => {
+    if (matrixBranchFilter === 'ALL') return visibleStaff;
+    const matched = new Set<string>();
+    for (const staff of branchStaff) {
+      if ((staff.branchIds || []).includes(matrixBranchFilter)) matched.add(staff.id);
+    }
+    for (const assignment of scheduleAssignments) {
+      if (assignment.branch_id === matrixBranchFilter && assignment.status !== 'CANCELLED') matched.add(assignment.user_id);
+    }
+    for (const record of attendanceRecords) {
+      if (record.branchId === matrixBranchFilter) matched.add(record.staffId);
+    }
+    return visibleStaff.filter((staff) => matched.has(staff.id));
+  }, [matrixBranchFilter, visibleStaff, branchStaff, scheduleAssignments, attendanceRecords]);
   const rangeRecords = useMemo(() => {
     // Data rentang hanya dipakai tab Detail Absen; tab lain tidak perlu memfilter
     // ribuan record setiap kali panel dirender.
@@ -469,9 +511,14 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
     // Matriks & KPI hanya dirender di tab Detail Absen. Saat pengguna berada di
     // Jadwal Shift / Izin & Kasbon / Payroll, jangan buang waktu membangun 31
     // hari × N staff sel yang tidak dilihat.
-    const matrixStaff = tab === 'HISTORY' ? visibleStaff : [];
+    const matrixStaff = tab === 'HISTORY' ? matrixVisibleStaff : [];
+    const branchShort = (branchId: string) => branchLabelById.get(branchId) || branchId.slice(0, 6).toUpperCase();
 
-    type ShiftInfo = { label: string; startsAt: string; endsAt: string; hasTime: boolean };
+    type ShiftInfo = {
+      label: string; startsAt: string; endsAt: string; hasTime: boolean;
+      scheduledBranchIds: string[];
+      shifts: Array<{ label: string; startsAt: string; endsAt: string; branchId: string }>;
+    };
     /**
      * Jadwal shift seorang staf pada tanggal tertentu:
      * 1) assignment per tanggal (Jadwal Shift 067) — menang, termasuk OFF;
@@ -481,15 +528,26 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
     const shiftFor = (staff: UserAccount, dateKey: string): ShiftInfo | null => {
       const explicit = assignmentByStaffDate.get(`${staff.id}|${dateKey}`) || [];
       if (explicit.length) {
-        const active = explicit.find((item) => item.status !== 'OFF');
-        if (!active) return null;
-        const startsAt = String(active.starts_at || '').slice(0, 5);
-        const endsAt = String(active.ends_at || '').slice(0, 5);
+        const active = explicit.filter((item) => item.status !== 'OFF');
+        if (!active.length) return null;
+        const shifts = active.map((item) => {
+          const startsAt = String(item.starts_at || '').slice(0, 5);
+          const endsAt = String(item.ends_at || '').slice(0, 5);
+          return {
+            label: item.label || shiftLabelFromTimes(startsAt, endsAt),
+            startsAt,
+            endsAt,
+            branchId: item.branch_id,
+          };
+        });
+        const first = shifts[0];
         return {
-          label: active.label || shiftLabelFromTimes(startsAt, endsAt),
-          startsAt,
-          endsAt,
-          hasTime: Boolean(startsAt && endsAt),
+          label: first.label,
+          startsAt: first.startsAt,
+          endsAt: first.endsAt,
+          hasTime: Boolean(first.startsAt && first.endsAt),
+          scheduledBranchIds: [...new Set(shifts.map((shift) => shift.branchId))],
+          shifts,
         };
       }
       const dow = dayOfWeekByDay.get(Number(dateKey.slice(-2))) ?? 0;
@@ -497,24 +555,51 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
       if (!staffWorkDays.includes(dow)) return null;
       const startsAt = String(staff.shiftStart || '').slice(0, 5);
       const endsAt = String(staff.shiftEnd || '').slice(0, 5);
+      const scheduledBranchIds = staff.branchIds?.length ? staff.branchIds : [currentBranch.id];
       return {
         label: startsAt ? shiftLabelFromTimes(startsAt, endsAt) : 'KERJA',
         startsAt,
         endsAt,
         hasTime: Boolean(startsAt && endsAt),
+        scheduledBranchIds,
+        shifts: [{
+          label: startsAt ? shiftLabelFromTimes(startsAt, endsAt) : 'KERJA',
+          startsAt, endsAt, branchId: scheduledBranchIds[0],
+        }],
       };
     };
 
     const evalDay = (staff: UserAccount, dateKey: string): {
       code: DayCode; minutesLate: number; workMinutes: number; clockInMin: number | null; leaveType?: string;
-      shiftText: string; shiftTitle: string;
+      shiftText: string; shiftTitle: string; locationText: string; locationTitle: string;
     } => {
-      const shift = shiftFor(staff, dateKey);
-      const shiftText = shift?.hasTime ? `${shift.startsAt}–${shift.endsAt}` : '';
-      const shiftTitle = shift
-        ? (shift.hasTime ? `Shift ${shift.label} ${shift.startsAt}–${shift.endsAt}` : 'Jadwal kerja (jam belum diatur)')
-        : 'Tidak ada jadwal shift';
       const records = recordsByStaffAndDate.get(staff.id)?.get(dateKey) || [];
+      // Lokasi aktual tempat karyawan clock-in/out (bisa beda dari lokasi jadwal
+      // saat rolling); bila belum ada absensi gunakan lokasi jadwal.
+      const attendedBranchIds = [...new Set(records
+        .map((record) => record.branchId || '')
+        .filter((branchId) => Boolean(branchId)))];
+      const shift = shiftFor(staff, dateKey);
+      const locationIds = attendedBranchIds.length ? attendedBranchIds : (shift?.scheduledBranchIds || []);
+      const locationCodes = locationIds.map((branchId) => branchShort(branchId));
+      const locationNames = locationIds.map((branchId) => branchNameById.get(branchId) || branchShort(branchId));
+      const locationText = locationCodes.length
+        ? locationCodes.length > 2
+          ? `${locationCodes.slice(0, 2).join('+')}+${locationCodes.length - 2}`
+          : locationCodes.join('+')
+        : '';
+      const shiftText = shift?.hasTime ? `${shift.startsAt}–${shift.endsAt}` : '';
+      const scheduledText = shift?.shifts?.length
+        ? shift.shifts.map((item) => `${branchShort(item.branchId)} ${item.label} ${item.startsAt}–${item.endsAt}`.trim()).join('; ')
+        : '';
+      const attendedText = attendedBranchIds.length
+        ? `Hadir di ${attendedBranchIds.map((id) => branchShort(id)).join(', ')}`
+        : '';
+      const shiftTitle = [
+        scheduledText ? `Jadwal: ${scheduledText}` : 'Tidak ada jadwal shift',
+        attendedText && attendedBranchIds.some((id) => !(shift?.scheduledBranchIds || []).includes(id)) ? attendedText : '',
+      ].filter(Boolean).join(' · ');
+      const locationTitle = locationNames.join(', ');
       const clockIns = records.filter((record) => record.type === 'CLOCK_IN');
       if (clockIns.length) {
         let openClockIn: AttendanceRecord | null = null;
@@ -531,23 +616,23 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
         const lateClockIns = clockIns.filter((record) => record.status === 'LATE');
         const minutesLate = lateClockIns.reduce((sum, record) => sum + Math.max(0, record.minutesLate || 0), 0);
         const clockInMin = cachedRecordClockMinute(firstClockIn);
-        if (lateClockIns.length) return { code: 'LATE', minutesLate, workMinutes, clockInMin, shiftText, shiftTitle };
-        if (openClockIn) return { code: 'OPEN', minutesLate: 0, workMinutes, clockInMin, shiftText, shiftTitle };
-        return { code: 'PRESENT', minutesLate: 0, workMinutes, clockInMin, shiftText, shiftTitle };
+        if (lateClockIns.length) return { code: 'LATE', minutesLate, workMinutes, clockInMin, shiftText, shiftTitle, locationText, locationTitle };
+        if (openClockIn) return { code: 'OPEN', minutesLate: 0, workMinutes, clockInMin, shiftText, shiftTitle, locationText, locationTitle };
+        return { code: 'PRESENT', minutesLate: 0, workMinutes, clockInMin, shiftText, shiftTitle, locationText, locationTitle };
       }
       const staffLeaves = approvedLeavesByStaff.get(staff.id);
       const matchedLeave = staffLeaves?.find((r) => r.start_date <= dateKey && dateKey <= r.end_date);
-      if (matchedLeave) return { code: 'LEAVE', minutesLate: 0, workMinutes: 0, clockInMin: null, leaveType: matchedLeave.leave_type, shiftText, shiftTitle };
-      if (!shift) return { code: 'OFF', minutesLate: 0, workMinutes: 0, clockInMin: null, shiftText: '', shiftTitle };
-      if (dateKey >= todayKey) return { code: 'UPCOMING', minutesLate: 0, workMinutes: 0, clockInMin: null, shiftText, shiftTitle };
+      if (matchedLeave) return { code: 'LEAVE', minutesLate: 0, workMinutes: 0, clockInMin: null, leaveType: matchedLeave.leave_type, shiftText, shiftTitle, locationText, locationTitle };
+      if (!shift) return { code: 'OFF', minutesLate: 0, workMinutes: 0, clockInMin: null, shiftText: '', shiftTitle, locationText, locationTitle };
+      if (dateKey >= todayKey) return { code: 'UPCOMING', minutesLate: 0, workMinutes: 0, clockInMin: null, shiftText, shiftTitle, locationText, locationTitle };
       const joinKey = staff.joinDate ? String(staff.joinDate).slice(0, 10) : '';
-      if (dateKey < trackingStart || (joinKey && dateKey < joinKey)) return { code: 'UPCOMING', minutesLate: 0, workMinutes: 0, clockInMin: null, shiftText, shiftTitle };
-      return { code: 'ABSENT', minutesLate: 0, workMinutes: 0, clockInMin: null, shiftText, shiftTitle };
+      if (dateKey < trackingStart || (joinKey && dateKey < joinKey)) return { code: 'UPCOMING', minutesLate: 0, workMinutes: 0, clockInMin: null, shiftText, shiftTitle, locationText, locationTitle };
+      return { code: 'ABSENT', minutesLate: 0, workMinutes: 0, clockInMin: null, shiftText, shiftTitle, locationText, locationTitle };
     };
 
     const rows: Array<{
       staff: UserAccount;
-      cells: Array<{ day: number; dateKey: string; label: string; tone: string; title: string; shiftText: string }>;
+      cells: Array<{ day: number; dateKey: string; label: string; tone: string; title: string; shiftText: string; locationText: string }>;
     }> = [];
 
     const kpis = matrixStaff.map((staff) => {
@@ -569,8 +654,8 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
           : s.code === 'LEAVE'
             ? `${s.leaveType || 'Izin'} (disetujui)`
             : base.title;
-        const title = `${baseTitle} · ${s.shiftTitle}`;
-        return { day, dateKey, label: base.label, tone: base.tone, title, shiftText: s.shiftText };
+        const title = `${baseTitle} · ${s.shiftTitle}${s.locationTitle ? ` · Lokasi: ${s.locationTitle}` : ''}`;
+        return { day, dateKey, label: base.label, tone: base.tone, title, shiftText: s.shiftText, locationText: s.locationText };
       });
       rows.push({ staff, cells });
 
@@ -584,7 +669,7 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
     });
 
     return { matrixRows: rows, staffKpis: kpis };
-  }, [tab, visibleStaff, matrixDays, dayOfWeekByDay, attendanceMonth, recordsByStaffAndDate, approvedLeavesByStaff, workingDaysConfig, todayKey, trackingStart, CELL_STYLE, assignmentByStaffDate]);
+  }, [tab, matrixVisibleStaff, matrixDays, dayOfWeekByDay, attendanceMonth, recordsByStaffAndDate, approvedLeavesByStaff, workingDaysConfig, todayKey, trackingStart, CELL_STYLE, assignmentByStaffDate, branchLabelById, branchNameById, currentBranch.id]);
 
   // Ringkasan per staff dihitung SEKALI dalam satu lintasan (bukan filter +
   // sort + find untuk tiap kartu pada setiap render). Kartu memakai lookup O(1).
@@ -1008,7 +1093,12 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
           <div className="ui-worksheet-card">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--panel-border)] px-4 py-3.5">
               <div>
-                <h3 className="text-sm font-extrabold text-[var(--text-primary)]">Worksheet Matriks 1 Bulan</h3>
+                <h3 className="text-sm font-extrabold text-[var(--text-primary)]">
+                  Worksheet Matriks 1 Bulan
+                  <span className="ml-1.5 text-[10px] font-black uppercase tracking-wider text-[var(--primary-hover)]">
+                    {matrixBranchFilter === 'ALL' ? '· Gabungan Semua Cabang' : `· ${branchLabelById.get(matrixBranchFilter) || 'Cabang'}`}
+                  </span>
+                </h3>
                 <p className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[10.5px] font-semibold text-[var(--text-secondary)]">
                   <span><b className="text-emerald-600">H</b> Hadir</span>
                   <span><b className="text-amber-600">T</b> Telat</span>
@@ -1016,10 +1106,29 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
                   <span><b className="text-violet-600">I</b> Izin/Sakit</span>
                   <span><b className="text-slate-400">L</b> Libur</span>
                   <span><b className="text-rose-600">A</b> Alpha</span>
-                  <span className="text-[var(--text-tertiary)]">angka kecil di bawah sel = jam shift (Jadwal Shift / pengaturan karyawan)</span>
+                  <span className="text-[var(--text-tertiary)]">baris kecil di bawah status: <b>kode cabang</b> (lokasi jadwal/absen) lalu <b>jam shift</b></span>
                 </p>
               </div>
-              <span className="rounded-full border border-[var(--panel-border)] bg-[var(--surface-secondary)] px-3 py-1 text-[11px] font-bold tabular-nums text-[var(--text-secondary)]">{attendanceMonth}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wide text-[var(--text-tertiary)]">
+                  Cabang
+                  <select
+                    value={matrixBranchFilter}
+                    onChange={(event) => setMatrixBranchFilter(event.target.value)}
+                    className="ui-input h-8 w-auto text-[11px] font-bold"
+                    title="Gabungan semua cabang (default) atau saring satu cabang"
+                  >
+                    <option value="ALL">Semua Cabang (gabungan)</option>
+                    {branchList.map((branch) => (
+                      <option key={branch.id} value={branch.id}>{branch.code || branch.name}{branch.code && branch.name && branch.name !== branch.code ? ` · ${branch.name}` : ''}</option>
+                    ))}
+                    {!branchList.some((branch) => branch.id === currentBranch.id) && (
+                      <option value={currentBranch.id}>{currentBranch.code || currentBranch.name}</option>
+                    )}
+                  </select>
+                </label>
+                <span className="rounded-full border border-[var(--panel-border)] bg-[var(--surface-secondary)] px-3 py-1 text-[11px] font-bold tabular-nums text-[var(--text-secondary)]">{attendanceMonth}</span>
+              </div>
             </div>
             <div className="ui-worksheet-scroll">
               <table className="ui-worksheet text-[10.5px]">
@@ -1049,6 +1158,11 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
                           >
                             {cell.label}
                           </button>
+                          {cell.locationText && (
+                            <span className="mt-0.5 block text-[7px] font-black leading-none text-[var(--primary-text)]">
+                              {cell.locationText}
+                            </span>
+                          )}
                           {cell.shiftText && (
                             <span className="mt-0.5 block text-[7.5px] font-bold leading-none tabular-nums text-[var(--text-tertiary)]">
                               {cell.shiftText}

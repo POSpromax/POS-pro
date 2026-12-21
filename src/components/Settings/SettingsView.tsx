@@ -297,6 +297,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Edit Staff Modal State
   const [editingStaff, setEditingStaff] = useState<UserAccount | null>(null);
+  // ── Tabel Pengaturan Karyawan (edit cepat jam shift/hari kerja/status) ─────
+  const [staffQuickEdits, setStaffQuickEdits] = useState<Record<string, Partial<{
+    shiftStart: string; shiftEnd: string; workDays: number[]; isActive: boolean;
+  }>>>({});
+  const [staffQuickSavingId, setStaffQuickSavingId] = useState<string | null>(null);
+
+  const staffQuickValue = (staff: UserAccount) => ({
+    shiftStart: staff.shiftStart || '08:00',
+    shiftEnd: staff.shiftEnd || '16:00',
+    workDays: staffWorkDays(staff),
+    isActive: staff.isActive !== false,
+    ...(staffQuickEdits[staff.id] || {}),
+  });
+  const patchStaffQuick = (id: string, patch: Partial<{ shiftStart: string; shiftEnd: string; workDays: number[]; isActive: boolean }>) => {
+    setStaffQuickEdits((prev) => ({ ...prev, [id]: { ...(prev[id] || {}), ...patch } }));
+  };
+  const clearStaffQuick = (id: string) => setStaffQuickEdits((prev) => {
+    if (!(id in prev)) return prev;
+    const next = { ...prev };
+    delete next[id];
+    return next;
+  });
+  const staffQuickDirtyIds = Object.keys(staffQuickEdits).filter((id) => staffAccounts.some((staff) => staff.id === id));
+
+  const saveStaffQuickRow = async (staff: UserAccount, options?: { silent?: boolean }): Promise<boolean> => {
+    const value = staffQuickValue(staff);
+    if (!value.shiftStart || !value.shiftEnd) {
+      toast('Data Belum Lengkap', `Jam shift ${staff.name} belum lengkap.`);
+      return false;
+    }
+    if (!value.workDays.length) {
+      toast('Data Belum Lengkap', `Pilih minimal satu hari kerja untuk ${staff.name}.`);
+      return false;
+    }
+    setStaffQuickSavingId(staff.id);
+    try {
+      await onSaveStaff({
+        ...staff,
+        shiftStart: value.shiftStart,
+        shiftEnd: value.shiftEnd,
+        workDays: [...value.workDays].sort((left, right) => left - right),
+        isActive: value.isActive,
+      });
+      clearStaffQuick(staff.id);
+      if (!options?.silent) {
+        toast('Pengaturan Karyawan Disimpan', `${staff.name}: ${value.shiftStart}–${value.shiftEnd} · ${value.workDays.length} hari kerja.`);
+      }
+      return true;
+    } catch (error) {
+      toast('Gagal Menyimpan Karyawan', error instanceof Error ? error.message : 'Coba lagi.');
+      return false;
+    } finally {
+      setStaffQuickSavingId(null);
+    }
+  };
+
+  const saveAllStaffQuick = async () => {
+    const ids = [...staffQuickDirtyIds];
+    let saved = 0;
+    for (const id of ids) {
+      const staff = staffAccounts.find((item) => item.id === id);
+      if (staff && await saveStaffQuickRow(staff, { silent: true })) saved += 1;
+    }
+    if (saved > 0) toast('Pengaturan Karyawan Disimpan', `${saved} karyawan diperbarui.`);
+  };
   const [accessDraft, setAccessDraft] = useState<AccessControlRule[]>(accessControl);
   const [isSavingAccess, setIsSavingAccess] = useState(false);
   const canManageTenant = activeUserRole === 'SUPER_OWNER' || activeUserRole === 'OWNER';
@@ -1870,6 +1935,159 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       );
                     })}
                   </div>
+                </div>
+
+                {/* ── Tabel Pengaturan Karyawan — edit cepat jam shift, hari kerja, status ── */}
+                <div className="border border-[var(--panel-border)] rounded-2xl bg-[var(--surface-card)]/80 overflow-hidden">
+                  <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--panel-border)] px-4 py-3">
+                    <div>
+                      <p className="text-xs font-black uppercase tracking-wide text-[var(--primary-hover)]">Tabel Pengaturan Karyawan</p>
+                      <p className="mt-0.5 text-[11px] font-medium text-[var(--text-tertiary)]">
+                        Atur jam shift, hari kerja, dan status aktif langsung dari tabel. Jadwal absen otomatis membaca pengaturan ini bila belum ada Jadwal Shift per tanggal.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-full bg-[var(--surface-secondary)] px-2.5 py-1 text-[10px] font-bold text-[var(--text-secondary)]">
+                        {staffQuickDirtyIds.length} perubahan belum disimpan
+                      </span>
+                      <button
+                        type="button"
+                        disabled={!staffQuickDirtyIds.length || staffQuickSavingId !== null}
+                        onClick={() => void saveAllStaffQuick()}
+                        className="ui-button ui-button-primary min-h-8 px-3 text-[10px] disabled:opacity-40"
+                      >
+                        <Save className="h-3.5 w-3.5" /> Simpan semua
+                      </button>
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="ui-worksheet min-w-[900px] text-left text-[11px]">
+                      <thead>
+                        <tr>
+                          <th className="px-3 py-2.5">Karyawan</th>
+                          <th className="px-3 py-2.5">Outlet</th>
+                          <th className="px-3 py-2.5">Mulai shift</th>
+                          <th className="px-3 py-2.5">Selesai shift</th>
+                          <th className="px-3 py-2.5">Hari kerja</th>
+                          <th className="px-3 py-2.5 text-center">Status</th>
+                          <th className="px-3 py-2.5 text-right">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {staffAccounts.map((stf) => {
+                          const value = staffQuickValue(stf);
+                          const dirty = Boolean(staffQuickEdits[stf.id]);
+                          const saving = staffQuickSavingId === stf.id;
+                          return (
+                            <tr key={stf.id} className={dirty ? 'bg-amber-50/60' : undefined}>
+                              <td className="px-3 py-2.5">
+                                <p className="font-bold text-[var(--text-primary)]">{stf.name}</p>
+                                <p className="text-[9.5px] font-semibold text-[var(--text-tertiary)]">{stf.role}</p>
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <div className="flex flex-wrap gap-1">
+                                  {(stf.branchIds?.length ? stf.branchIds : [currentBranch.id]).map((branchId) => {
+                                    const branch = branches.find((item) => item.id === branchId);
+                                    return (
+                                      <span key={branchId} className="rounded bg-[var(--surface-secondary)] px-1.5 py-0.5 text-[9px] font-black text-[var(--text-secondary)]">
+                                        {branch?.code || branch?.name || branchId.slice(0, 6)}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <input
+                                  type="time"
+                                  value={value.shiftStart}
+                                  onChange={(event) => patchStaffQuick(stf.id, { shiftStart: event.target.value })}
+                                  className="ui-input h-8 w-[108px] text-[11px] font-bold"
+                                  aria-label={`Jam mulai shift ${stf.name}`}
+                                />
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <input
+                                  type="time"
+                                  value={value.shiftEnd}
+                                  onChange={(event) => patchStaffQuick(stf.id, { shiftEnd: event.target.value })}
+                                  className="ui-input h-8 w-[108px] text-[11px] font-bold"
+                                  aria-label={`Jam selesai shift ${stf.name}`}
+                                />
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <div className="flex gap-1">
+                                  {STAFF_WEEKDAYS.map((day) => {
+                                    const active = value.workDays.includes(day.day);
+                                    return (
+                                      <button
+                                        key={day.day}
+                                        type="button"
+                                        title={`${day.label} — ${active ? 'kerja' : 'libur'}`}
+                                        aria-pressed={active}
+                                        onClick={() => {
+                                          const next = new Set(value.workDays);
+                                          if (next.has(day.day)) next.delete(day.day);
+                                          else next.add(day.day);
+                                          patchStaffQuick(stf.id, { workDays: [...next].sort((left, right) => left - right) });
+                                        }}
+                                        className={`h-7 w-7 rounded-lg text-[9px] font-black transition ${
+                                          active
+                                            ? 'bg-[var(--primary)] text-white shadow-xs'
+                                            : 'bg-[var(--surface-secondary)] text-[var(--text-tertiary)] hover:bg-[var(--panel-border)]'
+                                        }`}
+                                      >
+                                        {day.short}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2.5 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => patchStaffQuick(stf.id, { isActive: !value.isActive })}
+                                  className={`rounded-full px-2.5 py-1 text-[9px] font-black ${
+                                    value.isActive ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
+                                  }`}
+                                >
+                                  {value.isActive ? 'Aktif' : 'Nonaktif'}
+                                </button>
+                              </td>
+                              <td className="px-3 py-2.5 text-right">
+                                <div className="flex justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={!dirty || saving}
+                                    onClick={() => void saveStaffQuickRow(stf)}
+                                    className="rounded-lg bg-[var(--primary)] px-2.5 py-1.5 text-[9.5px] font-black text-white hover:bg-[var(--primary-hover)] disabled:opacity-30"
+                                  >
+                                    {saving ? 'Menyimpan…' : 'Simpan'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingStaff({ ...stf })}
+                                    className="rounded-lg border border-[var(--panel-border)] bg-white px-2.5 py-1.5 text-[9.5px] font-black text-[var(--text-secondary)] hover:bg-[var(--surface-secondary)]"
+                                  >
+                                    Detail
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {staffAccounts.length === 0 && (
+                          <tr>
+                            <td colSpan={7} className="px-3 py-6 text-center text-[11px] font-semibold text-[var(--text-tertiary)]">
+                              Belum ada karyawan. Tambahkan lewat form di bawah.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  <p className="border-t border-[var(--panel-border-light)] px-4 py-2 text-[9.5px] font-semibold text-[var(--text-tertiary)]">
+                    Perubahan jam/hari kerja di sini menjadi fallback jadwal absen & perhitungan telat. Untuk variasi shift per tanggal atau rolling cabang, gunakan <b>HR → Jadwal Shift</b>.
+                  </p>
                 </div>
 
                 {/* Daftar Staff & PIN (Matching Image 6) */}
