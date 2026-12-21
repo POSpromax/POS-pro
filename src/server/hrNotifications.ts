@@ -18,7 +18,8 @@ export type HrNotificationKind =
   | 'SWAP_REQUEST'
   | 'LEAVE_REVIEWED'
   | 'KASBON_REVIEWED'
-  | 'SWAP_REVIEWED';
+  | 'SWAP_REVIEWED'
+  | 'DISCIPLINE_WARNING';
 
 interface NotifyBase {
   tenantId: string;

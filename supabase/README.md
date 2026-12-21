@@ -148,3 +148,17 @@ Nomor 071–072 sengaja dipesan untuk blok audit lain dan tidak dipakai di sini.
 Status produksi 19 Desember 2026: seluruh migration **060–077** terverifikasi aktif
 di database VPS (`ggsupply-supabase-zaht9r-db-1`); rincian di
 `docs/AUDIT-TOTAL-KESIAPAN-AKHIR-POS-PRO-2026-12-19.md`.
+
+## Migration 078 - disiplin, peringatan otomatis & evaluasi karyawan
+
+- `202612210078_hr_discipline_warnings.sql` - `branch_hr_config.discipline_rules`
+  (ambang telat/alpha/lupa clock-out SP1-SP3, pesan & konsekuensi) dan tabel
+  `hr_discipline_warnings` (riwayat peringatan, status ACTIVE/ACKNOWLEDGED/
+  RESOLVED/REVOKED, siapa & kapan, metrik). Menambah jenis notifikasi HR
+  `DISCIPLINE_WARNING`.
+- Evaluasi dihitung dari data absensi nyata (attendance_events + izin APPROVED
+  + hari kerja); peringatan diterbitkan otomatis bila diaktifkan, masuk lonceng
+  HR, dapat dikonfirmasi karyawan, lalu ditindaklanjuti manajemen (selesai /
+  cabut akses / putus kerja dengan konfirmasi).
+- Panduan: `docs/PANDUAN-MIGRASI-078-DISIPLIN-EVALUASI.md`; audit & desain:
+  `docs/AUDIT-DISIPLIN-DAN-TOPPING-POS-2026-12-21.md`.

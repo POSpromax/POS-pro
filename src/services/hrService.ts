@@ -1,4 +1,5 @@
 import { getSupabase } from '../lib/supabase';
+import type { DisciplineRules } from '../utils/hrDiscipline';
 
 // ── Existing types ────────────────────────────────────────────────────────────
 
@@ -49,6 +50,29 @@ export interface HrConfig {
   latePenaltyTiers?: LatePenaltyTier[];
   overtimeMinMinutes?: number;
   workingDays: number[];
+  disciplineRules?: DisciplineRules;
+}
+
+export interface DisciplineWarning {
+  id: string;
+  tenant_id?: string;
+  user_id: string;
+  staffName?: string;
+  period: string;
+  level: number;
+  code: string;
+  title: string;
+  message: string;
+  consequence?: string;
+  metrics?: Record<string, unknown>;
+  status: 'ACTIVE' | 'ACKNOWLEDGED' | 'RESOLVED' | 'REVOKED';
+  recommended_action?: 'NONE' | 'REVOKE_ACCESS' | 'TERMINATE';
+  issued_by?: string | null;
+  issued_at: string;
+  acknowledged_at?: string | null;
+  resolved_at?: string | null;
+  resolution_note?: string | null;
+  created_at?: string;
 }
 
 export interface PayrollAdjustment {
@@ -151,6 +175,9 @@ export interface HrData {
   payrollPeriods?: PayrollPeriodRecord[];
   payrollSnapshots?: PayrollSnapshotRecord[];
   payrollAdjustments?: PayrollAdjustment[];
+  disciplineWarnings?: DisciplineWarning[];
+  /** false bila migration 078 belum diterapkan di database. */
+  disciplineTableReady?: boolean;
 }
 
 // ── HTTP helper ───────────────────────────────────────────────────────────────
@@ -192,6 +219,33 @@ export const saveHrConfig = (payload: Record<string, unknown>) =>
 
 export const savePayrollAdjustment = (payload: { branchId: string; userId: string; period: string; bonus: number; note?: string }) =>
   requestHr('PATCH', { action: 'SAVE_PAYROLL_ADJUSTMENT', ...payload });
+
+// ── Disiplin & evaluasi karyawan (migration 078) ──────────────────────────────
+
+export const issueDisciplineWarning = (payload: {
+  branchId: string;
+  userId: string;
+  period: string;
+  level: number;
+  code?: string;
+  title: string;
+  message: string;
+  consequence?: string;
+  metrics?: Record<string, unknown>;
+  recommendedAction?: 'NONE' | 'REVOKE_ACCESS' | 'TERMINATE';
+  notifyEmployee?: boolean;
+}) => requestHr('PATCH', { action: 'ISSUE_DISCIPLINE_WARNING', ...payload });
+
+export const acknowledgeDisciplineWarning = (payload: { branchId: string; warningId: string }) =>
+  requestHr('PATCH', { action: 'ACKNOWLEDGE_DISCIPLINE_WARNING', ...payload });
+
+export const updateDisciplineWarning = (payload: {
+  branchId: string;
+  warningId: string;
+  warningStatus?: 'ACTIVE' | 'RESOLVED' | 'REVOKED';
+  applyAction?: 'NONE' | 'REVOKE_ACCESS' | 'TERMINATE';
+  resolutionNote?: string;
+}) => requestHr('PATCH', { action: 'UPDATE_DISCIPLINE_WARNING', ...payload });
 
 // ── Kasbon endpoints ──────────────────────────────────────────────────────────
 

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { BatteryWarning, Bell, BellOff, CalendarClock, CheckCheck, ChevronRight, HandCoins, Repeat2, ShieldCheck, Smartphone, X } from 'lucide-react';
+import { BatteryWarning, Bell, BellOff, CalendarClock, CheckCheck, ChevronRight, HandCoins, Repeat2, ShieldAlert, ShieldCheck, Smartphone, X } from 'lucide-react';
 import { ensureRealtimeAuth, getSupabase } from '../../lib/supabase';
 import {
   type HrNotification,
@@ -23,17 +23,20 @@ interface Props {
   /** Owner/manajer: penerima pengajuan, didaftarkan ke penerima latar belakang APK. */
   receivesRequests?: boolean;
   /** Buka layar terkait (tab absensi/HR) untuk notifikasi yang diketuk. */
-  onOpen: (target: 'LEAVE' | 'PAYROLL' | 'SCHEDULE') => void;
+  onOpen: (target: 'LEAVE' | 'PAYROLL' | 'SCHEDULE' | 'DISCIPLINE') => void;
   tone?: 'light' | 'dark';
 }
 
-const KIND_META: Record<HrNotificationKind, { icon: React.ReactNode; tint: string; target: 'LEAVE' | 'PAYROLL' | 'SCHEDULE' }> = {
+type HrBellTarget = 'LEAVE' | 'PAYROLL' | 'SCHEDULE' | 'DISCIPLINE';
+
+const KIND_META: Record<HrNotificationKind, { icon: React.ReactNode; tint: string; target: HrBellTarget }> = {
   LEAVE_REQUEST: { icon: <CalendarClock className="h-4 w-4" />, tint: 'bg-sky-50 text-sky-600', target: 'LEAVE' },
   LEAVE_REVIEWED: { icon: <CalendarClock className="h-4 w-4" />, tint: 'bg-sky-50 text-sky-600', target: 'LEAVE' },
   KASBON_REQUEST: { icon: <HandCoins className="h-4 w-4" />, tint: 'bg-amber-50 text-amber-600', target: 'PAYROLL' },
   KASBON_REVIEWED: { icon: <HandCoins className="h-4 w-4" />, tint: 'bg-amber-50 text-amber-600', target: 'LEAVE' },
   SWAP_REQUEST: { icon: <Repeat2 className="h-4 w-4" />, tint: 'bg-violet-50 text-violet-600', target: 'SCHEDULE' },
   SWAP_REVIEWED: { icon: <Repeat2 className="h-4 w-4" />, tint: 'bg-violet-50 text-violet-600', target: 'SCHEDULE' },
+  DISCIPLINE_WARNING: { icon: <ShieldAlert className="h-4 w-4" />, tint: 'bg-rose-50 text-rose-600', target: 'DISCIPLINE' },
 };
 
 const timeAgo = (iso: string) => {

@@ -816,7 +816,7 @@ export async function handleOrderRequest(
             : 'NONE';
       const requiredForSelfOrder = source === 'SELF_ORDER' && (selfOrderRole === 'BROTH' || selfOrderRole === 'FILLING');
       if (condimentsEnabled && applicable && (group.required || Number(group.min_select || 0) > 0 || requiredForSelfOrder) && !selectedGroupIds.has(group.id)) {
-        return fail(400, `${group.name} wajib dipilih`);
+        return fail(400, `${group.name} wajib dipilih untuk ${menu.name}`);
       }
     }
     const unitPrice = isManual && actor ? Math.max(0, Math.floor(Number(item.price) || 0)) : Number(menu.price || 0) + extras;

@@ -1,13 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, CalendarDays, ChevronRight, Clock3, FileCheck2, History, MessageCircle, Minus,
-  Paperclip, Plus, Save, Send, Settings2, UserRoundSearch, Users, WalletCards, X,
+  Paperclip, Plus, Save, Send, Settings2, ShieldAlert, UserRoundSearch, Users, WalletCards, X,
 } from 'lucide-react';
 import type { AttendanceRecord, Branch, UserAccount } from '../../types/pos';
 import { uploadImage } from '../../services/cloudinaryMedia';
 import { optimizeCloudinaryImage } from '../../utils/imageUrl';
 import { ShiftSchedulePanel } from './ShiftSchedulePanel';
 import { AttendanceLocationsPanel } from './AttendanceLocationsPanel';
+import { DisciplinePanel } from './DisciplinePanel';
+import {
+  DEFAULT_DISCIPLINE_RULES, normalizeDisciplineRules, type DisciplineRules,
+} from '../../utils/hrDiscipline';
 import { cloudReadiness } from '../../lib/runtimeEnv';
 import {
   buildWhatsAppSlipUrl,
@@ -36,7 +40,7 @@ interface Props {
   attendanceRecords: AttendanceRecord[];
   terminalMode: boolean;
   onShowToast: (title: string, message: string) => void;
-  initialTab?: 'HISTORY' | 'LEAVE' | 'PAYROLL' | 'SCHEDULE';
+  initialTab?: 'HISTORY' | 'LEAVE' | 'PAYROLL' | 'SCHEDULE' | 'DISCIPLINE';
 }
 
 const MANAGEMENT = ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'];
@@ -135,11 +139,12 @@ const DEFAULT_HR_CONFIG: HrConfig = {
   ],
   overtimeMinMinutes: 30,
   workingDays: [1, 2, 3, 4, 5, 6],
+  disciplineRules: DEFAULT_DISCIPLINE_RULES,
 };
 
 export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, attendanceRecords, terminalMode, onShowToast, initialTab = 'HISTORY' }: Props) {
   const canManage = MANAGEMENT.includes(activeUser.role) && !terminalMode;
-  const [tab, setTab] = useState<'HISTORY' | 'LEAVE' | 'PAYROLL' | 'SCHEDULE'>(initialTab);
+  const [tab, setTab] = useState<'HISTORY' | 'LEAVE' | 'PAYROLL' | 'SCHEDULE' | 'DISCIPLINE'>(initialTab);
   const [data, setData] = useState<HrData>({ canManage, leaveRequests: [], payrollProfiles: [] });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -218,8 +223,9 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
   useEffect(() => {
     const onOpen = (event: Event) => {
       const next = (event as CustomEvent<string>).detail;
-      if (next === 'LEAVE' || ((next === 'SCHEDULE' || next === 'PAYROLL') && canManage)) setTab(next);
-      else if (next) setTab('LEAVE');
+      if (next === 'LEAVE' || next === 'DISCIPLINE' || ((next === 'SCHEDULE' || next === 'PAYROLL') && canManage)) {
+        setTab(next as 'LEAVE' | 'DISCIPLINE' | 'SCHEDULE' | 'PAYROLL');
+      } else if (next) setTab('LEAVE');
       void refresh();
     };
     const onRefresh = () => { void refresh(); };
@@ -510,6 +516,20 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
     finally { setLoading(false); }
   };
 
+  const myActiveWarnings = useMemo(
+    () => (data.disciplineWarnings || []).filter((warning) => warning.user_id === activeUser.id && warning.status === 'ACTIVE'),
+    [data.disciplineWarnings, activeUser.id],
+  );
+
+  // Simpan aturan disiplin lewat kanal kebijakan HR yang sama (satu cabang HR).
+  const saveDisciplineRules = async (nextRules: DisciplineRules) => {
+    if (scopeAll) throw new Error('Pindah ke OUTLET INI untuk mengubah aturan disiplin.');
+    const normalized = normalizeDisciplineRules(nextRules);
+    await saveHrConfig({ branchId: currentBranch.id, ...hrConfigDraft, disciplineRules: normalized });
+    setHrConfigDraft((current) => ({ ...current, disciplineRules: normalized }));
+    await refresh();
+  };
+
   const sendLeave = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!leave.startDate || !leave.endDate || leave.reason.trim().length < 5) {
@@ -783,9 +803,45 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
           {canManage && <button type="button" onClick={() => setTab('SCHEDULE')} className={`rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'SCHEDULE' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>Jadwal Shift</button>}
           <button type="button" onClick={() => setTab('LEAVE')} className={`rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'LEAVE' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>Izin & Kasbon</button>
           {canManage && <button type="button" onClick={() => setTab('PAYROLL')} className={`rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'PAYROLL' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>Payroll</button>}
+          <button type="button" onClick={() => setTab('DISCIPLINE')} className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'DISCIPLINE' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>
+            {canManage ? 'Disiplin & Evaluasi' : 'Disiplin Saya'}
+            {myActiveWarnings.length > 0 && <span className={`rounded-full px-1.5 py-0.5 text-[9px] font-black ${tab === 'DISCIPLINE' ? 'bg-white/20 text-white' : 'bg-rose-600 text-white'}`}>{myActiveWarnings.length}</span>}
+          </button>
         </div>
       </div>
       {error && <div className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs font-bold text-amber-800">{error}</div>}
+
+      {myActiveWarnings.length > 0 && tab !== 'DISCIPLINE' && (
+        <button
+          type="button"
+          onClick={() => setTab('DISCIPLINE')}
+          className="mb-5 flex w-full flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-left transition-colors hover:bg-rose-100"
+        >
+          <span className="flex min-w-0 items-center gap-2 text-[11.5px] font-black text-rose-800">
+            <ShieldAlert className="h-4 w-4 shrink-0" />
+            Anda memiliki {myActiveWarnings.length} peringatan disiplin aktif — baca dan konfirmasi.
+          </span>
+          <span className="text-[10px] font-black text-rose-700 underline">Buka Disiplin</span>
+        </button>
+      )}
+
+      {tab === 'DISCIPLINE' && (
+        <DisciplinePanel
+          activeUser={activeUser}
+          staffAccounts={staffAccounts}
+          attendanceRecords={attendanceRecords}
+          leaveRequests={data.leaveRequests}
+          warnings={data.disciplineWarnings || []}
+          disciplineReady={data.disciplineTableReady !== false}
+          rules={data.hrConfig?.disciplineRules || DEFAULT_DISCIPLINE_RULES}
+          workingDays={data.hrConfig?.workingDays?.length ? data.hrConfig.workingDays : hrConfigDraft.workingDays}
+          canManage={canManage}
+          currentBranch={currentBranch}
+          onSaveRules={saveDisciplineRules}
+          onRefresh={() => refresh()}
+          onShowToast={onShowToast}
+        />
+      )}
 
       {tab === 'SCHEDULE' && canManage && (
         <>

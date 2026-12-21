@@ -2,6 +2,7 @@ import { resolveHrBranchId } from './hrHome';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor } from './requestAuthorization';
 import { dateRangeId, leaveLabel, notifyApprovers, notifyUser, rupiah } from './hrNotifications';
+import { normalizeDisciplineRules } from '../utils/hrDiscipline';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PERIOD_PATTERN = /^[0-9]{4}-(0[1-9]|1[0-2])$/;
@@ -20,7 +21,10 @@ type HrAction =
   | 'DEDUCT_KASBON'
   | 'FINALIZE_PAYROLL_PERIOD'
   | 'MARK_PAYROLL_PAID'
-  | 'LOCK_PAYROLL_PERIOD';
+  | 'LOCK_PAYROLL_PERIOD'
+  | 'ISSUE_DISCIPLINE_WARNING'
+  | 'ACKNOWLEDGE_DISCIPLINE_WARNING'
+  | 'UPDATE_DISCIPLINE_WARNING';
 
 interface LatePenaltyTier { maxMinutes: number; amount: number }
 
@@ -68,6 +72,20 @@ interface HrPayload {
   period?: string;
   // scope=ALL: rekap KONSOLIDASI seluruh cabang yang dikelola aktor (BACA saja).
   scope?: string;
+  // Aturan disiplin & peringatan karyawan (migration 078).
+  disciplineRules?: unknown;
+  warningId?: string;
+  level?: number;
+  code?: string;
+  title?: string;
+  message?: string;
+  consequence?: string;
+  metrics?: Record<string, unknown>;
+  recommendedAction?: string;
+  warningStatus?: 'ACTIVE' | 'RESOLVED' | 'REVOKED';
+  applyAction?: 'NONE' | 'REVOKE_ACCESS' | 'TERMINATE';
+  notifyEmployee?: boolean;
+  resolutionNote?: string;
 }
 
 export interface HrRequestResult { status: number; data: unknown }
@@ -252,15 +270,25 @@ export async function handleHrRequest(
     if (safePeriod(payload.period)) snapshotQuery = snapshotQuery.eq('period', payload.period!);
     if (!isManagement) snapshotQuery = snapshotQuery.eq('user_id', actorId);
 
-    const [leaveResult, payrollResult, hrConfigResult, advanceResult, periodResult, snapshotResult, adjustmentResult] = await Promise.all([
+    let warningQuery = admin
+      .from('hr_discipline_warnings')
+      .select('*')
+      .eq('tenant_id', profile.tenant_id)
+      .order('issued_at', { ascending: false })
+      .limit(200);
+    if (!isManagement) warningQuery = warningQuery.eq('user_id', actorId);
+
+    const [leaveResult, payrollResult, hrConfigResult, advanceResult, periodResult, snapshotResult, adjustmentResult, warningResult] = await Promise.all([
       leaveQuery,
       payrollQuery,
-      admin.from('branch_hr_config').select('leave_reasons,late_penalty_grace_minutes,working_days,late_penalty_tiers,overtime_min_minutes').eq('branch_id', hrBranchId).maybeSingle(),
+      admin.from('branch_hr_config').select('leave_reasons,late_penalty_grace_minutes,working_days,late_penalty_tiers,overtime_min_minutes,discipline_rules').eq('branch_id', hrBranchId).maybeSingle(),
       advanceQuery,
       periodQuery,
       snapshotQuery,
       admin.from('payroll_adjustments').select('user_id,period,bonus,note').in('branch_id', branchScope),
+      warningQuery,
     ]);
+    const disciplineTableReady = !warningResult.error || !['42P01', '42703', 'PGRST205'].includes(warningResult.error.code || '');
     if (leaveResult.error || payrollResult.error) return fail(500, 'Data HR belum siap. Terapkan migrasi HR terbaru di Supabase.');
     if (advanceResult.error && advanceResult.error.code !== '42P01' && advanceResult.error.code !== '42703') return fail(500, 'Data kasbon tidak dapat dimuat');
     if ((periodResult.error || snapshotResult.error) && !['42P01', '42703'].includes(periodResult.error?.code || snapshotResult.error?.code || '')) {
@@ -271,11 +299,13 @@ export async function handleHrRequest(
     const payrollProfiles = payrollResult.data || [];
     const advances = advanceResult.data || [];
     const snapshots = snapshotResult.data || [];
+    const warningRows = (warningResult.data || []) as any[];
     const userIds = [...new Set([
       ...leaveRequests.map((row: any) => row.user_id),
       ...payrollProfiles.map((row: any) => row.user_id),
       ...advances.map((row: any) => row.user_id),
       ...snapshots.map((row: any) => row.user_id),
+      ...warningRows.map((row: any) => row.user_id),
     ])];
     const [{ data: users }, { data: payrollMemberships }] = userIds.length
       ? await Promise.all([
@@ -329,7 +359,13 @@ export async function handleHrRequest(
           latePenaltyTiers: normalizeTiers(hrConfig?.late_penalty_tiers),
           overtimeMinMinutes: Number(hrConfig?.overtime_min_minutes ?? 30),
           workingDays: hrConfig?.working_days || [1, 2, 3, 4, 5, 6],
+          disciplineRules: normalizeDisciplineRules(hrConfig?.discipline_rules),
         },
+        disciplineWarnings: warningRows.map((row: any) => ({
+          ...row,
+          staffName: names.get(row.user_id) || 'Staff',
+        })),
+        disciplineTableReady,
       },
     };
   }
@@ -552,6 +588,9 @@ export async function handleHrRequest(
     if (!Number.isFinite(overtimeMin) || overtimeMin < 0 || overtimeMin > 480) {
       return fail(400, 'Ambang lembur harus antara 0–480 menit');
     }
+    const disciplineRules = payload.disciplineRules !== undefined
+      ? normalizeDisciplineRules(payload.disciplineRules)
+      : null;
     const { error } = await admin.from('branch_hr_config').upsert({
       tenant_id: profile.tenant_id,
       branch_id: payload.branchId,
@@ -560,11 +599,139 @@ export async function handleHrRequest(
       late_penalty_tiers: tiers,
       overtime_min_minutes: overtimeMin,
       working_days: workingDays,
+      ...(disciplineRules ? { discipline_rules: disciplineRules } : {}),
       updated_by: actorId,
       updated_at: new Date().toISOString(),
     }, { onConflict: 'tenant_id,branch_id' });
-    if (error) return fail(500, 'Konfigurasi HR tidak dapat disimpan');
+    if (error) {
+      return fail(500, disciplineRules
+        ? 'Konfigurasi HR/disiplin tidak dapat disimpan. Pastikan migrasi 078 sudah diterapkan.'
+        : 'Konfigurasi HR tidak dapat disimpan');
+    }
     return { status: 200, data: { success: true } };
+  }
+
+  // ── Disiplin karyawan (migration 078) ─────────────────────────────────────
+  if (method === 'PATCH' && payload.action === 'ISSUE_DISCIPLINE_WARNING') {
+    if (!isManagement) return fail(403, 'Hanya manajemen yang dapat menerbitkan peringatan');
+    const targetUserId = String(payload.userId || '');
+    const period = String(payload.period || '');
+    if (!UUID_PATTERN.test(targetUserId)) return fail(400, 'Staff tidak valid');
+    if (!safePeriod(period)) return fail(400, 'Periode peringatan tidak valid');
+    const level = Math.round(Number(payload.level));
+    if (![1, 2, 3].includes(level)) return fail(400, 'Level peringatan tidak valid');
+    const { data: target } = await admin
+      .from('user_profiles').select('tenant_id,display_name').eq('user_id', targetUserId).maybeSingle();
+    if (!target || target.tenant_id !== profile.tenant_id) return fail(404, 'Staff tidak ditemukan di tenant ini');
+    const recommendedAction = ['NONE', 'REVOKE_ACCESS', 'TERMINATE'].includes(String(payload.recommendedAction || ''))
+      ? String(payload.recommendedAction) : 'NONE';
+    const now = new Date().toISOString();
+    const title = String(payload.title || '').trim().slice(0, 120) || `Peringatan Disiplin ${level}`;
+    const message = String(payload.message || '').trim().slice(0, 600);
+    const consequence = String(payload.consequence || '').trim().slice(0, 300);
+    const { data: warning, error } = await admin.from('hr_discipline_warnings').upsert({
+      tenant_id: profile.tenant_id,
+      user_id: targetUserId,
+      period,
+      level,
+      code: String(payload.code || `SP${level}`).trim().toUpperCase().slice(0, 12),
+      title,
+      message,
+      consequence,
+      metrics: payload.metrics && typeof payload.metrics === 'object' ? payload.metrics : {},
+      recommended_action: recommendedAction,
+      status: 'ACTIVE',
+      issued_by: actorId,
+      issued_at: now,
+      updated_at: now,
+    }, { onConflict: 'tenant_id,user_id,period,level' }).select('*').single();
+    if (error || !warning) {
+      return fail(500, 'Peringatan disiplin gagal disimpan. Pastikan migrasi 078 sudah diterapkan.');
+    }
+    if (payload.notifyEmployee !== false) {
+      await notifyUser(admin, {
+        tenantId: profile.tenant_id,
+        branchId: hrBranchId,
+        actorUserId: actorId,
+        kind: 'DISCIPLINE_WARNING',
+        title: `Peringatan Disiplin ${warning.code}: ${warning.title}`.slice(0, 120),
+        body: warning.message || warning.title,
+        refTable: 'hr_discipline_warnings',
+        refId: warning.id,
+      }, targetUserId);
+    }
+    return { status: 200, data: { warning } };
+  }
+
+  if (method === 'PATCH' && payload.action === 'ACKNOWLEDGE_DISCIPLINE_WARNING') {
+    const warningId = String(payload.warningId || '');
+    if (!UUID_PATTERN.test(warningId)) return fail(400, 'Peringatan tidak valid');
+    const { data: warning } = await admin
+      .from('hr_discipline_warnings').select('id,user_id,tenant_id').eq('id', warningId).maybeSingle();
+    if (!warning || warning.tenant_id !== profile.tenant_id || warning.user_id !== actorId) {
+      return fail(404, 'Peringatan tidak ditemukan');
+    }
+    const now = new Date().toISOString();
+    const { error } = await admin.from('hr_discipline_warnings')
+      .update({ status: 'ACKNOWLEDGED', acknowledged_at: now, updated_at: now })
+      .eq('id', warningId).eq('user_id', actorId);
+    if (error) return fail(500, 'Konfirmasi peringatan gagal disimpan');
+    return { status: 200, data: { success: true } };
+  }
+
+  if (method === 'PATCH' && payload.action === 'UPDATE_DISCIPLINE_WARNING') {
+    if (!isManagement) return fail(403, 'Hanya manajemen yang dapat mengubah peringatan');
+    const warningId = String(payload.warningId || '');
+    if (!UUID_PATTERN.test(warningId)) return fail(400, 'Peringatan tidak valid');
+    const { data: warning } = await admin
+      .from('hr_discipline_warnings').select('*').eq('id', warningId).eq('tenant_id', profile.tenant_id).maybeSingle();
+    if (!warning) return fail(404, 'Peringatan tidak ditemukan');
+    const applyAction = ['NONE', 'REVOKE_ACCESS', 'TERMINATE'].includes(String(payload.applyAction || ''))
+      ? String(payload.applyAction) : 'NONE';
+    const nextStatus = applyAction !== 'NONE'
+      ? 'RESOLVED'
+      : payload.warningStatus === 'RESOLVED' || payload.warningStatus === 'REVOKED' || payload.warningStatus === 'ACTIVE'
+        ? payload.warningStatus
+        : null;
+    if (!nextStatus) return fail(400, 'Status peringatan tidak valid');
+    const now = new Date().toISOString();
+    let actionNote = '';
+    if (applyAction !== 'NONE') {
+      if (warning.user_id === actorId) return fail(400, 'Tidak dapat menindak akun sendiri');
+      const { data: memberships } = await admin
+        .from('branch_members').select('branch_id,role').eq('user_id', warning.user_id);
+      const { data: tenantBranches } = await admin.from('branches').select('id').eq('tenant_id', profile.tenant_id);
+      const tenantBranchIds = new Set((tenantBranches || []).map((row: any) => row.id));
+      const targetMemberships = (memberships || []).filter((row: any) => tenantBranchIds.has(row.branch_id));
+      if (targetMemberships.some((row: any) => MANAGEMENT_ROLES.has(row.role))) {
+        return fail(400, 'Akun manajemen/owner tidak dapat dicabut melalui peringatan disiplin');
+      }
+      const branchIds = targetMemberships.map((row: any) => row.branch_id);
+      if (branchIds.length) {
+        const { error: deactivateError } = await admin.from('branch_members')
+          .update({ is_active: false }).eq('user_id', warning.user_id).in('branch_id', branchIds);
+        if (deactivateError) return fail(500, 'Akses karyawan gagal dicabut');
+      }
+      if (applyAction === 'TERMINATE') {
+        await admin.from('user_profiles')
+          .update({ is_active: false }).eq('user_id', warning.user_id).eq('tenant_id', profile.tenant_id);
+        actionNote = 'Pemutusan kerja: akses & profil karyawan dinonaktifkan.';
+      } else {
+        actionNote = 'Akses karyawan dicabut dari seluruh cabang.';
+      }
+    }
+    const resolutionNote = String(payload.resolutionNote || '').trim().slice(0, 300)
+      || actionNote
+      || (nextStatus === 'RESOLVED' ? 'Peringatan diselesaikan.' : '');
+    const { error } = await admin.from('hr_discipline_warnings').update({
+      status: nextStatus,
+      resolved_at: nextStatus === 'ACTIVE' ? null : now,
+      resolved_by: nextStatus === 'ACTIVE' ? null : actorId,
+      resolution_note: resolutionNote || null,
+      updated_at: now,
+    }).eq('id', warningId);
+    if (error) return fail(500, 'Status peringatan gagal diperbarui');
+    return { status: 200, data: { success: true, status: nextStatus, actionApplied: applyAction } };
   }
 
   if (method === 'PATCH' && payload.action === 'SAVE_PAYROLL_ADJUSTMENT') {
