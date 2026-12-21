@@ -191,17 +191,44 @@ export async function handleScheduleRequest(
     }
 
     const memberIds = (memberResult.data || []).map((row: any) => row.user_id);
-    const profileResult = memberIds.length
-      ? await admin.from('user_profiles').select('user_id,display_name,is_active').in('user_id', memberIds)
-      : { data: [] as any[] };
+    // Pengaturan Karyawan (staff_schedules mingguan) → jadwal otomatis:
+    // nama + hari kerja + jam shift langsung terisi di editor Jadwal Shift.
+    const profileQuery = memberIds.length
+      ? admin.from('user_profiles').select('user_id,display_name,is_active').in('user_id', memberIds)
+      : Promise.resolve({ data: [] as any[] });
+    const weeklyQuery = memberIds.length
+      ? admin
+          .from('staff_schedules')
+          .select('user_id,weekday,starts_at,ends_at')
+          .eq('branch_id', payload.branchId)
+          .in('user_id', memberIds)
+          .is('effective_date', null)
+      : Promise.resolve({ data: [] as any[] });
+    const [profileResult, weeklyResult] = await Promise.all([profileQuery, weeklyQuery]);
     const names = new Map<string, string>((profileResult.data || []).map((row: any) => [row.user_id, row.display_name]));
+    const weeklyByUser = new Map<string, Array<{ weekday: number; starts_at: string; ends_at: string }>>();
+    for (const row of ((weeklyResult.data || []) as Array<{ user_id: string; weekday: number; starts_at: string; ends_at: string }>)) {
+      const list = weeklyByUser.get(row.user_id) || [];
+      list.push(row);
+      weeklyByUser.set(row.user_id, list);
+    }
     const staff = (memberResult.data || [])
       .filter((row: any) => row.role !== 'SUPER_OWNER')
-      .map((row: any) => ({
-        userId: row.user_id,
-        name: names.get(row.user_id) || 'Staff',
-        role: row.role,
-      }));
+      .map((row: any) => {
+        const weekly = weeklyByUser.get(row.user_id) || [];
+        const workDays = Array.from(new Set(
+          weekly.map((item) => Number(item.weekday)).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6),
+        )).sort((left, right) => left - right);
+        const firstShift = weekly.find((item) => item.starts_at && item.ends_at);
+        return {
+          userId: row.user_id,
+          name: names.get(row.user_id) || 'Staff',
+          role: row.role,
+          workDays,
+          shiftStart: firstShift ? String(firstShift.starts_at).slice(0, 5) : '',
+          shiftEnd: firstShift ? String(firstShift.ends_at).slice(0, 5) : '',
+        };
+      });
 
     let swapQuery = admin
       .from('shift_swap_requests')

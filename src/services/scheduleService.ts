@@ -47,6 +47,10 @@ export interface ScheduleStaff {
   userId: string;
   name: string;
   role: string;
+  /** Pengaturan Karyawan (mingguan): 0=Minggu..6=Sabtu. */
+  workDays?: number[];
+  shiftStart?: string;
+  shiftEnd?: string;
 }
 
 export interface ScheduleData {

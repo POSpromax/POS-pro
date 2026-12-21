@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeftRight, CalendarRange, Check, ChevronLeft, ChevronRight, Clock3, Plus, Save, Trash2, X } from 'lucide-react';
+import { ArrowLeftRight, CalendarRange, Check, ChevronLeft, ChevronRight, Clock3, Plus, RefreshCw, Save, Sparkles, Trash2, X } from 'lucide-react';
 import {
   deleteShiftAssignment,
   deleteShiftTemplate,
@@ -12,6 +12,7 @@ import {
   type ShiftAssignment,
   type ShiftTemplate,
 } from '../../services/scheduleService';
+import { buildAutoShiftPlan } from '../../utils/autoShiftPlan';
 
 /**
  * Editor jadwal per tanggal: baris = karyawan, kolom = 7 hari.
@@ -104,16 +105,32 @@ export const ShiftSchedulePanel: React.FC<Props> = ({ branchId, branchName, canM
     window.addEventListener("hr:refresh", onRefresh);
     return () => window.removeEventListener("hr:refresh", onRefresh);
   }, [load]);
+  // Auto-sinkron: saat pengguna kembali dari tab jendela lain (mis. setelah
+  // mengubah jam/hari kerja di Pengaturan Karyawan), muat ulang daftar & jadwal.
+  useEffect(() => {
+    const onWake = () => { if (document.visibilityState === 'visible') void load(); };
+    window.addEventListener('focus', onWake);
+    document.addEventListener('visibilitychange', onWake);
+    return () => {
+      window.removeEventListener('focus', onWake);
+      document.removeEventListener('visibilitychange', onWake);
+    };
+  }, [load]);
 
   const openEditor = (userId: string, workDate: string, existing?: ShiftAssignment) => {
     const fallbackTemplate = data?.templates?.[0];
+    // Sel kosong sudah terisi otomatis dari Pengaturan Karyawan; editor dimulai
+    // dari jam pengaturan itu (bukan template) agar override terasa natural.
+    const staffInfo = data?.staff.find((item) => item.userId === userId);
+    const auto = existing ? null : buildAutoShiftPlan(staffInfo, workDate);
+    const autoActive = auto?.status === 'SCHEDULED';
     setEditor({
       userId,
       workDate,
-      templateId: existing?.template_id || fallbackTemplate?.id || '',
-      startsAt: existing ? timeLabel(existing.starts_at) : fallbackTemplate ? timeLabel(fallbackTemplate.starts_at) : '08:00',
-      endsAt: existing ? timeLabel(existing.ends_at) : fallbackTemplate ? timeLabel(fallbackTemplate.ends_at) : '16:00',
-      label: existing?.label || fallbackTemplate?.name || 'PAGI',
+      templateId: existing?.template_id || (!autoActive ? fallbackTemplate?.id || '' : ''),
+      startsAt: existing ? timeLabel(existing.starts_at) : autoActive ? auto.startsAt : fallbackTemplate ? timeLabel(fallbackTemplate.starts_at) : '08:00',
+      endsAt: existing ? timeLabel(existing.ends_at) : autoActive ? auto.endsAt : fallbackTemplate ? timeLabel(fallbackTemplate.ends_at) : '16:00',
+      label: existing?.label || (autoActive ? auto.label : fallbackTemplate?.name || 'PAGI'),
       status: existing?.status || 'SCHEDULED',
       note: existing?.note || '',
     });
@@ -168,7 +185,7 @@ export const ShiftSchedulePanel: React.FC<Props> = ({ branchId, branchName, canM
     setSaving(true);
     try {
       await deleteShiftAssignment({ branchId, assignmentId: existing.id });
-      onShowToast('Jadwal Dihapus', `${dateLabel(editor.workDate)} kembali kosong.`);
+      onShowToast('Jadwal Manual Dihapus', `${dateLabel(editor.workDate)} kembali memakai jadwal otomatis dari Pengaturan Karyawan (bila tersedia).`);
       setEditor(null);
       await load();
     } catch (error) {
@@ -214,6 +231,7 @@ export const ShiftSchedulePanel: React.FC<Props> = ({ branchId, branchName, canM
 
   const staffName = (userId: string) => data?.staff.find((item) => item.userId === userId)?.name || 'Karyawan';
   const dateLabel = (iso: string) => `${DAY_LABELS[(parseIso(iso).getDay() + 6) % 7]} ${formatDate(iso)}`;
+  const autoStaffCount = (data?.staff || []).filter((staff) => Boolean(staff.shiftStart && staff.shiftEnd && staff.workDays?.length)).length;
 
   return (
     <div className="space-y-4">
@@ -222,14 +240,38 @@ export const ShiftSchedulePanel: React.FC<Props> = ({ branchId, branchName, canM
           <CalendarRange className="h-4 w-4 text-[var(--primary-hover)]" />
           <div>
             <p className="text-sm font-bold text-[var(--text-primary)]">Jadwal Shift per Hari</p>
-            <p className="text-[11px] font-semibold text-[var(--text-tertiary)]">{branchName} · {formatDate(dates[0])} – {formatDate(dates[6])}</p>
+            <p className="text-[11px] font-semibold text-[var(--text-tertiary)]">{branchName} · {formatDate(dates[0])} – {formatDate(dates[6])} {dates[6].slice(0, 4)}</p>
           </div>
         </div>
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void load()}
+            disabled={loading}
+            className="rounded-xl border border-[var(--panel-border)] bg-white p-2 text-[var(--text-secondary)] hover:text-[var(--primary-text)] disabled:opacity-50"
+            aria-label="Sinkronkan ulang dari pengaturan karyawan"
+            title="Sinkronkan ulang dari Pengaturan Karyawan"
+          >
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
           <button type="button" onClick={() => setWeekStart(addDays(weekStart, -7))} className="rounded-xl border border-[var(--panel-border)] bg-white p-2" aria-label="Minggu sebelumnya"><ChevronLeft className="h-4 w-4" /></button>
           <button type="button" onClick={() => setWeekStart(mondayOf(today))} className="rounded-xl border border-[var(--panel-border)] bg-white px-3 py-2 text-[11px] font-bold">Minggu Ini</button>
           <button type="button" onClick={() => setWeekStart(addDays(weekStart, 7))} className="rounded-xl border border-[var(--panel-border)] bg-white p-2" aria-label="Minggu berikutnya"><ChevronRight className="h-4 w-4" /></button>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-2xl border border-[var(--primary-border)] bg-[var(--primary-soft)]/60 px-3 py-2.5 text-[11px] font-semibold leading-relaxed text-[var(--primary-text)]">
+        <Sparkles className="h-3.5 w-3.5 shrink-0" />
+        {autoStaffCount > 0 ? (
+          <span>
+            <b>{autoStaffCount} karyawan</b> terisi otomatis dari <b>Pengaturan Karyawan</b> (hari kerja + jam shift).
+            Sel bergaris putus-putus = otomatis; klik untuk ubah. Jadwal manual (garis penuh) selalu menang dan tidak tertimpa.
+          </span>
+        ) : (
+          <span>
+            Belum ada jam shift di <b>Pengaturan Karyawan</b>. Isi jam &amp; hari kerja di Pengaturan → Karyawan &amp; Shift agar jadwal terisi otomatis.
+          </span>
+        )}
       </div>
 
       {canManage && (
@@ -268,14 +310,15 @@ export const ShiftSchedulePanel: React.FC<Props> = ({ branchId, branchName, canM
       )}
 
       <div className="ui-worksheet-card">
-        <div className="ui-worksheet-scroll">
-        <table className="ui-worksheet min-w-[760px] text-left">
+        <div className="ui-worksheet-scroll max-h-[64vh] overflow-y-auto">
+        <table className="ui-worksheet min-w-[900px] text-left">
           <thead>
             <tr>
-              <th className="ui-sticky-col px-3.5 py-2.5 text-[10px] font-extrabold uppercase">Karyawan</th>
+              <th className="ui-sticky-col sticky top-0 z-20 px-3.5 py-2.5 text-[10px] font-extrabold uppercase" style={{ zIndex: 24 }}>Karyawan</th>
               {dates.map((date, index) => (
-                <th key={date} className={`px-2 py-2.5 text-center text-[10px] font-extrabold uppercase ${date === today ? 'text-[var(--primary)]' : 'text-[var(--text-secondary)]'}`}>
-                  {DAY_LABELS[index]}<span className={`ml-1 inline-block rounded-full px-1.5 py-0.5 text-[10px] ${date === today ? 'bg-[var(--primary-soft)] text-[var(--primary-text)]' : 'bg-[var(--surface-secondary)] text-[var(--text-secondary)]'}`}>{dayNumber(date)}</span>
+                <th key={date} className={`sticky top-0 z-20 bg-[#f8faf9] px-2 py-2.5 text-center text-[10px] font-extrabold uppercase ${date === today ? 'text-[var(--primary)]' : 'text-[var(--text-secondary)]'}`}>
+                  <span className="block">{DAY_LABELS[index]}</span>
+                  <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] ${date === today ? 'bg-[var(--primary)] text-white' : 'bg-[var(--surface-secondary)] text-[var(--text-secondary)]'}`}>{dayNumber(date)} {monthShort(date)}</span>
                 </th>
               ))}
             </tr>
@@ -289,7 +332,15 @@ export const ShiftSchedulePanel: React.FC<Props> = ({ branchId, branchName, canM
                 </td>
                 {dates.map((date) => {
                   const assignment = assignmentMap.get(`${staff.userId}|${date}`);
-                  const off = assignment?.status === 'OFF';
+                  // Bila belum ada assignment manual → jadwal otomatis dari
+                  // Pengaturan Karyawan (workDays + shiftStart/shiftEnd).
+                  const auto = assignment ? null : buildAutoShiftPlan(staff, date);
+                  const autoActive = !assignment && auto?.status === 'SCHEDULED';
+                  const off = assignment ? assignment.status === 'OFF' : auto?.status === 'OFF';
+                  const hasPlan = Boolean(assignment || auto);
+                  const label = assignment ? (off ? 'LIBUR' : assignment.label || 'SHIFT') : auto?.label || '';
+                  const startsAt = assignment ? timeLabel(assignment.starts_at) : auto?.startsAt || '';
+                  const endsAt = assignment ? timeLabel(assignment.ends_at) : auto?.endsAt || '';
                   return (
                     <td key={date} className="px-1.5 py-1.5 align-top">
                       <button
@@ -299,14 +350,26 @@ export const ShiftSchedulePanel: React.FC<Props> = ({ branchId, branchName, canM
                           ? off
                             ? 'border-slate-200 bg-slate-50 text-slate-400'
                             : 'border-[var(--primary)]/40 bg-[var(--primary-soft)] text-[var(--primary-text)]'
-                          : 'border-dashed border-[var(--panel-border)] text-[var(--text-tertiary)] hover:bg-[var(--surface-secondary)]'}`}
-                        title={assignment ? `${assignment.label || 'Shift'} ${timeLabel(assignment.starts_at)}–${timeLabel(assignment.ends_at)}` : 'Atur jadwal'}
+                          : autoActive
+                            ? 'border-dashed border-[var(--primary-border)] bg-[var(--primary-soft)]/45 text-[var(--primary-text)] hover:bg-[var(--primary-soft)]'
+                            : auto
+                              ? 'border-dashed border-slate-200 bg-slate-50/70 text-slate-400 hover:bg-slate-100'
+                              : 'border-dashed border-[var(--panel-border)] text-[var(--text-tertiary)] hover:bg-[var(--surface-secondary)]'}`}
+                        title={assignment
+                          ? `${assignment.label || 'Shift'} ${timeLabel(assignment.starts_at)}–${timeLabel(assignment.ends_at)}${assignment.status === 'OFF' ? ' (LIBUR)' : ''}`
+                          : auto
+                            ? `Otomatis dari Pengaturan Karyawan: ${auto.label}${auto.status === 'OFF' ? '' : ` ${auto.startsAt}–${auto.endsAt}`} · klik untuk ubah`
+                            : 'Atur jadwal'}
                       >
-                        {assignment ? (
+                        {hasPlan ? (
                           <>
-                            <span className="block text-[11px] font-black">{off ? 'LIBUR' : assignment.label || 'SHIFT'}</span>
-                            {!off && <span className="mt-0.5 flex items-center gap-1 text-[10px] font-semibold"><Clock3 className="h-3 w-3" />{timeLabel(assignment.starts_at)}–{timeLabel(assignment.ends_at)}</span>}
-                            {assignment.status === 'SWAPPED' && <span className="mt-0.5 inline-flex items-center gap-1 rounded bg-white/70 px-1 text-[9px] font-bold"><ArrowLeftRight className="h-2.5 w-2.5" />tukar</span>}
+                            <span className="block text-[11px] font-black">{off ? 'LIBUR' : label}</span>
+                            {!off && (
+                              <span className="mt-0.5 flex items-center gap-1 text-[10px] font-semibold">
+                                <Clock3 className="h-3 w-3" />{startsAt}–{endsAt}
+                              </span>
+                            )}
+                            {assignment?.status === 'SWAPPED' && <span className="mt-0.5 inline-flex items-center gap-1 rounded bg-white/70 px-1 text-[9px] font-bold"><ArrowLeftRight className="h-2.5 w-2.5" />tukar</span>}
                           </>
                         ) : <span className="block text-center text-[11px] font-bold">+</span>}
                       </button>
