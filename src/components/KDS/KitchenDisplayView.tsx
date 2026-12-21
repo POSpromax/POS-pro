@@ -455,6 +455,49 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
     [kitchenOrders, menuCategoryLookup, effectiveCategoryOrder],
   );
 
+  // Bar filter stasiun selalu tampil di badan Kitchen Monitor (desktop, tablet,
+  // HP) supaya "Makanan" & "Minuman" tidak lagi hanya berupa titik warna saat
+  // layar < xl atau hilang sama sekali saat toolbar header disembunyikan < md.
+  const stationFilterBar = (
+    <div
+      role="group"
+      aria-label="Filter stasiun Kitchen: semua, makanan, minuman"
+      className="mb-1.5 flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white/95 px-2 py-1.5 shadow-sm backdrop-blur"
+    >
+      <span className="mr-0.5 flex items-center gap-1 text-[9px] font-black uppercase tracking-[0.14em] text-slate-500">
+        <Filter className="h-3.5 w-3.5" /> Stasiun
+      </span>
+      {[
+        ['ALL', 'Semua', allPortionCount, 'bg-slate-400'],
+        ['FOOD', 'Makanan', foodPortionCount, 'bg-emerald-500'],
+        ['DRINK', 'Minuman', drinkPortionCount, 'bg-sky-500'],
+      ].map(([value, label, count, dotClass]) => {
+        const active = filterType === (value as FilterType);
+        return (
+          <button
+            key={String(value)}
+            type="button"
+            onClick={() => setFilterType(value as FilterType)}
+            aria-pressed={active}
+            title={`Tampilkan ${label}: ${count} porsi aktif`}
+            className={`flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[11px] font-black transition ${
+              active
+                ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
+                : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-950'
+            }`}
+          >
+            <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
+            {label}
+            <span className={`tabular-nums text-[10px] ${active ? 'text-white/70' : 'text-slate-400'}`}>{count}</span>
+          </button>
+        );
+      })}
+      <span className="ml-auto hidden text-[9px] font-semibold text-slate-400 sm:inline">
+        {filterType === 'ALL' ? 'Semua item dapur' : filterType === 'FOOD' ? 'Hanya item makanan' : 'Hanya item minuman'}
+      </span>
+    </div>
+  );
+
   const headerToolbar = (
     <div
       className="pointer-events-none absolute inset-y-1.5 z-10 hidden items-center md:flex"
@@ -506,30 +549,10 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
           </button>
         </div>
 
-        <div
-          className="flex shrink-0 rounded-lg border border-slate-200 bg-slate-100 p-0.5"
-          aria-label="Filter Kitchen semua, makanan, atau minuman"
-        >
-          {[
-            ['ALL', 'Semua', allPortionCount, 'bg-slate-900'],
-            ['FOOD', 'Makanan', foodPortionCount, 'bg-emerald-600'],
-            ['DRINK', 'Minuman', drinkPortionCount, 'bg-sky-500'],
-          ].map(([value, label, count, dotClass]) => (
-            <button
-              key={String(value)}
-              type="button"
-              onClick={() => setFilterType(value as FilterType)}
-              className={`flex h-7 min-w-0 items-center gap-1 rounded-md px-2 text-[9px] font-black transition ${
-                filterType === value ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-500'
-              }`}
-              title={`${label}: ${count} porsi aktif`}
-            >
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} />
-              <span className="hidden xl:inline">{label}</span>
-              <span className="tabular-nums text-[8px] opacity-70">{count}</span>
-            </button>
-          ))}
-        </div>
+        {/* Filter stasiun (Semua/Makanan/Minuman) dipindah ke bar khusus di
+            badan Kitchen Monitor agar label selalu terlihat di semua ukuran
+            layar — sebelumnya label hanya muncul di layar xl dan toolbar
+            disembunyikan di bawah md. */}
 
         <button
           type="button"
@@ -572,6 +595,8 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
   return (
     <div className={`ui-surface flex-1 overflow-y-auto p-2 font-sans text-[var(--text-primary)] md:p-2.5 ${comfortMode ? 'kds-comfort' : ''}`}>
       {headerHost ? createPortal(headerToolbar, headerHost) : null}
+
+      {stationFilterBar}
 
       {runningText.trim() && (
         <div
