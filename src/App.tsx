@@ -67,6 +67,7 @@ import { getCloudAttendanceConfig, getCloudTenantBrand, saveCloudTenantBrand } f
 import { listCloudExpenseRecords, saveCloudExpenseRecord } from './services/expenseService';
 import { createCloudBranch, listCloudBranches } from './services/branchService';
 import { formatOrderLabel } from './utils/orderNumber';
+import { createIncomingOrderTracker, observeIncomingOrders, type IncomingOrderTracker } from './utils/orderIncomingRules';
 import { buildBranchSelfOrderUrl } from './utils/selfOrderUrl';
 import { normalizeBranchId } from './utils/branchId';
 import { recoverFromAssetVersionError } from './utils/versionRecovery';
@@ -1176,6 +1177,60 @@ export default function App() {
         `${first.tableNumber && first.tableNumber !== '-' ? `Meja ${first.tableNumber}` : first.channelLabel} · ${first.itemCount} item · ${first.orderNumber}`);
     }
   };
+  // ── Deteksi pesanan pelanggan lintas-effect ────────────────────────────────
+  // Tracker dipakai bersama oleh pemantau realtime POS/KDS DAN pemantau tab
+  // lain. Efeknya: pindah tab (effect remount) tidak lagi mematikan notifikasi
+  // & auto-cetak; order yang masuk saat muat awal tetap terdeteksi; dan respons
+  // yang datang terlambat tidak memicu notifikasi/auto-cetak ganda.
+  const incomingTrackerRef = useRef<IncomingOrderTracker>(createIncomingOrderTracker());
+  useEffect(() => {
+    const tracker = incomingTrackerRef.current;
+    if (!isTerminalUnlocked) {
+      tracker.knownQty.clear();
+      tracker.notifiedQty.clear();
+    }
+    tracker.baselineAt = Date.now();
+  }, [isTerminalUnlocked]);
+
+  // Satu jalur notifikasi untuk semua pemantau (POS/KDS, tab Meja, Shift,
+  // Pengaturan, dll.): lonceng+flash, alarm/suara, toast, dan auto-cetak dapur.
+  const dispatchCustomerOrderAlertsRef = useRef<(orders: Order[]) => void>(() => undefined);
+  dispatchCustomerOrderAlertsRef.current = (orders: Order[]) => {
+    if (!orders.length) return;
+    registerIncomingOrdersRef.current(orders);
+    const soundOn = profileRef.current.soundNotificationsEnabled !== false;
+    if (soundOn && activeTabRef.current !== 'kds') {
+      announceCustomerOrder(
+        buildCustomerOrderAnnouncement(orders),
+        profileRef.current.soundCustomerOrder,
+        profileRef.current.voiceAnnouncementEnabled !== false,
+      );
+    }
+    orders.forEach((order) => {
+      const merchant = resolveOrderMerchantChannel(order);
+      showPushToast(
+        merchant ? `Order ${ONLINE_MERCHANT_META[merchant].fullLabel} Masuk` : 'Pesanan Self-order Masuk',
+        merchant
+          ? `${order.merchantOrderCode ? `#${order.merchantOrderCode} · ` : ''}${order.orderNumber} siap diproses dapur.`
+          : `Meja ${order.tableNumber} — ${order.orderNumber} menerima item baru.`,
+      );
+    });
+    // Auto-cetak tiket dapur HANYA pesanan pelanggan (self-order/merchant) dan
+    // HANYA di terminal portal Kasir — termasuk saat kasir sedang di tab Meja/
+    // Shift/Pengaturan. Order input kasir tidak ikut auto-cetak.
+    const printer = printerConfigRef.current;
+    if (systemPortalRef.current === 'KASIR' && printer.autoPrintKitchenOnNewOrder) {
+      orders.forEach((order) => {
+        void BluetoothPrinterService.printKitchenTicket(
+          order, profileRef.current, printer, condimentGroupsRef.current, menuItemsRef.current,
+        ).then((result) => {
+          if (!result.success) {
+            showPushToast('Auto Print Gagal', `${formatOrderLabel(order)} — ${result.error || 'Periksa koneksi printer.'}`);
+          }
+        });
+      });
+    }
+  };
   const incomingUnseen = incomingOrders.filter((entry) => !entry.seen).length;
 
   // Pengingat: selama ada pesanan baru yang belum direspon, alarm diulang tiap
@@ -1224,30 +1279,24 @@ export default function App() {
     if (!cloudReadiness.supabase || !isTerminalUnlocked || isAttendanceTerminal || !currentBranch.id || needsLiveOrders) return undefined;
     let active = true;
     const branchId = currentBranch.id;
-    const known = new Map<string, number>(orders
-      .filter((order) => !order.branchId || order.branchId === branchId)
-      .map((order) => [order.id, order.items.reduce((sum, item) => sum + item.quantity, 0)] as [string, number]));
     const startedAt = Date.now() - 90_000;
     let cursor = new Date(startedAt).toISOString();
     const handle = (rows: Order[]) => {
       if (!active) return;
-      const fresh: Order[] = [];
       rows.forEach((order) => {
-        if (order.branchId && order.branchId !== branchId) return;
         const stamp = order.updatedAt || order.createdAt;
         if (stamp && stamp > cursor) cursor = stamp;
-        const qty = order.items.reduce((sum, item) => sum + item.quantity, 0);
-        const before = known.get(order.id);
-        known.set(order.id, qty);
-        const isCustomer = order.source === 'SELF_ORDER' || order.source === 'MERCHANT_API';
-        if (!isCustomer || order.status === 'CANCELLED') return;
-        const isNewOrder = before === undefined && new Date(order.createdAt).getTime() >= startedAt;
-        if (isNewOrder || (before !== undefined && qty > before)) fresh.push(order);
       });
-      if (!fresh.length) return;
-      registerIncomingOrdersRef.current(fresh);
-      if (profileRef.current.soundNotificationsEnabled !== false) {
-        announceCustomerOrder(buildCustomerOrderAnnouncement(fresh), profileRef.current.soundCustomerOrder, profileRef.current.voiceAnnouncementEnabled !== false);
+      const scoped = rows.filter((order) => !order.branchId || order.branchId === branchId);
+      if (!scoped.length) return;
+      // Tracker bersama dengan pemantau POS/KDS: order yang sudah diberitahukan
+      // di POS tidak berbunyi/tercetak dua kali di sini; order baru saat kasir
+      // berada di tab lain (Meja/Shift/Pengaturan) tetap deteksi + auto-cetak.
+      const { customerOrders, otherNewOrders } = observeIncomingOrders(scoped, incomingTrackerRef.current);
+      if (customerOrders.length > 0) {
+        dispatchCustomerOrderAlertsRef.current(customerOrders);
+      } else if (otherNewOrders.length > 0 && profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') {
+        playNewOrderSound(profileRef.current.soundPesananMasuk);
       }
     };
     const poll = () => { void listCloudOrdersSince(branchId, cursor).then(handle).catch(() => undefined); };
@@ -1280,10 +1329,9 @@ export default function App() {
     const branchId = currentBranch.id;
     const runtimeToken = branchRuntimeGuardRef.current.snapshot(branchId);
     const isRuntimeActive = () => active && branchRuntimeGuardRef.current.isCurrent(runtimeToken);
-    let knownItemQuantities = new Map<string, number>(orders.filter((order) => !order.branchId || order.branchId === branchId).map((order) => [
-      order.id,
-      order.items.reduce((sum, item) => sum + item.quantity, 0),
-    ] as [string, number]));
+    // Penanda muat awal hanya untuk retry; notifikasi tidak lagi ditahan oleh
+    // isFirstLoad — tracker bersama (baseline + knownQty/notifiedQty) yang
+    // memutuskan order mana yang baru/bertambah.
     let isFirstLoad = true;
     let isRefreshing = false;
     let refreshQueued = false;
@@ -1325,63 +1373,21 @@ export default function App() {
       void listCloudOrders(branchId)
         .then((cloudOrders) => {
           if (!isRuntimeActive()) return;
-          const nextItemQuantities = new Map<string, number>(cloudOrders.map((order) => [
-            order.id,
-            order.items.reduce((sum, item) => sum + item.quantity, 0),
-          ] as [string, number]));
-          const changedOrders = cloudOrders.filter((order) => (
-            (nextItemQuantities.get(order.id) || 0) > (knownItemQuantities.get(order.id) || 0)
-          ));
-
-          // Mendeteksi order baru dan tambahan item pada bill yang sama.
-          if (!isFirstLoad && changedOrders.length > 0) {
-            const selfOrders = changedOrders.filter((order) => order.source === 'SELF_ORDER' || order.source === 'MERCHANT_API');
-            registerIncomingOrdersRef.current(selfOrders);
-
-            if (selfOrders.length > 0) {
-              if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') {
-                announceCustomerOrder(buildCustomerOrderAnnouncement(selfOrders), profileRef.current.soundCustomerOrder, profileRef.current.voiceAnnouncementEnabled !== false);
-              }
-              selfOrders.forEach((order) => {
-                const merchant = resolveOrderMerchantChannel(order);
-                showPushToast(
-                  merchant ? `Order ${ONLINE_MERCHANT_META[merchant].fullLabel} Masuk` : 'Pesanan Self-order Masuk',
-                  merchant
-                    ? `${order.merchantOrderCode ? `#${order.merchantOrderCode} · ` : ''}${order.orderNumber} siap diproses dapur.`
-                    : `Meja ${order.tableNumber} — ${order.orderNumber} menerima item baru.`
-                );
-              });
-            } else {
-              if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') {
-                playNewOrderSound(profileRef.current.soundPesananMasuk);
-              }
-            }
-
-            // Auto-cetak tiket dapur (tanpa harga) HANYA untuk pesanan SELF-ORDER:
-            // pesanan ini tidak ditangani kasir sehingga dapur perlu cetakan otomatis.
-            // Order yang diinput kasir tidak ikut auto-cetak (kasir cetak manual bila
-            // perlu) supaya menyimpan input pesanan tidak memicu resi tak diinginkan.
-            if (printerConfigRef.current.autoPrintKitchenOnNewOrder) {
-              selfOrders.forEach((order) => {
-                void BluetoothPrinterService.printKitchenTicket(order, profileRef.current, printerConfigRef.current, condimentGroupsRef.current, menuItemsRef.current).then((result) => {
-                  if (!result.success) {
-                    showPushToast('Auto Print Gagal', `${formatOrderLabel(order)} — ${result.error || 'Periksa koneksi printer.'}`);
-                  }
-                });
-              });
-            }
+          const { customerOrders, otherNewOrders } = observeIncomingOrders(cloudOrders, incomingTrackerRef.current);
+          if (customerOrders.length > 0) {
+            dispatchCustomerOrderAlertsRef.current(customerOrders);
+          } else if (
+            otherNewOrders.length > 0
+            && profileRef.current.soundNotificationsEnabled !== false
+            && activeTabRef.current !== 'kds'
+          ) {
+            playNewOrderSound(profileRef.current.soundPesananMasuk);
           }
           // Saat Supabase aktif, database adalah satu-satunya sumber kebenaran.
           // Order lokal tidak boleh disisipkan ke layar cloud karena dapat membuat
           // kasir/KDS melihat transaksi yang belum pernah diterima server.
           setOrders(cloudOrders);
-          // Tanpa ini kursor tetap kosong setelah full refetch, sehingga SETIAP
-          // sinkron berikutnya jatuh ke full refetch lagi -- mode inkremental
-          // tidak pernah benar-benar aktif.
           advanceCursor(cloudOrders);
-
-          // Update state trackers for next realtime comparison
-          knownItemQuantities = nextItemQuantities;
           isFirstLoad = false;
           consecutiveRefreshFailures = 0;
           window.clearTimeout(initialRetryTimer);
@@ -1435,44 +1441,21 @@ export default function App() {
           if (changed.length === 0) return;
           const scoped = changed.filter((order) => !order.branchId || order.branchId === branchId);
           if (scoped.length === 0) return;
-          // Deteksi order baru/tambahan item SEBELUM known diperbarui, supaya saat
-          // realtime terputus pesanan self-order tetap berbunyi & tercetak.
-          const changedForNotify = scoped.filter((order) => (
-            order.items.reduce((sum, item) => sum + item.quantity, 0) > (knownItemQuantities.get(order.id) || 0)
-          ));
-          scoped.forEach((order) => knownItemQuantities.set(order.id, order.items.reduce((sum, item) => sum + item.quantity, 0)));
+          // Tracker bersama: deteksi tidak bergantung isFirstLoad dan tidak
+          // menggandakan notifikasi/auto-cetak saat respons datang terlambat.
+          const { customerOrders, otherNewOrders } = observeIncomingOrders(scoped, incomingTrackerRef.current);
           setOrders((current) => {
             const map = new Map(current.map((order) => [order.id, order] as [string, Order]));
             scoped.forEach((order) => mergeOrderInto(map, order));
             return [...map.values()].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
           });
-          if (!isFirstLoad && changedForNotify.length > 0) {
-            const selfOrders = changedForNotify.filter((order) => order.source === 'SELF_ORDER' || order.source === 'MERCHANT_API');
-            registerIncomingOrdersRef.current(selfOrders);
-            if (selfOrders.length > 0) {
-              if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') announceCustomerOrder(buildCustomerOrderAnnouncement(selfOrders), profileRef.current.soundCustomerOrder, profileRef.current.voiceAnnouncementEnabled !== false);
-              selfOrders.forEach((order) => {
-                const merchant = resolveOrderMerchantChannel(order);
-                showPushToast(
-                  merchant ? `Order ${ONLINE_MERCHANT_META[merchant].fullLabel} Masuk` : 'Pesanan Self-order Masuk',
-                  merchant
-                    ? `${order.merchantOrderCode ? `#${order.merchantOrderCode} · ` : ''}${order.orderNumber} siap diproses dapur.`
-                    : `Meja ${order.tableNumber} — ${order.orderNumber} menerima item baru.`,
-                );
-              });
-              if (printerConfigRef.current.autoPrintKitchenOnNewOrder) {
-                selfOrders.forEach((order) => {
-                  void BluetoothPrinterService.printKitchenTicket(order, profileRef.current, printerConfigRef.current, condimentGroupsRef.current, menuItemsRef.current).then((result) => {
-                    if (!result.success) showPushToast('Auto Print Gagal', `${formatOrderLabel(order)} — ${result.error || 'Periksa koneksi printer.'}`);
-                  });
-                });
-              }
-            } else if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') {
-              playNewOrderSound(profileRef.current.soundPesananMasuk);
-            }
+          if (customerOrders.length > 0) {
+            dispatchCustomerOrderAlertsRef.current(customerOrders);
+          } else if (otherNewOrders.length > 0 && profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') {
+            playNewOrderSound(profileRef.current.soundPesananMasuk);
           }
         })
-        .catch(() => { /* jaringan sesaat — siklus berikutnya menyusul */ });
+        .catch(() => { /* jaringan sesaat; siklus berikutnya menyusul */ });
     };
 
     const applyOrderUpdates = (changedIds: string[]) => {
@@ -1485,15 +1468,6 @@ export default function App() {
         const returnedIds = new Set(fetched.map((order) => order.id));
         const deletedIds = new Set(changedIds.filter((id) => !returnedIds.has(id)));
 
-        const changedForNotify = isFirstLoad
-          ? []
-          : fetched.filter((order) => (
-              order.items.reduce((sum, item) => sum + item.quantity, 0) > (knownItemQuantities.get(order.id) || 0)
-            ));
-
-        fetched.forEach((order) => knownItemQuantities.set(order.id, order.items.reduce((sum, item) => sum + item.quantity, 0)));
-        deletedIds.forEach((id) => knownItemQuantities.delete(id));
-
         setOrders((current) => {
           const map = new Map(current.map((order) => [order.id, order] as [string, Order]));
           deletedIds.forEach((id) => map.delete(id));
@@ -1501,31 +1475,11 @@ export default function App() {
           return [...map.values()].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         });
 
-        if (changedForNotify.length > 0) {
-          const selfOrders = changedForNotify.filter((order) => order.source === 'SELF_ORDER' || order.source === 'MERCHANT_API');
-          registerIncomingOrdersRef.current(selfOrders);
-          if (selfOrders.length > 0) {
-            if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') announceCustomerOrder(buildCustomerOrderAnnouncement(selfOrders), profileRef.current.soundCustomerOrder, profileRef.current.voiceAnnouncementEnabled !== false);
-            selfOrders.forEach((order) => {
-              const merchant = resolveOrderMerchantChannel(order);
-              showPushToast(
-                merchant ? `Order ${ONLINE_MERCHANT_META[merchant].fullLabel} Masuk` : 'Pesanan Self-order Masuk',
-                merchant
-                  ? `${order.merchantOrderCode ? `#${order.merchantOrderCode} · ` : ''}${order.orderNumber} siap diproses dapur.`
-                  : `Meja ${order.tableNumber} — ${order.orderNumber} menerima item baru.`,
-              );
-            });
-          } else if (profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') {
-            playNewOrderSound(profileRef.current.soundPesananMasuk);
-          }
-          // Auto-cetak dapur HANYA untuk self-order (bukan order input kasir).
-          if (printerConfigRef.current.autoPrintKitchenOnNewOrder) {
-            selfOrders.forEach((order) => {
-              void BluetoothPrinterService.printKitchenTicket(order, profileRef.current, printerConfigRef.current, condimentGroupsRef.current, menuItemsRef.current).then((result) => {
-                if (!result.success) showPushToast('Auto Print Gagal', `${formatOrderLabel(order)} — ${result.error || 'Periksa koneksi printer.'}`);
-              });
-            });
-          }
+        const { customerOrders, otherNewOrders } = observeIncomingOrders(fetched, incomingTrackerRef.current);
+        if (customerOrders.length > 0) {
+          dispatchCustomerOrderAlertsRef.current(customerOrders);
+        } else if (otherNewOrders.length > 0 && profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') {
+          playNewOrderSound(profileRef.current.soundPesananMasuk);
         }
 
         setOrderSyncHealth((current) => ({ ...current, lastSuccessfulSync: Date.now() }));
@@ -2015,6 +1969,8 @@ export default function App() {
   const [orderSyncHealth, setOrderSyncHealth] = useState<SyncHealth>({ connectionState: 'CONNECTING', lastSuccessfulSync: null, lastRealtimeEvent: null });
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
+  const systemPortalRef = useRef(systemPortal);
+  systemPortalRef.current = systemPortal;
 
   // 5. Toast Push Notifications State
   const [toastNotification, setToastNotification] = useState<{ title: string; message: string } | null>(null);
