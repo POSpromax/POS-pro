@@ -397,8 +397,14 @@ export async function handleAttendanceRequest(
       .in('branch_id', scopeBranchIds)
       .gte('occurred_at', payload.from || defaultFrom)
       .lte('occurred_at', payload.to || now.toISOString())
-      .order('occurred_at', { ascending: false })
-      .limit(unified ? 2000 : 500);
+      .order('occurred_at', { ascending: false });
+    // Matriks/Disiplin bulanan mengambil satu bulan penuh (from+to): 2000 baris
+    // bisa terpotong untuk tim besar (mis. 40+ staf × 26 hari × 2 event) dan
+    // baris TERLAMA hilang → alpha bulan awal salah. Beri ruang lebih untuk
+    // rentang eksplisit; default 30 hari tetap 2000 agar egress terkendali.
+    const explicitRange = Boolean(payload.from && payload.to);
+    const maxRows = unified ? (explicitRange ? 5000 : 2000) : 500;
+    query = query.limit(maxRows);
     if (targetUserId) query = query.eq('user_id', targetUserId);
     const { data: events, error: eventsError } = await query;
     if (eventsError) return fail(500, 'Riwayat presensi tidak dapat dimuat');

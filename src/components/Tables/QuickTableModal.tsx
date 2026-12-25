@@ -171,7 +171,7 @@ export const QuickTableModal: React.FC<QuickTableModalProps> = ({
                 </span>
               </div>
               <p className="mt-0.5 text-xs font-medium text-[var(--text-secondary)]">
-                <span className="font-bold text-emerald-600">Hijau = kosong</span> · <span className="font-bold text-rose-600">Merah = terisi</span>. Pilih kartu meja untuk tindakan cepat.
+                <span className="font-bold text-emerald-600">Hijau = kosong</span> · <span className="font-bold text-rose-600">Merah = terisi (bill aktif)</span>. HP pemesan awal masih bisa tambah pesanan sampai tagihan lunas; perangkat lain ditolak. Panggilan meja masuk ke lonceng <b>Panggilan</b> di header.
               </p>
             </div>
           </div>

@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  BellRing,
   Check,
   ChefHat,
   ChevronRight,
@@ -45,6 +46,7 @@ import {
   SelectedCondimentGroup,
 } from '../../types/pos';
 import {getPublicOrder, getPublicOrderStatus} from '../../services/orderService';
+import {sendTableServiceRequest, type ServiceRequestType} from '../../services/serviceRequestService';
 import {CondimentSelectionModal} from '../POS/CondimentSelectionModal';
 import {LandingPromoCarousel} from './LandingPromoCarousel';
 import {HeroSlideshow} from './HeroSlideshow';
@@ -256,6 +258,9 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
   const [localToast, setLocalToast] = useState<string | null>(null);
   const [expandedNoteIds, setExpandedNoteIds] = useState<Set<string>>(new Set());
   const [showGeneralNote, setShowGeneralNote] = useState(false);
+  const [serviceSending, setServiceSending] = useState<ServiceRequestType | null>(null);
+  const [serviceCooldown, setServiceCooldown] = useState(false);
+  const serviceCooldownTimerRef = useRef<number | null>(null);
   const localToastTimerRef = useRef<number | null>(null);
 
   const toast = (title: string, message: string) => {
@@ -276,6 +281,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
   useEffect(() => () => {
     if (localToastTimerRef.current) window.clearTimeout(localToastTimerRef.current);
+    if (serviceCooldownTimerRef.current) window.clearTimeout(serviceCooldownTimerRef.current);
   }, []);
 
   const availableTables = useMemo(() => tables
@@ -423,6 +429,33 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     setActiveStep('MENU');
   };
 
+  // Panggil kasir/pelayan dari HP pemesan. Backend table_service_requests
+  // (migrasi 066) sudah ada; cooldown 45 dtk per meja & jenis dijaga server.
+  const handleServiceRequest = async (type: ServiceRequestType) => {
+    if (serviceSending || serviceCooldown) return;
+    const tableNumber = selectedTable.trim() || deviceSession?.tableNumber || '';
+    if (!tableNumber) {
+      toast('Meja Belum Terdeteksi', 'Pindai ulang QR meja atau hubungi kasir.');
+      return;
+    }
+    setServiceSending(type);
+    try {
+      const result = await sendTableServiceRequest({
+        branchId: currentBranch.id,
+        tableNumber,
+        requestType: type,
+      });
+      toast('Panggilan Terkirim', result.message || 'Pelayan segera datang.');
+      setServiceCooldown(true);
+      if (serviceCooldownTimerRef.current) window.clearTimeout(serviceCooldownTimerRef.current);
+      serviceCooldownTimerRef.current = window.setTimeout(() => setServiceCooldown(false), 45_000);
+    } catch (error) {
+      toast('Panggilan Gagal', error instanceof Error ? error.message : 'Coba lagi sebentar.');
+    } finally {
+      setServiceSending(null);
+    }
+  };
+
   const handleResumeActiveOrderStatus = async () => {
     if (!deviceSession) return;
     setSelectedTable(deviceSession.tableNumber);
@@ -543,7 +576,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     }
     if (tableObj.status !== 'READY') {
       setTableErrorMsg(tableObj.status === 'OCCUPIED'
-        ? `Meja ${selectedTable} sedang memiliki pesanan aktif. Silakan hubungi kasir.`
+        ? `Meja ${selectedTable} sedang memiliki pesanan aktif. Tambah pesanan hanya dapat dilakukan dari HP pemesan awal; gunakan tombol Panggil Kasir di layar pesanan atau hubungi kasir.`
         : `Meja ${selectedTable} belum dapat digunakan. Silakan hubungi kasir.`);
       return;
     }
@@ -763,7 +796,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       && (!freshTable.activeOrderId || freshTable.activeOrderId === deviceSession.orderId),
     );
     if (!validAddonTarget && freshTable.status !== 'READY') {
-      toast('Meja Sudah Terpakai', `Meja ${selectedTable} baru saja digunakan. Silakan hubungi kasir.`);
+      toast('Meja Sudah Terpakai', `Meja ${selectedTable} baru saja digunakan. Tambah pesanan hanya dari HP pemesan awal; tombol Panggil Kasir tersedia di layar status pesanan.`);
       return;
     }
 
@@ -1404,6 +1437,39 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                 </div>
               </section>
             ) : null}
+
+            {liveSubmittedOrder && liveSubmittedOrder.paymentStatus !== 'PAID' && liveSubmittedOrder.status !== 'CANCELLED' && (
+              <section className="so-card so5-card-rise mt-4 p-4" style={{ ['--d' as string]: '280ms' }}>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="so-meta-label">Butuh bantuan?</p>
+                    <p className="mt-1 text-[12px] font-extrabold">Panggil kasir / pelayan ke meja {selectedTable || liveSubmittedOrder.tableNumber}</p>
+                    <p className="mt-1 text-[11px] font-semibold leading-relaxed text-[var(--so-text-muted)]">Panggilan masuk ke kasir. Hanya HP pemesan awal yang dapat menambah pesanan ke tagihan ini; perangkat lain akan ditolak.</p>
+                  </div>
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[var(--so-brand-soft)] text-[var(--so-brand)]"><BellRing className="h-5 w-5" /></span>
+                </div>
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                  {([
+                    { type: 'CALL_WAITER' as const, label: 'Panggil Kasir' },
+                    { type: 'BILL' as const, label: 'Minta Bill' },
+                    { type: 'OTHER' as const, label: 'Bantuan Lain' },
+                  ]).map((action) => (
+                    <button
+                      key={action.type}
+                      type="button"
+                      disabled={Boolean(serviceSending) || serviceCooldown}
+                      onClick={() => void handleServiceRequest(action.type)}
+                      className="flex min-h-11 items-center justify-center rounded-xl border border-[var(--so-border-strong)] bg-[var(--so-surface)] px-2 py-2 text-center text-[11px] font-extrabold text-[var(--so-text)] transition active:scale-[.98] disabled:opacity-50"
+                    >
+                      {serviceSending === action.type ? <LoaderCircle className="h-4 w-4 animate-spin" /> : action.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-2 text-[10.5px] font-semibold leading-relaxed text-[var(--so-text-muted)]">
+                  {serviceCooldown ? 'Panggilan terkirim — kasir/pelayan segera datang. Tunggu ±45 detik sebelum memanggil lagi.' : 'Gunakan tombol ini bila ingin memesan lewat kasir atau meminta bill.'}
+                </p>
+              </section>
+            )}
 
             <section className="so5-card-rise mt-4 grid grid-cols-2 gap-3" style={{ ['--d' as string]: '320ms' }}>
               <button type="button" onClick={handleSaveReceiptPng} className="so-action-card"><Download className="h-5 w-5 text-[var(--so-brand)]" /><span>Simpan Struk PNG</span></button>

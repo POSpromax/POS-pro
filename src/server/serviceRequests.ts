@@ -3,7 +3,7 @@ import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor } from './requestAu
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REQUEST_TYPES = new Set(['CALL_WAITER', 'ADD_ORDER', 'BILL', 'OTHER']);
-/** Satu meja tidak bisa membanjiri kasir: panggilan ulang < 45 detik digabung. */
+/** Satu meja tidak bisa membanjiri kasir: panggilan sejenis < 45 detik digabung. */
 export const SERVICE_REQUEST_COOLDOWN_MS = 45_000;
 
 type Result = { status: number; data: Record<string, unknown> };
@@ -40,6 +40,7 @@ export async function createPublicServiceRequest(payload: Record<string, unknown
     .select('id,created_at')
     .eq('branch_id', branchId)
     .eq('table_id', table.id)
+    .eq('request_type', requestType)
     .eq('status', 'OPEN')
     .gte('created_at', since)
     .limit(1)

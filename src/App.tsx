@@ -44,6 +44,7 @@ import { watchSessionExpiry } from './lib/sessionGuard';
 import { PWAUpdatePrompt } from './components/System/PWAUpdatePrompt';
 import { HrNotificationBell } from './components/Navigation/HrNotificationBell';
 import { IncomingOrderBell, type IncomingOrderEntry } from './components/Navigation/IncomingOrderBell';
+import { TableServiceBell } from './components/Tables/TableServiceBell';
 import { disableNativeInbox, ringNativeOrderAlert, stopNativeOrderAlert } from './services/hrNotificationService';
 import { cloudSignOut } from './services/authService';
 import {
@@ -3008,6 +3009,13 @@ export default function App() {
   };
   const hrNotificationBell = (
     <div className="flex items-center gap-2">
+      {!isAttendanceTerminal && (
+        <TableServiceBell
+          branchId={currentBranch.id}
+          enabled={cloudReadiness.supabase && isTerminalUnlocked && systemPortal === 'KASIR' && isCloudUuid(currentBranch.id)}
+          onShowToast={showPushToast}
+        />
+      )}
       {!isAttendanceTerminal && (
         <IncomingOrderBell
           entries={incomingOrders}
