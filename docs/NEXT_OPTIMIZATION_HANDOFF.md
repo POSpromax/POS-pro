@@ -1,5 +1,9 @@
 # Handoff Aktif POS-PRO
 
+> **Update terbaru 25 Desember 2026:** dokumen ini adalah riwayat sampai 10 Oktober 2026.
+> Handover terkini untuk Claude Code ada di **[HANDOVER-CLAUDE-CODE-2026-12-25.md](HANDOVER-CLAUDE-CODE-2026-12-25.md)**;
+> temuan audit meja/token/absensi/menu ada di **[AUDIT-MEJA-SELFORDER-TOKEN-2026-12-25.md](AUDIT-MEJA-SELFORDER-TOKEN-2026-12-25.md)**.
+
 Terakhir diperbarui: 10 Oktober 2026.
 
 ## Update 10 Oktober 2026 — Kurangi request Gateway pada jalur order
