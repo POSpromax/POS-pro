@@ -12,7 +12,7 @@ Dokumen ini merangkum **apa yang sudah dikerjakan**, **temuan audit terbaru**, d
 |---|---|
 | Workspace | `D:\Project\VPS-MIGRASI\apps\pos-pro` |
 | Branch aktif | `feat/pos-pro-realtime-open-platform` (sinkron dengan `origin`; `main` juga di-fast-forward) |
-| Commit terbaru sesi ini | **`06a2749`** — `feat(meja): panggil pelayan dari HP + lonceng kasir; audit token/meja & optimasi absensi` |
+| Commit terbaru sesi ini | **`06a2749`** — `feat(meja): panggil pelayan dari HP + lonceng kasir; audit token/meja & optimasi absensi` (dokumen handover ini di `982c297`) |
 | Commit sebelumnya | `7b4f38e` (notif/auto-cetak self-order), `0c6b7da` (auto-fill jadwal), `5ace6c3` (UI/UX), `ec53572` (matriks gabungan + tabel karyawan), `980c6b1` (jadwal absen otomatis) |
 | Produksi | `https://pos.ggsupply.id` (Dokploy auto-deploy dari `main`, container `ggsupply-pospro-ajf6ic`) |
 | DB produksi | container `ggsupply-supabase-zaht9r-db-1` di VPS `31.97.221.55` (jangan tertukar dengan stack `ktmkll`) |
@@ -22,9 +22,12 @@ Dokumen ini merangkum **apa yang sudah dikerjakan**, **temuan audit terbaru**, d
 > Deploy Dokploy memakan ±8–12 menit (build Nixpacks). Setelah push `06a2749`, verifikasi `Last-Modified` + aset `index-*.js` baru + `GET /api/health` → `status: ready`. Aset sebelum sesi ini: `index-CaFDaLcA.js` (commit `7b4f38e`); setelah deploy cari hash baru di HTML.
 
 ### Status deploy sesi 25 Des
-- Commit `06a2749` sudah di-push ke `main` & branch fitur (lihat `git ls-remote`).
-- Deployment Dokploy dipicu otomatis dari push `main`. **Sebelum mulai audit di Claude Code, cek dulu** apakah `Last-Modified` & aset sudah berubah dari `index-CaFDaLcA.js`; jika belum, tunggu build selesai (cek log di VPS, lihat §3).
-- Jika build gagal, perbaiki dan push ulang; jangan mengubah migration yang sudah diterapkan.
+- Commit `06a2749` sudah di-push ke `main` & branch fitur.
+- **Terverifikasi live 25 Des 2026 11:48 WIB** (container `ggsupply-pospro-ajf6ic` baru, `Up`, `GET /api/health` → `status: ready`):
+  - `Last-Modified`: Fri, 25 Dec 2026 04:48:00 GMT;
+  - aset utama berubah → **`index-mJy7re5o.js`** (sebelumnya `index-CaFDaLcA.js`);
+  - marker bundle baru ADA: `Panggil Kasir`, `Minta Bill`, `Bantuan Lain`, `Panggilan meja`, `Hanya HP pemesan awal`.
+- Untuk rilis berikutnya: push ke `main` → tunggu build Dokploy ±8–12 menit → cek `Last-Modified` + hash aset + marker di `check-prod-final.mjs` (perbarui daftar marker sesuai perubahan). Jika build gagal, lihat log `/etc/dokploy/logs/ggsupply-pospro-ajf6ic/`.
 
 ## 2. Aturan kerja wajib (ringkas dari `AGENTS.md`)
 
