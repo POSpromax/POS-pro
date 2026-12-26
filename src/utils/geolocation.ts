@@ -8,8 +8,17 @@ export interface GeoPositionSample {
 interface AcquireGeoPositionOptions {
   targetAccuracyMeters: number;
   timeoutMs?: number;
+  /**
+   * Sampel pertama sering berupa titik Wi-Fi/BTS yang meleset puluhan meter.
+   * Bila diberikan, pencarian lanjut sampai sampel diterima, sangat presisi
+   * (berarti memang di luar area), atau waktu habis.
+   */
+  accept?: (sample: GeoPositionSample) => boolean;
   onSample?: (sample: GeoPositionSample, sampleCount: number) => void;
 }
+
+/** Akurasi yang cukup untuk memastikan perangkat memang di luar area. */
+const PRECISE_ACCURACY_METERS = 15;
 
 const toRadians = (value: number) => (value * Math.PI) / 180;
 
@@ -46,6 +55,7 @@ export const geolocationErrorMessage = (error: GeolocationPositionError) => {
 export const acquireBestGeoPosition = ({
   targetAccuracyMeters,
   timeoutMs = 15_000,
+  accept,
   onSample,
 }: AcquireGeoPositionOptions): Promise<GeoPositionSample> => new Promise((resolve, reject) => {
   if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -100,7 +110,9 @@ export const acquireBestGeoPosition = ({
         sampleCount += 1;
         if (!best || sample.accuracy < best.accuracy) best = sample;
         onSample?.(best, sampleCount);
-        if (best.accuracy <= target) finish(best);
+        if (sample.accuracy > target) return;
+        if (!accept || accept(sample)) finish(sample);
+        else if (sample.accuracy <= PRECISE_ACCURACY_METERS) finish(sample);
       },
       (error) => {
         if (error.code === error.PERMISSION_DENIED) {

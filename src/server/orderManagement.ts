@@ -4,6 +4,7 @@ import { INCREMENTAL_ORDER_SYNC_LIMIT } from '../shared/orderSync';
 import { loadServerUnpaidReservations } from './stockReservation';
 import {
   createSelfOrderSessionToken,
+  SELF_ORDER_SESSION_TTL_MS,
   hashSelfOrderSessionToken,
   verifySelfOrderSessionToken,
 } from './selfOrderSessionToken';
@@ -565,6 +566,7 @@ export async function handleOrderRequest(
       : '';
   let existingOrderId = '';
   let existingStatus = '';
+  let matchedByRequest = false;
   if (requestKey) {
     const hasStoredId = UUID_PATTERN.test(String(input.id || ''));
     const [{ data: byId }, { data: byRequest }] = await Promise.all([
@@ -575,6 +577,7 @@ export async function handleOrderRequest(
     ]);
     existingOrderId = byId?.id || byRequest?.id || '';
     const existingOrder = byId || byRequest;
+    matchedByRequest = !byId && Boolean(byRequest) && UUID_PATTERN.test(String(input.clientRequestId || ''));
     existingStatus = String(existingOrder?.status || '');
     // Konten order yang sudah lunas merupakan snapshot transaksi. UI kasir
     // menguncinya, dan API juga wajib menolak klien lama/stale yang mencoba
@@ -604,7 +607,38 @@ export async function handleOrderRequest(
 
   if (source === 'SELF_ORDER' && existingOrderId && !appendToOrderId) {
     const orders = await readOrders(branchId, admin, existingOrderId);
+    // Respons pertama hilang berarti HP pemesan juga tidak pernah menerima token
+    // meja, sehingga tidak bisa menambah pesanan. Hanya pemegang clientRequestId
+    // (UUID acak yang tidak pernah dikirim balik server) yang mendapat token baru.
+    if (matchedByRequest) {
+      const token = createSelfOrderSessionToken();
+      const { data: reissued } = await admin.from('restaurant_tables')
+        .update({
+          self_order_session_token_hash: await hashSelfOrderSessionToken(token),
+          self_order_session_expires_at: new Date(Date.now() + SELF_ORDER_SESSION_TTL_MS).toISOString(),
+        })
+        .eq('branch_id', branchId)
+        .eq('active_order_id', existingOrderId)
+        .eq('status', 'OCCUPIED')
+        .select('id');
+      if (reissued?.length) return { status: 200, data: { ...orders[0], selfOrderSessionToken: token } };
+    }
     return { status: 200, data: orders[0] };
+  }
+
+  // Tambah pesanan yang diulang setelah respons hilang: item sudah masuk. Jawab
+  // sebelum cek stok/meja, karena porsi terakhir memang sudah dipesan olehnya.
+  if (appendToOrderId && requestKey) {
+    const { data: appended } = await admin.from('self_order_append_requests')
+      .select('order_id')
+      .eq('tenant_id', branch.tenant_id)
+      .eq('branch_id', branchId)
+      .eq('client_request_id', requestKey)
+      .maybeSingle();
+    if (appended?.order_id === appendToOrderId) {
+      const orders = await readOrders(branchId, admin, appendToOrderId);
+      if (orders[0]) return { status: 200, data: orders[0] };
+    }
   }
 
   let table: any = null;
@@ -972,6 +1006,7 @@ export async function handleOrderRequest(
           branch_id: branchId,
           table_id: table.id,
           table_session_token_hash: appendTokenHash,
+          ...(requestKey ? { client_request_id: requestKey } : {}),
           added_subtotal_amount: subtotal,
           added_tax_amount: tax,
           added_total_amount: total,

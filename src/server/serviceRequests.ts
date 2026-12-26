@@ -5,6 +5,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3
 const REQUEST_TYPES = new Set(['CALL_WAITER', 'ADD_ORDER', 'BILL', 'OTHER']);
 /** Satu meja tidak bisa membanjiri kasir: panggilan sejenis < 45 detik digabung. */
 export const SERVICE_REQUEST_COOLDOWN_MS = 45_000;
+export const SERVICE_REQUEST_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 type Result = { status: number; data: Record<string, unknown> };
 
@@ -109,6 +110,15 @@ export async function handleStaffServiceRequests(
       .eq('id', id)
       .eq('branch_id', branchId);
     if (error) return { status: 500, data: { error: 'Gagal menandai selesai' } };
+    // Retensi: panggilan selesai > 30 hari tidak punya kegunaan operasional.
+    // Gagal bersih-bersih tidak boleh menggagalkan aksi kasir.
+    const { error: purgeError } = await admin
+      .from('table_service_requests')
+      .delete()
+      .eq('branch_id', branchId)
+      .eq('status', 'DONE')
+      .lt('created_at', new Date(Date.now() - SERVICE_REQUEST_RETENTION_MS).toISOString());
+    if (purgeError) console.warn('[SERVICE REQUEST] retensi gagal:', purgeError.code);
     return { status: 200, data: { ok: true } };
   }
 

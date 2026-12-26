@@ -1,5 +1,7 @@
 # Handover untuk Claude Code — POS-Pro (25 Desember 2026)
 
+> **Lanjutan 26 Des 2026:** [STABILISASI-ABSEN-DAN-APPEND-2026-12-26.md](STABILISASI-ABSEN-DAN-APPEND-2026-12-26.md) — akar masalah absen, T2–T6, urutan rilis migrasi 079/080.
+
 Dokumen ini merangkum **apa yang sudah dikerjakan**, **temuan audit terbaru**, dan **apa yang harus dilanjutkan** di Claude Code. Baca bersama:
 - [AUDIT-MEJA-SELFORDER-TOKEN-2026-12-25.md](AUDIT-MEJA-SELFORDER-TOKEN-2026-12-25.md) — audit meja aktif, token perangkat, fitur panggil, absensi, menu.
 - [AUDIT-NOTIF-AUTO-CETAK-SELF-ORDER-2026-12-22.md](AUDIT-NOTIF-AUTO-CETAK-SELF-ORDER-2026-12-22.md) — perbaikan notifikasi/auto-cetak.

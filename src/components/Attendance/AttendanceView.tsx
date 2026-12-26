@@ -2,11 +2,11 @@ import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react'
 import { Camera, MapPin, UserCheck, Delete, CheckCircle2, Clock, Video, ShieldCheck, XCircle, Loader2, Circle } from 'lucide-react';
 import { AttendanceRecord, Branch, RestaurantProfile, UserAccount } from '../../types/pos';
 import { cloudReadiness } from '../../lib/runtimeEnv';
-import { uploadImage } from '../../services/cloudinaryMedia';
+import { uploadImage, type UploadedMedia } from '../../services/cloudinaryMedia';
 import { optimizeCloudinaryImage } from '../../utils/imageUrl';
 import { DBStorage } from '../../services/dbStorage';
 import { AttendanceHrPanel } from './AttendanceHrPanel';
-import { fetchAttendanceContext, type AttendanceContext } from '../../services/attendanceService';
+import { AttendanceConflictError, fetchAttendanceContext, type AttendanceContext } from '../../services/attendanceService';
 import { acquireBestGeoPosition, geoDistanceMeters, type GeoPositionSample } from '../../utils/geolocation';
 
 interface AttendanceViewProps {
@@ -23,7 +23,15 @@ interface AttendanceViewProps {
 
 type AttendanceStep = 'PIN' | 'SELFIE_GPS' | 'SUCCESS';
 type VerifiedGpsPosition = GeoPositionSample & { distance: number; effectiveDistance: number };
-type GpsVerification = { valid: boolean; sample?: VerifiedGpsPosition };
+type GpsVerification = { valid: boolean; sample?: VerifiedGpsPosition; pointId?: string };
+/** Layar absen bisa terbuka semalaman; status lebih tua dari ini dibaca ulang. */
+const CONTEXT_MAX_AGE_MS = 3 * 60_000;
+const UPLOAD_TIMEOUT_MS = 60_000;
+
+const withTimeout = <T,>(task: Promise<T>, ms: number, message: string): Promise<T> => new Promise((resolve, reject) => {
+  const timer = window.setTimeout(() => reject(new Error(message)), ms);
+  task.then(resolve, reject).finally(() => window.clearTimeout(timer));
+});
 
 const WEEK_DAYS = [
   { day: 1, short: 'Sen', label: 'Senin' },
@@ -117,6 +125,18 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   // Konteks absensi server: titik absen cabang + sesi OPEN lintas cabang.
   const [attendanceContext, setAttendanceContext] = useState<AttendanceContext | null>(null);
   const [selectedLocationId, setSelectedLocationId] = useState('');
+  const [contextStatus, setContextStatus] = useState<'loading' | 'ready' | 'error'>(
+    cloudReadiness.supabase ? 'loading' : 'ready',
+  );
+  const contextLoadedAtRef = useRef(0);
+  const contextSequenceRef = useRef(0);
+  // Sesi > 14 jam dari hari sebelumnya: staf boleh memilih mulai shift baru.
+  const [startNewShift, setStartNewShift] = useState(false);
+  const [detectedPointId, setDetectedPointId] = useState('');
+  // Percobaan yang belum terkonfirmasi memakai requestId yang sama, sehingga
+  // ketukan ulang setelah sinyal putus tidak pernah menjadi absen kedua.
+  const pendingAttemptRef = useRef<{ key: string; requestId: string } | null>(null);
+  const uploadedSelfieRef = useRef<{ file: File; media: UploadedMedia } | null>(null);
 
   // Ringkasan presensi terakhir untuk layar sukses + kontrol daftar harian tanpa nested scroll.
   const [lastSaved, setLastSaved] = useState<AttendanceRecord | null>(null);
@@ -235,6 +255,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     setIsGpsValid(!profile.requireGpsActive);
     setIsVerifyingGps(false);
     setUploadMessage('');
+    setSubmitError('');
+    setAttendanceContext(null);
+    contextLoadedAtRef.current = 0;
+    setStartNewShift(false);
+    setDetectedPointId('');
+    pendingAttemptRef.current = null;
+    uploadedSelfieRef.current = null;
     stopCameraStream();
 
     if (terminalMode || cloudReadiness.supabase) {
@@ -256,9 +283,15 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
   const lastAttendance = todayRecords[todayRecords.length - 1];
   const openSession = attendanceContext?.openSession || null;
-  const clockType: 'CLOCK_IN' | 'CLOCK_OUT' = openSession
-    ? 'CLOCK_OUT'
-    : lastAttendance?.type === 'CLOCK_IN' ? 'CLOCK_OUT' : 'CLOCK_IN';
+  const staleSession = attendanceContext?.staleSession || null;
+  const resolveClockType = (context: AttendanceContext | null): 'CLOCK_IN' | 'CLOCK_OUT' => {
+    if (context?.openSession) return context.openSession.overdue && startNewShift ? 'CLOCK_IN' : 'CLOCK_OUT';
+    // Server sudah memastikan tidak ada sesi terbuka; riwayat lokal hanya
+    // cadangan ketika status server tidak tersedia.
+    if (context?.sessionsReady) return 'CLOCK_IN';
+    return lastAttendance?.type === 'CLOCK_IN' ? 'CLOCK_OUT' : 'CLOCK_IN';
+  };
+  const clockType = resolveClockType(attendanceContext);
   const hasEligibleIdentity = terminalMode ? activeUser.isActive !== false : eligibleStaff.length > 0;
   // Semua titik yang boleh dipakai karyawan ini, lintas cabang anggota.
   // Pilihan kosong = otomatis: titik terdekat yang masuk radius.
@@ -266,12 +299,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     if (attendanceContext?.memberLocations?.length) return attendanceContext.memberLocations;
     return (attendanceContext?.locations || []).map((item) => ({ ...item, branchId: currentBranch.id, branchName: currentBranch.name }));
   }, [attendanceContext, currentBranch.id, currentBranch.name]);
-  const [detectedPointId, setDetectedPointId] = useState('');
   const activeLocation = attendancePoints.find((item) => item.id === (selectedLocationId || detectedPointId))
     || (attendancePoints.length === 1 ? attendancePoints[0] : null)
     || null;
-  const recordBranchId = activeLocation?.branchId || currentBranch.id;
-  const recordBranchName = activeLocation?.branchName || currentBranch.name;
   const scheduledAssignment = attendanceContext?.assignment || null;
   const dayPlans = attendanceContext?.dayPlans || [];
   const todaySessions = attendanceContext?.todaySessions || [];
@@ -281,19 +311,47 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
   // Titik absen & sesi terbuka dimuat per cabang. Bila tabel migrasi 068 belum
   // ada, server mengembalikan konteks kosong dan layar memakai titik lama.
+  const loadAttendanceContext = useCallback(async (attempts = 1): Promise<AttendanceContext | null> => {
+    const sequence = contextSequenceRef.current + 1;
+    contextSequenceRef.current = sequence;
+    const isCurrent = () => contextSequenceRef.current === sequence;
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      try {
+        const context = await fetchAttendanceContext(currentBranch.id);
+        if (!isCurrent()) return null;
+        contextLoadedAtRef.current = Date.now();
+        setAttendanceContext(context);
+        setContextStatus('ready');
+        // Tetap otomatis (titik terdekat) kecuali karyawan memilih titik sendiri.
+        setSelectedLocationId((current) => (current && (context.memberLocations || context.locations || []).some((item) => item.id === current) ? current : ''));
+        return context;
+      } catch {
+        if (!isCurrent()) return null;
+        if (attempt < attempts) await new Promise((resolve) => window.setTimeout(resolve, attempt * 1_500));
+        if (!isCurrent()) return null;
+      }
+    }
+    setContextStatus('error');
+    return null;
+  }, [currentBranch.id]);
+
   useEffect(() => {
     if (!cloudReadiness.supabase || ownerManagementOnly) return undefined;
-    let cancelled = false;
-    void fetchAttendanceContext(currentBranch.id)
-      .then((context) => {
-        if (cancelled) return;
-        setAttendanceContext(context);
-        // Tetap otomatis (titik terdekat) kecuali karyawan memilih titik sendiri.
-        setSelectedLocationId((current) => (current && (context?.memberLocations || context?.locations || []).some((item) => item.id === current) ? current : ''));
-      })
-      .catch(() => undefined);
-    return () => { cancelled = true; };
-  }, [currentBranch.id, ownerManagementOnly, step]);
+    setContextStatus((current) => (current === 'ready' && contextLoadedAtRef.current ? current : 'loading'));
+    void loadAttendanceContext(3);
+    const refreshIfOld = () => {
+      if (document.visibilityState === 'visible' && Date.now() - contextLoadedAtRef.current > CONTEXT_MAX_AGE_MS) {
+        void loadAttendanceContext(2);
+      }
+    };
+    window.addEventListener('focus', refreshIfOld);
+    document.addEventListener('visibilitychange', refreshIfOld);
+    return () => {
+      contextSequenceRef.current += 1;
+      window.removeEventListener('focus', refreshIfOld);
+      document.removeEventListener('visibilitychange', refreshIfOld);
+    };
+  }, [loadAttendanceContext, ownerManagementOnly, step, activeUser.id]);
 
   const getScheduledStart = () => {
     if (scheduledAssignment?.starts_at) return String(scheduledAssignment.starts_at).slice(0, 5);
@@ -321,8 +379,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         setIsGpsValid(false);
         return { valid: false };
       }
-      if (useRecentValid && isGpsValid && gpsPosition && Date.now() - gpsPosition.capturedAt <= 60_000) {
-        return { valid: true, sample: gpsPosition };
+      if (useRecentValid && isGpsValid && gpsPosition && detectedPointId && Date.now() - gpsPosition.capturedAt <= 60_000) {
+        return { valid: true, sample: gpsPosition, pointId: detectedPointId };
       }
       const evaluateAll = (sample: GeoPositionSample) => {
         let best: { point: typeof autoCandidates[number]; distance: number; effective: number } | null = null;
@@ -342,6 +400,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         const best = await acquireBestGeoPosition({
           targetAccuracyMeters: loosest,
           timeoutMs: 15_000,
+          accept: (sample) => {
+            const candidate = evaluateAll(sample);
+            return candidate.effective <= candidate.point.radiusMeters;
+          },
           onSample: (sample, sampleCount) => {
             const progress = evaluateAll(sample);
             setGpsPosition({ ...sample, distance: progress.distance, effectiveDistance: progress.effective });
@@ -358,7 +420,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         setGpsMessage(valid
           ? `GPS valid · ${Math.round(match.distance)} m dari ${match.point.label}${where} · akurasi ±${Math.round(best.accuracy)} m`
           : `Di luar area · titik terdekat ${match.point.label}${where} ${Math.round(match.distance).toLocaleString('id-ID')} m (batas ${Math.round(match.point.radiusMeters)} m)`);
-        return { valid, sample };
+        return { valid, sample, pointId: valid ? match.point.id : undefined };
       } catch (error) {
         setGpsMessage(error instanceof Error ? error.message : 'GPS gagal diverifikasi');
         setIsGpsValid(false);
@@ -383,7 +445,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       && isGpsValid
       && gpsPosition
       && Date.now() - gpsPosition.capturedAt <= 60_000
-    ) return { valid: true, sample: gpsPosition };
+    ) return { valid: true, sample: gpsPosition, pointId: activeLocation?.id };
 
     const evaluate = (sample: GeoPositionSample): GpsVerification => {
       const distance = geoDistanceMeters(outletLatitude, outletLongitude, sample.latitude, sample.longitude);
@@ -396,7 +458,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       const slack = Math.min(sample.accuracy, maxAccuracy);
       const effectiveDistance = Math.max(0, distance - slack);
       const evaluated = { ...sample, distance, effectiveDistance };
-      return { valid: effectiveDistance <= outletRadius, sample: evaluated };
+      return { valid: effectiveDistance <= outletRadius, sample: evaluated, pointId: activeLocation?.id };
     };
 
     setIsVerifyingGps(true);
@@ -405,6 +467,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       const best = await acquireBestGeoPosition({
         targetAccuracyMeters: maxAccuracy,
         timeoutMs: 15_000,
+        accept: (sample) => evaluate(sample).valid,
         onSample: (sample, sampleCount) => {
           const progress = evaluate(sample);
           setGpsPosition(progress.sample || null);
@@ -495,6 +558,15 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       setIsSubmitting(false);
       return;
     }
+    // Status absen bisa berubah di HP lain atau berganti hari saat layar terbuka.
+    if (cloudReadiness.supabase && Date.now() - contextLoadedAtRef.current > CONTEXT_MAX_AGE_MS) {
+      const fresh = await loadAttendanceContext();
+      if (fresh && resolveClockType(fresh) !== clockType) {
+        setSubmitError('Status absen Anda baru saja diperbarui. Periksa tombol di bawah lalu ketuk sekali lagi.');
+        setIsSubmitting(false);
+        return;
+      }
+    }
     const gpsVerification = await verifyGps(true);
     if (profile.requireGpsActive && !gpsVerification.valid) {
       onShowToast('Lokasi Gagal', 'Absensi ditolak karena lokasi belum terverifikasi.');
@@ -513,8 +585,18 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     let photoPublicId = '';
     if (selfieFile) {
       try {
-        setUploadMessage('Mengunggah bukti selfie ke cloud...');
-        const uploaded = await uploadImage(selfieFile, 'attendance', currentBranch.id);
+        // Selfie yang sudah terunggah dipakai lagi saat mencoba ulang.
+        let uploaded = uploadedSelfieRef.current?.file === selfieFile ? uploadedSelfieRef.current.media : null;
+        if (!uploaded) {
+          setUploadMessage('Mengunggah bukti selfie ke cloud...');
+          uploaded = await withTimeout(
+            uploadImage(selfieFile, 'attendance', currentBranch.id),
+            UPLOAD_TIMEOUT_MS,
+            'Koneksi terlalu lambat. Periksa internet lalu coba lagi.',
+          );
+          uploadedSelfieRef.current = { file: selfieFile, media: uploaded };
+        }
+        setUploadMessage('');
         photoUrl = uploaded.secureUrl;
         photoPublicId = uploaded.publicId;
       } catch (error) {
@@ -526,20 +608,27 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         return;
       }
     }
+    // Titik dari verifikasi TERAKHIR, bukan dari render sebelumnya: titik lama
+    // dengan koordinat baru membuat server menolak "di luar area".
+    const recordPoint = attendancePoints.find((item) => item.id === gpsVerification.pointId) || activeLocation;
+    const attemptKey = `${selectedStaff.id}:${clockType}`;
+    if (pendingAttemptRef.current?.key !== attemptKey) {
+      pendingAttemptRef.current = { key: attemptKey, requestId: crypto.randomUUID() };
+    }
     const record: AttendanceRecord = {
       id: crypto.randomUUID(),
-      requestId: crypto.randomUUID(),
+      requestId: pendingAttemptRef.current.requestId,
       staffId: selectedStaff.id,
       staffName: selectedStaff.name,
       role: selectedStaff.role,
       type: clockType,
       timestamp: new Date().toISOString(),
-      location: recordBranchName,
+      location: recordPoint?.branchName || currentBranch.name,
       photoUrl,
       photoPublicId,
       status: minutesLate > tolerance ? 'LATE' : 'ON_TIME',
-      branchId: recordBranchId,
-      branchName: recordBranchName,
+      branchId: recordPoint?.branchId || currentBranch.id,
+      branchName: recordPoint?.branchName || currentBranch.name,
       scheduledStart,
       minutesLate,
       verificationMethod: profile.requireSelfiePhoto ? 'PIN_GPS_SELFIE' : profile.requireGpsActive ? 'PIN_GPS' : 'PIN',
@@ -548,8 +637,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       latitude: verifiedGps?.latitude,
       longitude: verifiedGps?.longitude,
       accuracyMeters: verifiedGps?.accuracy,
-      locationId: activeLocation?.id,
-      locationName: activeLocation?.label,
+      locationId: recordPoint?.id,
+      locationName: recordPoint?.label,
     };
     try {
       await onSaveAttendance(record);
@@ -557,10 +646,19 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       const message = error instanceof Error ? error.message : 'Absensi tidak dapat disimpan.';
       onShowToast('Absensi Gagal', message);
       setSubmitError(message);
+      // Ditolak karena status berubah: muat ulang agar tombol berikutnya benar.
+      if (error instanceof AttendanceConflictError) {
+        pendingAttemptRef.current = null;
+        setStartNewShift(false);
+        await loadAttendanceContext();
+      }
       setUploadMessage('');
       setIsSubmitting(false);
       return;
     }
+    pendingAttemptRef.current = null;
+    uploadedSelfieRef.current = null;
+    setStartNewShift(false);
     setSelfiePreview('');
     setSelfieFile(null);
     permissionRequestKeyRef.current = '';
@@ -573,6 +671,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       const startIso = openSession?.clock_in_at
         || [...todayRecords].reverse().find((record) => record.type === 'CLOCK_IN')?.timestamp;
       if (startIso) workMinutes = Math.max(0, Math.round((Date.now() - new Date(startIso).getTime()) / 60000));
+    }
+    // Status lama sudah tidak berlaku; tombol berikutnya menunggu status baru.
+    if (cloudReadiness.supabase) {
+      contextLoadedAtRef.current = 0;
+      setAttendanceContext(null);
+      setContextStatus('loading');
     }
     setLastSaved(record);
     setSuccessWorkMinutes(workMinutes);
@@ -731,7 +835,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               </div>
 
               {/* Titik absen per cabang + status sesi lintas cabang */}
-              {((attendanceContext?.locations?.length || 0) > 0 || openSession || dayPlans.length > 0 || todaySessions.length > 0) && (
+              {((attendanceContext?.locations?.length || 0) > 0 || openSession || staleSession || dayPlans.length > 0 || todaySessions.length > 0) && (
                 <div className="space-y-2 rounded-2xl border border-[var(--panel-border)] bg-white p-3.5">
                   {openSession && (
                     <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] font-bold leading-relaxed text-amber-800">
@@ -740,6 +844,20 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       {openSession.branch_in && openSession.branch_in !== currentBranch.id
                         ? ' Clock-out di cabang ini akan menutup sesi lintas cabang.'
                         : ' Lakukan clock-out untuk menutup sesi.'}
+                      {openSession.overdue && (
+                        <button
+                          type="button"
+                          onClick={() => setStartNewShift((current) => !current)}
+                          className="mt-2 block min-h-11 w-full rounded-xl border border-amber-300 bg-white px-3 text-[12px] font-extrabold text-amber-900"
+                        >
+                          {startNewShift ? 'Batal, saya mau clock out' : 'Lupa clock out kemarin? Mulai shift baru'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {staleSession && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] font-bold leading-relaxed text-amber-800">
+                      Clock out untuk shift {new Date(staleSession.clock_in_at).toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short' })} tidak tercatat. Anda tetap bisa clock in hari ini; laporkan jam pulangnya ke manajer.
                     </div>
                   )}
 
@@ -776,7 +894,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                               {session.branchInName || 'Cabang'}{session.branchOutName && session.branchOutName !== session.branchInName ? ` → ${session.branchOutName}` : ''}
                             </span>
                             <span className="shrink-0 font-black text-[var(--text-secondary)]">
-                              {clockLabel(session.clockInAt)}–{session.clockOutAt ? clockLabel(session.clockOutAt) : 'berjalan'}
+                              {clockLabel(session.clockInAt)}–{session.clockOutAt ? clockLabel(session.clockOutAt) : session.status === 'OPEN' ? 'berjalan' : 'tanpa clock out'}
                             </span>
                           </div>
                         ))}
@@ -1014,15 +1132,29 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 </div>
               )}
               <div className="sticky bottom-[max(.5rem,env(safe-area-inset-bottom))] z-10 -mx-1 rounded-full bg-white/80 p-1 backdrop-blur lg:static lg:mx-0 lg:bg-transparent lg:p-0 lg:backdrop-blur-none">
-                <button onClick={handleClockAction} disabled={!configReady || profile.isAttendanceEnabled === false || !hasEligibleIdentity || isSubmitting || isVerifyingGps || (profile.requireSelfiePhoto && !selfieFile) || (profile.requireGpsActive && !isGpsValid)}
+                <button onClick={handleClockAction} disabled={!configReady || contextStatus === 'loading' || profile.isAttendanceEnabled === false || !hasEligibleIdentity || isSubmitting || isVerifyingGps || (profile.requireSelfiePhoto && !selfieFile) || (profile.requireGpsActive && !isGpsValid)}
                   className={`min-h-14 w-full rounded-full py-3.5 text-[15px] font-extrabold text-white transition-all shadow-[var(--shadow-md)] active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer sm:min-h-12 sm:text-sm ${clockType === 'CLOCK_IN' ? 'bg-gradient-to-r from-[var(--primary)] to-[var(--primary-light)] hover:from-[var(--primary-solid)]' : 'bg-gradient-to-r from-slate-800 to-slate-700 hover:from-slate-900'}`}>
                   {isSubmitting
                     ? (uploadMessage || 'Menyimpan presensi…')
+                    : contextStatus === 'loading'
+                    ? 'Memeriksa status absen…'
                     : (profile.requireSelfiePhoto && !selfieFile) || (profile.requireGpsActive && !isGpsValid)
                     ? 'Lengkapi verifikasi dulu'
                     : clockType === 'CLOCK_IN' ? 'Clock in sekarang' : 'Clock out sekarang'}
                 </button>
               </div>
+              {contextStatus === 'error' && (
+                <div role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-[12px] font-semibold leading-relaxed text-amber-800">
+                  Status absen terakhir belum terbaca dari server. Pastikan tombol di atas sesuai (masuk atau pulang).
+                  <button
+                    type="button"
+                    onClick={() => { setContextStatus('loading'); void loadAttendanceContext(2); }}
+                    className="mt-2 block min-h-11 w-full rounded-xl border border-amber-300 bg-white px-3 text-[12px] font-extrabold text-amber-900"
+                  >
+                    Muat ulang status
+                  </button>
+                </div>
+              )}
               {!configReady && (
                 <p className="text-center text-[10px] font-semibold text-amber-700">Memuat aturan absensi outlet...</p>
               )}

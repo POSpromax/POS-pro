@@ -2964,9 +2964,10 @@ export default function App() {
               DBStorage.saveAttendance(record);
               setAttendanceRecords(DBStorage.getAttendanceRecords());
             }
+            // Beri waktu staf membaca layar "berhasil" sebelum terminal terkunci.
             window.setTimeout(() => {
               void logoutTerminal();
-            }, 400);
+            }, 2_500);
           }}
           activeUser={activeUser}
           staffAccounts={operationalStaffAccounts}

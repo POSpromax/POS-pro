@@ -162,3 +162,10 @@ di database VPS (`ggsupply-supabase-zaht9r-db-1`); rincian di
   cabut akses / putus kerja dengan konfirmasi).
 - Panduan: `docs/PANDUAN-MIGRASI-078-DISIPLIN-EVALUASI.md`; audit & desain:
   `docs/AUDIT-DISIPLIN-DAN-TOPPING-POS-2026-12-21.md`.
+
+## Migration 079-080 - append idempoten & integritas sesi absen
+
+- `202612260079_self_order_append_idempotency.sql` - boleh dijalankan sebelum deploy.
+- `202612260080_attendance_session_integrity.sql` - WAJIB setelah aplikasi baru live.
+- Status 26 Desember 2026: BELUM dijalankan di produksi. Rincian:
+  `docs/STABILISASI-ABSEN-DAN-APPEND-2026-12-26.md`.

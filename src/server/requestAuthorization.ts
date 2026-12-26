@@ -87,6 +87,9 @@ async function resolveVerifiedUserId(
 
   const request = async () => {
     const { data, error } = await admin.auth.getUser(accessToken);
+    // Layanan Auth yang sedang sibuk/timeout BUKAN bukti sesi berakhir. Melempar
+    // error tetap menolak akses (route menjawab 503) tanpa memaksa terminal logout.
+    if (error && (error.name === 'AuthRetryableFetchError' || Number(error.status) >= 500)) throw error;
     if (error || !data.user) return null;
     const value = { userId: data.user.id };
     writeCache(verifiedSessionCache, tokenKey, value, cacheTtlMs);

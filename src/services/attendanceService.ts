@@ -8,6 +8,27 @@ export class AttendanceSessionError extends Error {
   }
 }
 
+/** Server menolak karena status absen berubah (mis. sudah absen dari HP lain). */
+export class AttendanceConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AttendanceConflictError';
+  }
+}
+
+/** Tanpa batas waktu, sinyal lemah membuat tombol absen berputar selamanya. */
+async function fetchWithTimeout(input: string, init: RequestInit, timeoutMs = 20_000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch {
+    throw new Error('Koneksi ke server terputus atau terlalu lambat. Periksa internet lalu coba lagi.');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function getAccessToken() {
   const supabase = getSupabase();
   const { data } = await supabase.auth.getSession();
@@ -17,6 +38,10 @@ async function getAccessToken() {
   // refresh token masih ada, pulihkan satu kali sebelum memaksa login ulang.
   const { data: refreshed, error } = await supabase.auth.refreshSession();
   if (!error && refreshed.session?.access_token) return refreshed.session.access_token;
+  // Refresh gagal karena jaringan bukan berarti sesi berakhir; jangan logout.
+  if (error?.name === 'AuthRetryableFetchError') {
+    throw new Error('Koneksi ke server terputus. Periksa internet lalu coba lagi.');
+  }
   throw new AttendanceSessionError();
 }
 
@@ -36,7 +61,7 @@ export async function listCloudAttendance(
   if (userId) params.set('userId', userId);
   if (range?.from) params.set('from', range.from);
   if (range?.to) params.set('to', range.to);
-  const response = await fetch(`/api/attendance?${params.toString()}`, {
+  const response = await fetchWithTimeout(`/api/attendance?${params.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   const payload = await response.json().catch(() => ({}));
@@ -47,7 +72,7 @@ export async function listCloudAttendance(
 
 export async function saveCloudAttendance(record: AttendanceRecord): Promise<AttendanceRecord> {
   const token = await getAccessToken();
-  const response = await fetch('/api/attendance', {
+  const response = await fetchWithTimeout('/api/attendance', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     body: JSON.stringify({
@@ -64,6 +89,7 @@ export async function saveCloudAttendance(record: AttendanceRecord): Promise<Att
   });
   const payload = await response.json().catch(() => ({}));
   if (response.status === 401) throw new AttendanceSessionError();
+  if (response.status === 409) throw new AttendanceConflictError(payload.error || 'Status absensi sudah berubah');
   if (!response.ok) throw new Error(payload.error || 'Absensi gagal disimpan');
   return { ...record, ...payload };
 }
@@ -83,6 +109,8 @@ export interface AttendanceOpenSession {
   branch_in: string | null;
   branchName?: string | null;
   location_in?: string | null;
+  /** > 14 jam dan sudah ganti hari: kemungkinan lupa clock-out kemarin. */
+  overdue?: boolean;
 }
 
 export interface AttendanceDayPlan {
@@ -120,7 +148,11 @@ export interface AttendanceContext {
   /** Titik aktif di SEMUA cabang tempat karyawan menjadi anggota (karyawan rolling). */
   memberLocations?: Array<AttendanceLocationOption & { branchId: string; branchName: string }>;
   locationsReady: boolean;
+  /** false/undefined = server lama atau migrasi 068 belum ada. */
+  sessionsReady?: boolean;
   openSession: AttendanceOpenSession | null;
+  /** Sesi kemarin yang tidak pernah ditutup; tidak menghalangi clock-in baru. */
+  staleSession?: AttendanceOpenSession | null;
   assignment: {
     id: string;
     label: string | null;
@@ -143,14 +175,14 @@ export interface AttendanceContext {
  * cabang lain) + jadwal hari ini. Dipakai untuk memilih titik dan menentukan
  * aksi berikutnya (CLOCK_IN / CLOCK_OUT lintas cabang).
  */
-export async function fetchAttendanceContext(branchId: string): Promise<AttendanceContext | null> {
+export async function fetchAttendanceContext(branchId: string): Promise<AttendanceContext> {
   const token = await getAccessToken();
   const params = new URLSearchParams({ branchId, context: '1' });
-  const response = await fetch(`/api/attendance?${params.toString()}`, {
+  const response = await fetchWithTimeout(`/api/attendance?${params.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (response.status === 401) throw new AttendanceSessionError();
-  if (!response.ok) return null;
   const payload = await response.json().catch(() => ({}));
-  return (payload.context || null) as AttendanceContext | null;
+  if (!response.ok || !payload.context) throw new Error(payload.error || 'Status absensi gagal dimuat');
+  return payload.context as AttendanceContext;
 }

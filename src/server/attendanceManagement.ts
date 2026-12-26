@@ -1,4 +1,7 @@
 import { resolveHrBranchId } from './hrHome';
+import {
+  classifyOpenSession, computeMinutesLate, isMissingSchema, localDateKey, SESSION_STALE_MS,
+} from './attendanceSession';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor, resolveTenantActor } from './requestAuthorization';
 
@@ -138,14 +141,9 @@ const distanceMeters = (lat1: number, lon1: number, lat2: number, lon2: number) 
   return 6_371_000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 };
 
-// Menit-dalam-hari (0..1439) pada zona waktu outlet. Dipakai agar perhitungan
-// telat di tampilan report SAMA dengan finalisasi payroll (keduanya sadar-timezone),
-// bukan bergantung timezone runtime server.
-const localMinuteOfDay = (iso: string, timeZone: string) => {
-  const parts = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(iso));
-  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
-  return Number(map.hour) * 60 + Number(map.minute);
-};
+// PostgREST produksi membatasi 1000 baris per respons (PGRST_DB_MAX_ROWS), jadi
+// `.limit(5000)` diam-diam terpotong dan data TERLAMA hilang. Ambil per halaman.
+const EVENT_PAGE_SIZE = 1000;
 
 export async function handleAttendanceRequest(
   method: string,
@@ -233,6 +231,11 @@ export async function handleAttendanceRequest(
           .eq('work_date', workDate)
           .maybeSingle(),
       ]);
+      // Gangguan baca sesi tidak boleh tampil sebagai "belum absen": layar akan
+      // menawarkan aksi yang salah. Biarkan klien mencoba ulang.
+      if (sessionResult.error && !isMissingSchema(sessionResult.error)) {
+        return fail(503, 'Status absensi belum terbaca. Coba lagi sebentar.');
+      }
       const mapped = new Set((mappingResult.data || []).map((row: any) => row.location_id));
       const locations = (locationResult.data || [])
         .filter((row: any) => mapped.size === 0 || mapped.has(row.id))
@@ -309,6 +312,18 @@ export async function handleAttendanceRequest(
       if (openSession?.branch_in) {
         openSession = { ...openSession, branchName: branchNames.get(String(openSession.branch_in)) || null };
       }
+      // Sesi yang lupa ditutup kemarin tidak boleh mengunci layar di "clock out":
+      // laporkan terpisah agar aksi berikutnya langsung CLOCK_IN.
+      let staleSession: Record<string, unknown> | null = null;
+      if (openSession) {
+        const state = classifyOpenSession(String(openSession.clock_in_at), branch.timezone || 'Asia/Jakarta');
+        if (state === 'STALE') {
+          staleSession = openSession;
+          openSession = null;
+        } else {
+          openSession = { ...openSession, overdue: state === 'OVERDUE' };
+        }
+      }
       const dayPlans = effectivePlans.map((row: any) => ({
         id: row.id,
         branchId: row.branch_id,
@@ -336,6 +351,8 @@ export async function handleAttendanceRequest(
         minutesLate: row.minutes_late,
       }));
       const todayMinutes = todaySessions.reduce((total, session) => {
+        // Sesi AUTO_CLOSED tanpa jam pulang tidak punya durasi yang bisa dipercaya.
+        if (!session.clockOutAt && (session.status !== 'OPEN' || session.id === staleSession?.id)) return total;
         const endMs = session.clockOutAt ? new Date(session.clockOutAt).getTime() : Date.now();
         return total + Math.max(0, Math.round((endMs - new Date(session.clockInAt).getTime()) / 60_000));
       }, 0);
@@ -353,7 +370,9 @@ export async function handleAttendanceRequest(
                 .map((item) => item.branch_id),
             ),
             locationsReady: !locationResult.error,
+            sessionsReady: !sessionResult.error,
             openSession,
+            staleSession,
             assignment: assignmentForToday,
             branchName: branch.name,
             dayPlans,
@@ -390,24 +409,33 @@ export async function handleAttendanceRequest(
       }
       if (!scopeBranchIds.includes(payload.branchId)) scopeBranchIds.push(payload.branchId);
     }
-    let query = admin
+    const pageQuery = (offset: number, size: number) => {
+      let query = admin
       .from('attendance_events')
       .select('id,user_id,branch_id,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,selfie_public_id,verification_method,schedule_id,assignment_id')
       .eq('tenant_id', profile.tenant_id)
       .in('branch_id', scopeBranchIds)
       .gte('occurred_at', payload.from || defaultFrom)
       .lte('occurred_at', payload.to || now.toISOString())
-      .order('occurred_at', { ascending: false });
+      .order('occurred_at', { ascending: false })
+      .order('id', { ascending: false });
+      if (targetUserId) query = query.eq('user_id', targetUserId);
+      return query.range(offset, offset + size - 1);
+    };
     // Matriks/Disiplin bulanan mengambil satu bulan penuh (from+to): 2000 baris
     // bisa terpotong untuk tim besar (mis. 40+ staf × 26 hari × 2 event) dan
     // baris TERLAMA hilang → alpha bulan awal salah. Beri ruang lebih untuk
     // rentang eksplisit; default 30 hari tetap 2000 agar egress terkendali.
     const explicitRange = Boolean(payload.from && payload.to);
     const maxRows = unified ? (explicitRange ? 5000 : 2000) : 500;
-    query = query.limit(maxRows);
-    if (targetUserId) query = query.eq('user_id', targetUserId);
-    const { data: events, error: eventsError } = await query;
-    if (eventsError) return fail(500, 'Riwayat presensi tidak dapat dimuat');
+    const events: any[] = [];
+    while (events.length < maxRows) {
+      const size = Math.min(EVENT_PAGE_SIZE, maxRows - events.length);
+      const { data: page, error: eventsError } = await pageQuery(events.length, size);
+      if (eventsError) return fail(500, 'Riwayat presensi tidak dapat dimuat');
+      events.push(...(page || []));
+      if ((page || []).length < size) break;
+    }
 
     const userIds = [...new Set((events || []).map((event) => event.user_id))];
     const [{ data: profiles }, { data: memberships }, { data: schedules }, { data: assignments }, { data: hrConfigs }, { data: scopeBranches }] = await Promise.all([
@@ -441,17 +469,10 @@ export async function handleAttendanceRequest(
       // Jadwal bertanggal (assignment) menang atas pola mingguan lama.
       const assignment = event.assignment_id ? assignmentMap.get(event.assignment_id) : undefined;
       const schedule = assignment || (event.schedule_id ? scheduleMap.get(event.schedule_id) : undefined);
-      let minutesLate = 0;
-      if (event.event_type === 'CLOCK_IN' && schedule?.starts_at) {
-        const eventMinutes = localMinuteOfDay(event.occurred_at, eventTimeZone);
-        const [hours, minutes] = String(schedule.starts_at).split(':').map(Number);
-        const startMinutes = hours * 60 + minutes;
-        let delta = eventMinutes - startMinutes;
-        if (schedule.spans_midnight && delta < -720) delta += 1440;
-        // Kebijakan HR satu per tenant (cabang HR) berlaku untuk semua cabang.
-        const grace = Math.max(tenantPolicyGrace, Number(schedule.grace_minutes || 0));
-        minutesLate = Math.max(0, delta - grace);
-      }
+      // Kebijakan HR satu per tenant (cabang HR) berlaku untuk semua cabang.
+      const minutesLate = event.event_type === 'CLOCK_IN'
+        ? computeMinutesLate(event.occurred_at, eventTimeZone, schedule, tenantPolicyGrace)
+        : 0;
       return {
         id: event.id,
         staffId: event.user_id,
@@ -487,6 +508,38 @@ export async function handleAttendanceRequest(
   if (!payload.requestId || !UUID_PATTERN.test(payload.requestId)) return fail(400, 'Request ID tidak valid');
   if (payload.type !== 'CLOCK_IN' && payload.type !== 'CLOCK_OUT') return fail(400, 'Jenis absensi tidak valid');
 
+  // Kirim ulang setelah respons hilang di jaringan: absen pertama SUDAH tersimpan.
+  // Kembalikan hasil yang sama, bukan pesan gagal yang membuat staf absen dobel.
+  const timeZone = branch.timezone || 'Asia/Jakarta';
+  const readReplay = async (): Promise<AttendanceRequestResult | null> => {
+    const { data: saved } = await admin
+      .from('attendance_events')
+      .select('id,user_id,branch_id,occurred_at,event_type,distance_meters,session_id,location_id')
+      .eq('tenant_id', profile.tenant_id)
+      .eq('request_id', payload.requestId!)
+      .maybeSingle();
+    if (!saved) return null;
+    if (saved.user_id !== userId) return fail(409, 'Permintaan absensi ini sudah diproses');
+    return {
+      status: 200,
+      data: {
+        id: saved.id,
+        timestamp: saved.occurred_at,
+        type: saved.event_type,
+        distanceMeters: saved.distance_meters,
+        staffId: userId,
+        staffName: profile.display_name,
+        role: membership.role,
+        timeZone,
+        locationId: saved.location_id,
+        sessionId: saved.session_id,
+        replayed: true,
+      },
+    };
+  };
+  const replay = await readReplay();
+  if (replay) return replay;
+
   const [{ data: tenantConfig }, { data: branchConfig }] = await Promise.all([
     admin
       .from('tenant_config')
@@ -513,7 +566,7 @@ export async function handleAttendanceRequest(
   // Aturan kerja multi-lokasi (bisa 3 tempat/hari) dari kebijakan HR outlet.
   const { data: hrRuleRow } = await admin
     .from('branch_hr_config')
-    .select('schedule_rules')
+    .select('schedule_rules,late_penalty_grace_minutes')
     .eq('branch_id', await resolveHrBranchId(admin, profile.tenant_id, payload.branchId))
     .maybeSingle();
   const rawRules = (hrRuleRow?.schedule_rules || {}) as Record<string, unknown>;
@@ -522,10 +575,7 @@ export async function handleAttendanceRequest(
     maxSessionsPerDay: Math.min(8, Math.max(1, Math.round(Number(rawRules.maxSessionsPerDay ?? 4)))),
     maxHoursPerDay: Math.min(24, Math.max(1, Math.round(Number(rawRules.maxHoursPerDay ?? 14)))),
   };
-  const localWorkDate = new Intl.DateTimeFormat('en-CA', {
-    timeZone: branch.timezone || 'Asia/Jakarta',
-    year: 'numeric', month: '2-digit', day: '2-digit',
-  }).format(new Date());
+  const localWorkDate = localDateKey(Date.now(), timeZone);
 
   // Titik absensi per cabang (bisa lebih dari satu) + pemetaan karyawan→titik.
   // Jika tabel migrasi 068 belum ada, server otomatis kembali ke titik lama.
@@ -542,6 +592,11 @@ export async function handleAttendanceRequest(
       .eq('branch_id', payload.branchId)
       .eq('user_id', userId),
   ]);
+  // Hanya "tabel belum ada" yang boleh jatuh ke titik lama; gangguan sesaat harus
+  // dicoba ulang, bukan dinilai memakai koordinat/radius yang berbeda.
+  if (locationError && !isMissingSchema(locationError)) {
+    return fail(503, 'Titik absen belum terbaca. Coba lagi sebentar.');
+  }
   const locationsReady = !locationError;
   const mappedLocationIds = new Set((mappingRows || []).map((row: any) => row.location_id));
   const allowedLocations = (locationRows || []).filter((row: any) => (
@@ -609,7 +664,6 @@ export async function handleAttendanceRequest(
 
   // Sesi absensi TENANT-WIDE: clock-in di cabang A boleh ditutup di cabang B
   // (karyawan rolling). Satu sesi OPEN per karyawan.
-  const STALE_OPEN_SHIFT_MS = 12 * 60 * 60 * 1000;
   const { data: sessionRows, error: sessionError } = await admin
     .from('attendance_sessions')
     .select('id,clock_in_at,branch_in,status')
@@ -618,20 +672,29 @@ export async function handleAttendanceRequest(
     .eq('status', 'OPEN')
     .order('clock_in_at', { ascending: false })
     .limit(1);
+  if (sessionError && !isMissingSchema(sessionError)) {
+    return fail(503, 'Status absensi belum terbaca. Coba lagi sebentar.');
+  }
   const sessionsReady = !sessionError;
   let openSession: { id: string; clock_in_at: string; branch_in: string | null } | null =
     (sessionRows?.[0] as any) || null;
 
   if (sessionsReady) {
     if (openSession) {
-      const ageMs = Date.now() - new Date(openSession.clock_in_at).getTime();
-      if (ageMs > STALE_OPEN_SHIFT_MS) {
-        // Lupa clock-out kemarin tidak boleh mengunci absensi hari ini.
-        await admin
+      const state = classifyOpenSession(openSession.clock_in_at, timeZone);
+      // Lupa clock-out kemarin tidak boleh mengunci absensi hari ini. OVERDUE
+      // (>14 jam, sudah ganti hari) hanya ditutup bila staf memilih CLOCK_IN.
+      if (state === 'STALE' || (state === 'OVERDUE' && payload.type === 'CLOCK_IN')) {
+        const { error: autoCloseError } = await admin
           .from('attendance_sessions')
           .update({ status: 'AUTO_CLOSED', updated_at: new Date().toISOString() })
-          .eq('id', openSession.id);
+          .eq('id', openSession.id)
+          .eq('status', 'OPEN');
+        if (autoCloseError) return fail(503, 'Sesi absen sebelumnya belum bisa ditutup. Coba lagi sebentar.');
         openSession = null;
+        if (payload.type === 'CLOCK_OUT') {
+          return fail(409, 'Clock-in terakhir sudah lebih dari 18 jam, jadi tidak bisa ditutup sekarang. Lakukan clock-in untuk hari ini dan laporkan jam pulang kemarin ke manajer.');
+        }
       }
     }
 
@@ -682,7 +745,10 @@ export async function handleAttendanceRequest(
         .eq('tenant_id', profile.tenant_id)
         .eq('user_id', userId)
         .eq('event_type', 'CLOCK_IN')
-        .gte('occurred_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())
+        // Hanya event yang memang TIDAK punya sesi. Memulihkan event yang sesinya
+        // sudah ditutup otomatis menghasilkan sesi ganda untuk satu clock-in.
+        .is('session_id', null)
+        .gte('occurred_at', new Date(Date.now() - SESSION_STALE_MS).toISOString())
         .order('occurred_at', { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -742,7 +808,7 @@ export async function handleAttendanceRequest(
       : 0;
     const isStaleOpenClockIn = payload.type === 'CLOCK_IN'
       && lastEvent?.event_type === 'CLOCK_IN'
-      && lastEventAgeMs > STALE_OPEN_SHIFT_MS;
+      && lastEventAgeMs > SESSION_STALE_MS;
     if (lastEvent?.event_type === payload.type && !isStaleOpenClockIn) {
       return fail(409, payload.type === 'CLOCK_IN' ? 'Anda sudah clock-in; lakukan clock-out berikutnya' : 'Anda sudah clock-out; lakukan clock-in berikutnya');
     }
@@ -752,7 +818,7 @@ export async function handleAttendanceRequest(
   //    shift pagi/siang pada hari itu. (localWorkDate dihitung di atas.)
   const { data: assignment } = await admin
     .from('staff_shift_assignments')
-    .select('id,starts_at,ends_at,grace_minutes')
+    .select('id,starts_at,ends_at,grace_minutes,spans_midnight')
     .eq('user_id', userId)
     .eq('branch_id', payload.branchId)
     .eq('work_date', localWorkDate)
@@ -760,13 +826,13 @@ export async function handleAttendanceRequest(
     .maybeSingle();
 
   // 2) Cadangan: pola mingguan lama (staff_schedules).
-  let schedule: { id: string; starts_at: string; ends_at: string; grace_minutes: number } | null = null;
+  let schedule: { id: string; starts_at: string; ends_at: string; grace_minutes: number; spans_midnight?: boolean } | null = null;
   if (!assignment) {
     const weekdayName = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: branch.timezone || 'Asia/Jakarta' }).format(new Date());
     const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(weekdayName);
     const { data: legacySchedule } = await admin
       .from('staff_schedules')
-      .select('id,starts_at,ends_at,grace_minutes')
+      .select('id,starts_at,ends_at,grace_minutes,spans_midnight')
       .eq('user_id', userId)
       .eq('branch_id', payload.branchId)
       .eq('weekday', weekday)
@@ -797,28 +863,23 @@ export async function handleAttendanceRequest(
     request_id: payload.requestId,
   }).select('id,occurred_at,event_type,distance_meters').single();
   if (insertError) {
-    if (insertError.code === '23505') return fail(409, 'Permintaan absensi ini sudah diproses');
+    if (insertError.code === '23505') return (await readReplay()) || fail(409, 'Permintaan absensi ini sudah diproses');
     return fail(500, 'Absensi tidak dapat disimpan');
   }
 
   // Satu sesi menghubungkan CLOCK_IN dan CLOCK_OUT walau beda cabang.
+  // Event dan sesi ditulis terpisah; bila sesi gagal, event dibatalkan supaya
+  // staf tidak melihat "berhasil" padahal sesinya tidak tercatat.
+  const undoEvent = async () => {
+    const { error } = await admin.from('attendance_events').delete().eq('id', inserted.id);
+    if (error) console.error('[ATTENDANCE] event tanpa sesi gagal dibatalkan:', inserted.id, error.code);
+  };
   let sessionId: string | null = openSession?.id || null;
+  const minutesLate = payload.type === 'CLOCK_IN'
+    ? computeMinutesLate(inserted.occurred_at, timeZone, assignment || schedule, Number(hrRuleRow?.late_penalty_grace_minutes || 0))
+    : 0;
   if (sessionsReady) {
     if (payload.type === 'CLOCK_IN') {
-      const resolvedShift = assignment || schedule;
-      let minutesLate = 0;
-      if (resolvedShift?.starts_at) {
-        const [startHour, startMinute] = String(resolvedShift.starts_at).split(':').map(Number);
-        const timeZone = branch.timezone || 'Asia/Jakarta';
-        const parts = new Intl.DateTimeFormat('en-GB', {
-          timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-        }).formatToParts(new Date(inserted.occurred_at));
-        const map = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-        const eventMinutes = Number(map.hour) * 60 + Number(map.minute);
-        const delta = eventMinutes - (startHour * 60 + startMinute);
-        const grace = Math.max(Number(config.latePenaltyGraceMinutes || 0), Number(resolvedShift.grace_minutes || 0));
-        minutesLate = Math.max(0, delta - grace);
-      }
       const { data: newSession, error: sessionInsertError } = await admin
         .from('attendance_sessions')
         .insert({
@@ -835,12 +896,16 @@ export async function handleAttendanceRequest(
         })
         .select('id')
         .single();
-      if (!sessionInsertError && newSession?.id) {
-        sessionId = newSession.id;
-        await admin.from('attendance_events').update({ session_id: newSession.id }).eq('id', inserted.id);
+      if (sessionInsertError || !newSession?.id) {
+        await undoEvent();
+        return sessionInsertError?.code === '23505'
+          ? fail(409, 'Anda sudah tercatat masuk dari perangkat lain.')
+          : fail(503, 'Absensi belum tersimpan. Coba lagi sebentar.');
       }
-    } else if (payload.type === 'CLOCK_OUT' && openSession) {
-      await admin
+      sessionId = newSession.id;
+      await admin.from('attendance_events').update({ session_id: newSession.id }).eq('id', inserted.id);
+    } else if (openSession) {
+      const { data: closed, error: closeError } = await admin
         .from('attendance_sessions')
         .update({
           clock_out_event_id: inserted.id,
@@ -850,7 +915,15 @@ export async function handleAttendanceRequest(
           status: 'CLOSED',
           updated_at: new Date().toISOString(),
         })
-        .eq('id', openSession.id);
+        .eq('id', openSession.id)
+        .eq('status', 'OPEN')
+        .select('id');
+      if (closeError || !closed?.length) {
+        await undoEvent();
+        return closeError
+          ? fail(503, 'Clock-out belum tersimpan. Coba lagi sebentar.')
+          : fail(409, 'Sesi ini sudah ditutup dari perangkat lain.');
+      }
     }
   }
 
@@ -865,7 +938,9 @@ export async function handleAttendanceRequest(
       staffName: profile.display_name,
       role: membership.role,
       branchName: branch.name,
-      timeZone: branch.timezone || 'Asia/Jakarta',
+      timeZone,
+      minutesLate,
+      status: minutesLate > 0 ? 'LATE' : 'ON_TIME',
       locationId: chosenLocation?.id || null,
       locationName: chosenLocation?.label || null,
       sessionId,

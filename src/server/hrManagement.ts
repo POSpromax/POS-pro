@@ -1,3 +1,4 @@
+import { SESSION_STALE_MS } from './attendanceSession';
 import { resolveHrBranchId } from './hrHome';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor } from './requestAuthorization';
@@ -901,7 +902,9 @@ export async function handleHrRequest(
           const actualMinutes = Math.round((new Date(event.occurred_at).getTime() - new Date(clockIn.occurred_at).getTime()) / 60000);
           const schedule = resolveEventSchedule(clockIn);
           const scheduledMinutes = scheduleDurationMinutes(schedule);
-          if (actualMinutes > 0 && actualMinutes <= 36 * 60 && scheduledMinutes > 0) {
+          // Clock-out > 18 jam = lupa absen pulang yang baru ditekan esok harinya,
+          // bukan lembur (batas yang sama dengan sesi absensi).
+          if (actualMinutes > 0 && actualMinutes * 60_000 <= SESSION_STALE_MS && scheduledMinutes > 0) {
             const dayOvertime = Math.max(0, actualMinutes - scheduledMinutes);
             // Lembur hanya dihitung bila mencapai ambang (mis. >= 30 menit).
             if (dayOvertime >= overtimeThreshold) stats.overtimeMinutes += dayOvertime;

@@ -255,6 +255,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
   const [deviceSession, setDeviceSession] = useState<SelfOrderDeviceSession | null>(() => readStoredDeviceSession(currentBranch.id));
   const [isAddonMode, setIsAddonMode] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const pendingSubmissionRef = useRef<{ fingerprint: string; order: Order } | null>(null);
   const [localToast, setLocalToast] = useState<string | null>(null);
   const [expandedNoteIds, setExpandedNoteIds] = useState<Set<string>>(new Set());
   const [showGeneralNote, setShowGeneralNote] = useState(false);
@@ -795,12 +796,20 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       && freshTable.status === 'OCCUPIED'
       && (!freshTable.activeOrderId || freshTable.activeOrderId === deviceSession.orderId),
     );
-    if (!validAddonTarget && freshTable.status !== 'READY') {
+    // Kirim ulang isi yang sama setelah sinyal putus: pakai kiriman yang sama
+    // persis, agar server mengenalinya dan tidak membuat pesanan kedua.
+    const submissionFingerprint = JSON.stringify([
+      currentBranch.id, selectedTable, customerName.trim(), orderNotes.trim(), cartItems,
+    ]);
+    const retryOrder = pendingSubmissionRef.current?.fingerprint === submissionFingerprint
+      ? pendingSubmissionRef.current.order
+      : null;
+    if (!retryOrder && !validAddonTarget && freshTable.status !== 'READY') {
       toast('Meja Sudah Terpakai', `Meja ${selectedTable} baru saja digunakan. Tambah pesanan hanya dari HP pemesan awal; tombol Panggil Kasir tersedia di layar status pesanan.`);
       return;
     }
 
-    const draftOrder: Order = {
+    const draftOrder: Order = retryOrder || {
       id: crypto.randomUUID(),
       clientRequestId: crypto.randomUUID(),
       orderNumber: `#${Math.floor(100 + Math.random() * 900)}`,
@@ -830,12 +839,14 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         : {}),
     };
 
+    pendingSubmissionRef.current = { fingerprint: submissionFingerprint, order: draftOrder };
     setIsSubmitting(true);
     setActiveStep('SENDING');
     const sendingStartedAt = Date.now();
 
     try {
       const savedOrder = await onSubmitCustomerOrder(draftOrder);
+      pendingSubmissionRef.current = null;
       // Pesanan sudah tersimpan; layar "mengirim" ditahan sebentar agar animasinya terbaca.
       const minSendingMs = reducedMotion() ? 0 : 1500;
       const remaining = minSendingMs - (Date.now() - sendingStartedAt);
