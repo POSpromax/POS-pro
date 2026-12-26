@@ -1,7 +1,7 @@
 # Stabilisasi Absen & Tambah Pesanan Self-Order — 26 Des 2026
 
-Lanjutan `HANDOVER-CLAUDE-CODE-2026-12-25.md`. Status: **kode selesai dan teruji lokal;
-belum di-commit, belum di-deploy, migrasi 079/080 belum dijalankan di produksi.**
+Lanjutan `HANDOVER-CLAUDE-CODE-2026-12-25.md`. Status: **live di produksi 26 Des 2026**
+(commit `1bffbfb`, aset `index-6uigKyaH.js`, migrasi 079 dan 080 terpasang).
 
 ## Akar masalah absen (bukti query agregat read-only produksi, 26 Des)
 
@@ -43,7 +43,14 @@ Clock-out normal selalu < 13 jam; clock-in hari berikutnya selalu > 20 jam. Bata
 - T5: **koreksi audit** — trigger produksi sudah menghapus token (migrasi 060).
 - T6: panggilan `DONE` > 30 hari dihapus saat kasir menandai selesai.
 
-## Urutan rilis
+## Hasil rilis 26 Des 2026
+
+- Backup: `/root/pos-pro-backup-pre079-20261226.dump` di VPS (terbaca `pg_restore`).
+- Migrasi 080: 19 sesi kembar diarsipkan dan digabung; `attendance_events` tetap 803 baris;
+  tidak ada sesi kembar atau event yatim tersisa.
+- `/api/health` = `ready`. Uji dengan login dan perangkat asli belum dilakukan.
+
+## Urutan rilis (sudah dijalankan)
 
 1. Backup database.
 2. Jalankan `202612260079_self_order_append_idempotency.sql` (aman sebelum deploy).

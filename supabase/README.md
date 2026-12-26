@@ -167,5 +167,5 @@ di database VPS (`ggsupply-supabase-zaht9r-db-1`); rincian di
 
 - `202612260079_self_order_append_idempotency.sql` - boleh dijalankan sebelum deploy.
 - `202612260080_attendance_session_integrity.sql` - WAJIB setelah aplikasi baru live.
-- Status 26 Desember 2026: BELUM dijalankan di produksi. Rincian:
+- Status: keduanya terpasang di produksi 26 Desember 2026. Rincian:
   `docs/STABILISASI-ABSEN-DAN-APPEND-2026-12-26.md`.
