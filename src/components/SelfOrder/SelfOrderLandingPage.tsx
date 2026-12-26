@@ -138,6 +138,8 @@ interface SelfOrderLandingPageProps {
   currentBranch: Branch;
   onShowToast?: (title: string, message: string) => void;
   isShiftActive?: boolean;
+  /** Baca status meja terbaru dari server; dipakai saat meja terlihat belum aktif. */
+  onRefreshTables?: () => Promise<RestaurantTable[]>;
 }
 
 /** Nilai isian disimpan huruf kapital (MIE, SAWI) — tampilkan rapi ke pelanggan. */
@@ -214,6 +216,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
   currentBranch,
   onShowToast,
   isShiftActive = true,
+  onRefreshTables,
 }) => {
   const [activeStep, setActiveStepRaw] = useState<SelfOrderStep>('LANDING');
   const activeStepRef = useRef<SelfOrderStep>('LANDING');
@@ -310,7 +313,12 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         : selectedTableState.status === 'READY' && selectedTableState.isSelfOrderEnabled
           ? { label: 'Siap', className: 'bg-emerald-50 text-emerald-700' }
           : { label: 'Belum aktif', className: 'bg-[var(--so-surface-muted)] text-[var(--so-text-muted)]' };
-  const canProceedToMenu = Boolean(customerName.trim() && selectedTableObj && isShiftActive);
+  const [isCheckingTable, setIsCheckingTable] = useState(false);
+  // Meja yang belum aktif tetap boleh ditekan: tamu sering scan lebih dulu, baru
+  // kasir mengaktifkan mejanya. Status terbaru dicek saat tombol ditekan.
+  const canProceedToMenu = Boolean(
+    customerName.trim() && isShiftActive && !isCheckingTable && (selectedTableObj || (selectedTableState && onRefreshTables)),
+  );
 
   useEffect(() => {
     setDeviceSession(readStoredDeviceSession(currentBranch.id));
@@ -551,7 +559,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     setActiveStep('TABLE_INPUT');
   };
 
-  const handleProceedToMenu = () => {
+  const handleProceedToMenu = async () => {
     setTableErrorMsg('');
     if (!isShiftActive) {
       setTableErrorMsg('Shift kasir outlet ini sedang tutup. Silakan hubungi kasir.');
@@ -566,10 +574,22 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       return;
     }
 
-    const tableObj = tables.find(
+    const findTable = (list: RestaurantTable[]) => list.find(
       (table) => normalizeTableNum(table.number) === normalizeTableNum(selectedTable)
         && (!table.branchId || table.branchId === currentBranch.id),
     );
+    let tableObj = findTable(tables);
+    if (onRefreshTables && tableObj?.status !== 'READY') {
+      setIsCheckingTable(true);
+      try {
+        tableObj = findTable(await onRefreshTables());
+      } catch {
+        setTableErrorMsg('Status meja belum bisa diperiksa. Periksa internet lalu coba lagi.');
+        return;
+      } finally {
+        setIsCheckingTable(false);
+      }
+    }
 
     if (!tableObj) {
       setTableErrorMsg(`Meja ${selectedTable} tidak tersedia atau belum diaktifkan oleh kasir.`);
@@ -578,7 +598,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     if (tableObj.status !== 'READY') {
       setTableErrorMsg(tableObj.status === 'OCCUPIED'
         ? `Meja ${selectedTable} sedang memiliki pesanan aktif. Tambah pesanan hanya dapat dilakukan dari HP pemesan awal; gunakan tombol Panggil Kasir di layar pesanan atau hubungi kasir.`
-        : `Meja ${selectedTable} belum dapat digunakan. Silakan hubungi kasir.`);
+        : `Meja ${selectedTable} belum aktif. Minta kasir mengaktifkannya, lalu tekan tombol ini lagi.`);
       return;
     }
     if (!tableObj.isSelfOrderEnabled) {
@@ -1241,7 +1261,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                 <p className="mt-2 flex items-start gap-1.5 text-[11px] font-semibold leading-relaxed text-[var(--so-text-muted)]"><ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" /> Ketersediaan meja diperiksa lagi saat pesanan dikirim.</p>
               </label>
 
-              <button type="button" onClick={handleProceedToMenu} disabled={!canProceedToMenu} className="so-primary-button group disabled:cursor-not-allowed disabled:opacity-45">Mulai pilih menu <ArrowRight className="h-4 w-4 transition group-active:translate-x-0.5" /></button>
+              <button type="button" onClick={() => void handleProceedToMenu()} disabled={!canProceedToMenu} className="so-primary-button group disabled:cursor-not-allowed disabled:opacity-45">{isCheckingTable ? 'Memeriksa meja…' : 'Mulai pilih menu'} <ArrowRight className="h-4 w-4 transition group-active:translate-x-0.5" /></button>
             </section>
             <p className="mt-5 text-center text-[11px] font-semibold leading-relaxed text-[var(--so-text-muted)]">{landingCopy.footerNote || <>Khusus dine-in. Untuk item yang ingin dibungkus, tulis pada <span className="font-extrabold text-[var(--so-brand)]">catatan item</span>.</>}</p>
           </main>

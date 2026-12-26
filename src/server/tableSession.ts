@@ -155,14 +155,19 @@ export async function handleTableSessionRequest(
     }
     const baseChanges = enabled
       ? { self_order_enabled: true, status: hasActiveBill ? 'OCCUPIED' : 'READY' }
-      : { self_order_enabled: false, status: 'DISABLED', active_order_id: null };
+      : { self_order_enabled: false, status: 'DISABLED' };
     const fullChanges = enabled
       ? baseChanges
       : { ...baseChanges, self_order_session_token_hash: null, self_order_session_expires_at: null };
-    let { data: updated, error } = await admin.from('restaurant_tables').update(fullChanges).eq('id', table.id).select(TABLE_READ_FIELDS).single();
-    if (error?.code === '42703') {
-      ({ data: updated, error } = await admin.from('restaurant_tables').update(baseChanges).eq('id', table.id).select(TABLE_READ_FIELDS).single());
-    }
+    // Tamu bisa memesan tepat di antara baca dan tulis. Ketukan kasir tidak boleh
+    // melepas bill yang baru masuk, jadi tulis hanya bila meja masih tanpa bill.
+    const write = (changes: Record<string, unknown>) => {
+      const mutation = admin.from('restaurant_tables').update(changes).eq('id', table.id);
+      return (hasActiveBill ? mutation : mutation.is('active_order_id', null)).select(TABLE_READ_FIELDS).maybeSingle();
+    };
+    let { data: updated, error } = await write(fullChanges);
+    if (error?.code === '42703') ({ data: updated, error } = await write(baseChanges));
+    if (!error && !updated) return { status: 409, data: { error: `Meja ${table.number} baru saja menerima pesanan.` } };
     if (error) return { status: 500, data: { error: 'Pengaturan meja gagal disimpan. Pastikan migrasi meja terbaru sudah dijalankan.' } };
     return { status: 200, data: { table: mapTable(updated) } };
   }

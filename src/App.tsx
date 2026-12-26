@@ -2498,16 +2498,25 @@ export default function App() {
   };
 
   // Bulk Table Control for Customer Order Modal
-  const handleToggleTableById = (tableId: string, enabled: boolean) => {
+  const handleToggleTableById = async (tableId: string, enabled: boolean): Promise<void> => {
     const target = tables.find((table) => table.id === tableId && table.branchId === currentBranch.id);
     if (!target) return;
+    if (!cloudReadiness.supabase) {
+      DBStorage.toggleTableSelfOrder(target.number, enabled, currentBranch.id);
+      setTables(DBStorage.getTables());
+      return;
+    }
     if (!enabled && target.activeOrderId) {
       showPushToast('Meja Masih Memiliki Order', `Meja ${target.number} masih memiliki bill aktif. Selesaikan order terlebih dahulu.`);
       return;
     }
-    void updateCloudTableSession({ action: 'SET_ENABLED', branchId: currentBranch.id, tableNumber: target.number, enabled })
-      .then((result) => { if (result.table) handleTableSessionUpdated(result.table); })
-      .catch((error) => showPushToast('Meja Gagal Diperbarui', error instanceof Error ? error.message : 'Status meja gagal disimpan.'));
+    try {
+      const result = await updateCloudTableSession({ action: 'SET_ENABLED', branchId: currentBranch.id, tableNumber: target.number, enabled });
+      if (result.table) handleTableSessionUpdated(result.table);
+    } catch (error) {
+      showPushToast('Meja Gagal Diperbarui', error instanceof Error ? error.message : 'Status meja gagal disimpan.');
+      void refreshBranchTables(currentBranch.id).catch(() => undefined);
+    }
   };
 
   const handleToggleAllTables = (enabled: boolean) => {
@@ -2830,6 +2839,12 @@ export default function App() {
               initialTableNumber={tableFromUrl}
               onShowToast={showPushToast}
               isShiftActive={cloudReadiness.supabase ? publicSelfOrderShiftActive : true}
+              onRefreshTables={cloudReadiness.supabase ? async () => {
+                const status = await getPublicSelfOrderStatus(selfOrderBranch.id);
+                setTables(status.tables);
+                setPublicSelfOrderShiftActive(status.isShiftActive === true);
+                return status.tables;
+              } : undefined}
             />
           </Suspense>
         </div>
@@ -3241,23 +3256,22 @@ export default function App() {
           {activeTab === 'tables' && (
             <TableManagementView
               tables={branchTables}
+              orders={branchOrders}
               branchId={currentBranch.id}
               branchCode={currentBranch.code}
               publicOrderSlug={branchOperationalConfig.publicOrderSlug}
               tenantId={branchOperationalConfig.tenantId}
               branchName={currentBranch.name}
-              brandName={profile.name}
               selfOrderBaseUrl={branchOperationalConfig.selfOrderBaseUrl}
               onSelfOrderBaseUrlChange={async (selfOrderBaseUrl) => {
                 await persistBranchOperationalConfig({ selfOrderBaseUrl });
               }}
-              onToggleSelfOrder={handleToggleTableSelfOrder}
-              onClearTableStatus={handleClearTableStatus}
+              onToggleTable={handleToggleTableById}
+              onDisableAllTables={() => handleToggleAllTables(false)}
               onOpenCustomerSelfOrderModal={(tblNum) => {
                 setSelectedSelfOrderTable(tblNum);
                 setIsSelfOrderModalOpen(true);
               }}
-              onTableUpdated={handleTableSessionUpdated}
               onOpenQrPrint={() => setIsQrPrintOpen(true)}
             />
           )}
@@ -3701,6 +3715,7 @@ export default function App() {
         isOpen={isTableManagementOpen}
         onClose={() => setIsTableManagementOpen(false)}
         tables={branchTables}
+        orders={branchOrders}
         targetTableNumbers={branchTargetTableNumbers}
         onEnsureTables={canManageTableInventory ? handleEnsureCustomerOrderTables : undefined}
         onToggleTableSelfOrder={handleToggleTableById}

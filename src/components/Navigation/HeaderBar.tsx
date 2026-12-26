@@ -237,8 +237,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               type="button"
               onClick={onOpenTableManagement}
               className="flex h-8 w-8 items-center justify-center bg-white border border-slate-200 hover:bg-slate-50 text-[#111827] rounded-full transition-all cursor-pointer shrink-0"
-              title="Konfigurasi Meja Customer Order"
-              aria-label="Konfigurasi Meja Customer Order"
+              title="Aktifkan atau matikan meja"
+              aria-label="Aktifkan atau matikan meja"
             >
               <Grid2X2 className="h-4 w-4" />
             </button>

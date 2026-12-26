@@ -8,7 +8,8 @@ Dokumen ini berlaku untuk manusia dan coding agent di editor apa pun. Baca sebel
 - `sessionStorage` hanya menyimpan status terminal/tab untuk perangkat yang sedang dipakai.
 - `localStorage` hanya boleh hidup dalam mode demo ketika Supabase tidak dikonfigurasi. Jangan menjadikannya mekanisme sinkronisasi.
 - Semua query dan mutation wajib membawa konteks cabang. Gunakan UUID cabang yang sudah dinormalisasi oleh `src/utils/branchId.ts`.
-- Self-order memakai URL permanen per cabang. Akses meja dikontrol oleh status meja di server, bukan token QR yang berubah-ubah.
+- Self-order memakai URL permanen per cabang. Akses meja dikontrol oleh status meja di server, bukan token QR yang berubah-ubah. QR sudah dicetak permanen: jangan mengubah URL atau menambah nomor/token.
+- Status meja: abu (DISABLED) = mati, hijau (READY) = diaktifkan kasir, merah (OCCUPIED) = ada bill. Lunas/batal selalu kembali abu; kasir mengaktifkan lagi secara manual.
 
 ## Alur operasional penting
 

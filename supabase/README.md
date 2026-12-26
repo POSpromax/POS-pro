@@ -169,3 +169,8 @@ di database VPS (`ggsupply-supabase-zaht9r-db-1`); rincian di
 - `202612260080_attendance_session_integrity.sql` - WAJIB setelah aplikasi baru live.
 - Status: keduanya terpasang di produksi 26 Desember 2026. Rincian:
   `docs/STABILISASI-ABSEN-DAN-APPEND-2026-12-26.md`.
+
+## Migration 081 - meja abu setelah lunas
+
+- `202612260081_disable_table_on_settled.sql` - aman sebelum/sesudah deploy, tidak mengubah status meja saat ini.
+- Status: terpasang di produksi 26 Desember 2026. Rincian: `docs/ATURAN-MEJA-QR-PERMANEN-2026-12-26.md`.

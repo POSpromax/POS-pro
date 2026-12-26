@@ -32,7 +32,7 @@ export async function createPublicServiceRequest(payload: Record<string, unknown
     .eq('number', tableNumber)
     .maybeSingle();
   if (!table || table.self_order_enabled === false) {
-    return { status: 404, data: { error: `Meja ${tableNumber} tidak terdaftar untuk layanan ini` } };
+    return { status: 404, data: { error: `Meja ${tableNumber} sedang tidak aktif. Silakan panggil kasir langsung.` } };
   }
 
   const since = new Date(Date.now() - SERVICE_REQUEST_COOLDOWN_MS).toISOString();

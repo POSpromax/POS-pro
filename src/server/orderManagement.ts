@@ -74,9 +74,9 @@ export const resolveSavedOrderStatus = (
 };
 
 // Sumber kebenaran tetap trigger di database; fungsi ini hanya menjaga hasil
-// yang sama pada deployment yang triggernya belum diterapkan. Meja yang
-// self-order-nya aktif dikembalikan ke READY (bukan DISABLED) supaya QR
-// permanen di meja itu langsung bisa dipakai tamu berikutnya.
+// yang sama pada deployment yang triggernya belum diterapkan. Trigger (migrasi
+// 081) mematikan meja saat lunas; READY di sini hanya bertahan bila kasir sudah
+// mengaktifkan meja lagi untuk tamu berikutnya.
 async function syncTableForOrder(
   admin: SupabaseClient,
   branchId: string,
