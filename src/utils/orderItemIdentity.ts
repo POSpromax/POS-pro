@@ -53,6 +53,32 @@ export const buildOrderItemVariantKey = (item: OrderItem): string =>
   });
 
 /**
+ * Isi pesanan tanpa status dapur dan kategori. Keduanya berubah di server
+ * setelah bill dibuka kasir (dapur menekan "Mulai"/"Selesai"), jadi bukan tanda
+ * bahwa kasir mengubah pesanan.
+ */
+const buildOrderItemContentKey = (item: OrderItem): string =>
+  JSON.stringify({
+    product: item.menuId
+      ? `ID:${String(item.menuId)}`
+      : `NAME:${normalizeIdentityText(item.menuName)}`,
+    price: Number(item.price || 0),
+    modifiers: buildOrderItemModifierSignature(item),
+  });
+
+/** Jumlah per isi item, untuk menilai apakah bill benar-benar diubah kasir. */
+export const summarizeOrderItemContent = (
+  items: OrderItem[] = [],
+): Array<[string, number]> => {
+  const quantities = new Map<string, number>();
+  items.forEach((item) => {
+    const key = buildOrderItemContentKey(item);
+    quantities.set(key, (quantities.get(key) || 0) + (Number(item.quantity) || 0));
+  });
+  return [...quantities.entries()].sort(([left], [right]) => left.localeCompare(right, 'id'));
+};
+
+/**
  * Safe cart consolidation:
  * - identical product + price + condiment + note => quantity can be merged
  * - any modifier/note difference => remains a separate source line

@@ -170,9 +170,53 @@ const pickIndonesianVoice = (): SpeechSynthesisVoice | null => {
     || null;
 };
 
+/**
+ * OK: diucapkan. NO_INDONESIAN: diucapkan dengan logat bahasa lain.
+ * NO_ENGINE/FAILED: mesin suara HP tidak ada/gagal. ALARM_MUTED: volume alarm HP nol.
+ * APK_OUTDATED: APK lama tanpa suara native. UNSUPPORTED: browser tanpa suara.
+ */
+export type VoiceStatus = 'OK' | 'NO_INDONESIAN' | 'NO_ENGINE' | 'FAILED' | 'ALARM_MUTED' | 'APK_OUTDATED' | 'UNSUPPORTED';
+
+type NativeVoice = {
+  speak?: (options: { text: string; repeat: number; volume: number }) => Promise<{ status: VoiceStatus; alarmVolume: number }>;
+  openVoiceSettings?: () => Promise<void>;
+};
+
+// WebView Android tidak pernah mendukung speechSynthesis, jadi di APK suara
+// robot harus lewat plugin native PosNotify.speak (APK 1.5+).
+const getNativeVoice = (): NativeVoice | undefined => {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { Capacitor?: { Plugins?: { PosNotify?: NativeVoice } } }).Capacitor?.Plugins?.PosNotify;
+};
+
+/** Berjalan di APK lama yang belum punya suara robot native. */
+export const isVoiceApkOutdated = (): boolean => {
+  const native = getNativeVoice();
+  return Boolean(native && !native.speak);
+};
+
+export const canOpenVoiceSettings = (): boolean => Boolean(getNativeVoice()?.openVoiceSettings);
+export const openVoiceSettings = async (): Promise<boolean> => {
+  try {
+    const native = getNativeVoice();
+    if (!native?.openVoiceSettings) return false;
+    await native.openVoiceSettings();
+    return true;
+  } catch { return false; }
+};
+
 /** Suara robot: membacakan teks dalam bahasa Indonesia (mis. "Pesanan masuk, meja lima"). */
-export const speakAnnouncement = (text: string, repeat = 2) => {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text.trim()) return;
+export const speakAnnouncement = async (text: string, repeat = 2): Promise<VoiceStatus> => {
+  if (typeof window === 'undefined' || !text.trim()) return 'UNSUPPORTED';
+  const native = getNativeVoice();
+  if (native?.speak) {
+    try {
+      const result = await native.speak({ text, repeat, volume: Math.max(0, Math.min(1, notificationVolume)) });
+      if (result.alarmVolume === 0 && (result.status === 'OK' || result.status === 'NO_INDONESIAN')) return 'ALARM_MUTED';
+      return result.status;
+    } catch { return 'FAILED'; }
+  }
+  if (!('speechSynthesis' in window)) return native ? 'APK_OUTDATED' : 'UNSUPPORTED';
   try {
     const synth = window.speechSynthesis;
     synth.cancel();
@@ -187,25 +231,37 @@ export const speakAnnouncement = (text: string, repeat = 2) => {
       u.pitch = 1;
       synth.speak(u);
     }
-  } catch { /* perangkat tanpa TTS: cukup bunyi */ }
+    return 'OK';
+  } catch { return 'FAILED'; /* perangkat tanpa TTS: cukup bunyi */ }
 };
 
 /**
  * Pengumuman pesanan pelanggan: bunyi alarm nyaring lalu suara robot
  * menyebut nomor meja / platform. Bila audio belum diizinkan browser,
- * seluruh pengumuman diantrekan dan diputar saat layar disentuh.
+ * seluruh pengumuman diantrekan dan diputar saat layar disentuh. Suara native
+ * di APK tidak butuh sentuhan, jadi tidak ikut diantrekan.
  */
-export const announceCustomerOrder = (text: string, preset = 'Customer Order', voiceEnabled = true) => {
+export const announceCustomerOrder = (
+  text: string,
+  preset = 'Customer Order',
+  voiceEnabled = true,
+  onVoiceResult?: (status: VoiceStatus) => void,
+) => {
   // Nama preset dari database bisa null/rusak. Tanpa normalisasi ini,
   // playSelfOrderAlertSound melempar galat dan pesanan masuk tanpa suara sama
   // sekali — sementara tombol "Test" di Pengaturan tetap berbunyi karena sudah
   // dinormalisasi lebih dulu.
   const chimePreset = normalizeSoundPreset(preset, 'Customer Order');
+  const speak = () => window.setTimeout(() => {
+    void speakAnnouncement(text).then((status) => onVoiceResult?.(status));
+  }, 1900);
+  const nativeVoice = Boolean(getNativeVoice()?.speak);
+  if (voiceEnabled && nativeVoice) speak();
   const run = () => {
     // Tanpa suara robot, chime diulang agar tidak tertelan ramainya resto.
     // Dengan suara robot, chime sekali saja supaya kalimatnya tidak tertimpa.
     playSelfOrderAlertSound(chimePreset, !voiceEnabled);
-    if (voiceEnabled) window.setTimeout(() => speakAnnouncement(text), 1900);
+    if (voiceEnabled && !nativeVoice) speak();
   };
   const ctx = getAudioContext();
   if (ctx && ctx.state === 'running') { run(); return; }

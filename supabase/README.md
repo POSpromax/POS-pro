@@ -174,3 +174,8 @@ di database VPS (`ggsupply-supabase-zaht9r-db-1`); rincian di
 
 - `202612260081_disable_table_on_settled.sql` - aman sebelum/sesudah deploy, tidak mengubah status meja saat ini.
 - Status: terpasang di produksi 26 Desember 2026. Rincian: `docs/ATURAN-MEJA-QR-PERMANEN-2026-12-26.md`.
+
+## Migration 082 - progres dapur tidak hilang saat bill disimpan ulang
+
+- `202612270082_keep_kitchen_progress_on_resave.sql` - aman sebelum/sesudah deploy, tidak mengubah data lama.
+- Status: BELUM terpasang di produksi. Backup dulu sebelum menjalankan.

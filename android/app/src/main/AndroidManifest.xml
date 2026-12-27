@@ -62,6 +62,13 @@
         </provider>
     </application>
 
+    <!-- Android 11+: tanpa ini aplikasi tidak bisa menemukan mesin suara (TTS) HP -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <!-- Jaringan -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

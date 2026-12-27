@@ -1,3 +1,4 @@
+import { isTakeAwayNote, summarizeTakeAway } from '../utils/takeAway';
 import { Order, RestaurantProfile, PrinterConfig, Shift, CondimentGroup, MenuItem } from '../types/pos';
 import { formatPaymentMethodLabel, ONLINE_MERCHANT_META, resolveOrderMerchantChannel } from '../utils/merchantChannel';
 import {
@@ -344,8 +345,8 @@ export class BluetoothPrinterService {
     return this.enqueuePrint(() => this.performPrint(this.generateReceiptBytes(order, profile, config), config));
   }
 
-  static async printKitchenTicket(order: Order, profile: RestaurantProfile, config: PrinterConfig, condimentGroups: CondimentGroup[] = [], menuItems: MenuItem[] = []): Promise<{ success: boolean; error?: string }> {
-    return this.enqueuePrint(() => this.performPrint(this.generateKitchenTicketBytes(order, profile, config, condimentGroups, menuItems), config));
+  static async printKitchenTicket(order: Order, profile: RestaurantProfile, config: PrinterConfig, condimentGroups: CondimentGroup[] = [], menuItems: MenuItem[] = [], addedItemIds?: Set<string>): Promise<{ success: boolean; error?: string }> {
+    return this.enqueuePrint(() => this.performPrint(this.generateKitchenTicketBytes(order, profile, config, condimentGroups, menuItems, addedItemIds), config));
   }
 
   static async printZReport(report: ZReportData, profile: RestaurantProfile, config: PrinterConfig): Promise<{ success: boolean; error?: string }> {
@@ -431,6 +432,12 @@ export class BluetoothPrinterService {
     const separator = '-'.repeat(lineWidth) + '\n';
     let text = '\x1B\x40';
     text += '\x1B\x61\x01';
+    // Paling atas: petugas langsung tahu pesanan ini dibawa pulang.
+    const takeAway = summarizeTakeAway(order);
+    if (takeAway.quantity > 0) {
+      text += `\x1D\x21\x11\x1B\x45\x01${takeAway.all ? 'TAKE AWAY' : 'ADA TAKE AWAY'}\n\x1B\x45\x00\x1D\x21\x00`;
+      if (!takeAway.all) text += centerText(`${takeAway.quantity} porsi dibungkus`);
+    }
     text += centerText(profile.name.toUpperCase());
     text += centerText(`NOTA ${order.orderNumber}`);
     if (profile.phone) text += centerText(`Telp: ${profile.phone}`);
@@ -542,7 +549,7 @@ export class BluetoothPrinterService {
    * Kertas dapur hanya memuat informasi yang diperlukan untuk memasak dan
    * mengantar, dengan kuantitas/item dibuat lebih besar agar cepat dipindai.
    */
-  static generateKitchenTicketBytes(order: Order, profile: RestaurantProfile, config: PrinterConfig, condimentGroups: CondimentGroup[] = [], menuItems: MenuItem[] = []): Uint8Array {
+  static generateKitchenTicketBytes(order: Order, profile: RestaurantProfile, config: PrinterConfig, condimentGroups: CondimentGroup[] = [], menuItems: MenuItem[] = [], addedItemIds?: Set<string>): Uint8Array {
     const encoder = new TextEncoder();
     const lineWidth = config.paperSize === '80mm' ? 48 : 32;
     const separator = '-'.repeat(lineWidth) + '\n';
@@ -606,8 +613,17 @@ export class BluetoothPrinterService {
     const sourceLabel = order.source === 'SELF_ORDER' ? 'SELF ORDER' : kitchenMerchant ? 'ONLINE' : 'KASIR';
 
     let text = '\x1B\x40' + FONT_A + LINE_AIRY + '\x1B\x61\x01';
+    // Take away paling atas dan disorot: dulu hanya terselip di catatan item.
+    const added = addedItemIds?.size ? order.items.filter((item) => addedItemIds.has(item.id)) : [];
+    const takeAway = summarizeTakeAway(added.length ? { ...order, items: added } : order);
+    if (takeAway.quantity > 0) {
+      text += INV_ON + SIZE_2X + BOLD_ON + (takeAway.all ? ' TAKE AWAY ' : ' ADA TAKE AWAY ') + BOLD_OFF + SIZE_NORMAL + INV_OFF + '\n';
+      if (!takeAway.all) text += BOLD_ON + wrap(`${takeAway.quantity} porsi dibungkus`) + BOLD_OFF;
+    }
     // Tujuan (MEJA / platform) paling besar: yang pertama dicari koki.
-    text += SIZE_2X + BOLD_ON + wrap(destination, '', halfWidth) + BOLD_OFF + SIZE_NORMAL;
+    if (destination !== 'TAKE AWAY' || takeAway.quantity === 0) {
+      text += SIZE_2X + BOLD_ON + wrap(destination, '', halfWidth) + BOLD_OFF + SIZE_NORMAL;
+    }
     text += INV_ON + BOLD_ON + ` ${sourceLabel} ` + BOLD_OFF + INV_OFF + '\n';
     text += '\x1B\x61\x00';
     text += wrap(`${orderLabel}  ${dateTime}`);
@@ -632,8 +648,8 @@ export class BluetoothPrinterService {
       return drinkIndex >= 0 ? drinkIndex - 0.5 : CATEGORY_ORDER.length;
     };
     const pendingItems = order.items.filter((item) => item.status !== 'DONE');
-    const itemsForTicket = pendingItems.length > 0 ? pendingItems : order.items;
-    const isAddonTicket = pendingItems.length > 0 && pendingItems.length < order.items.length;
+    const itemsForTicket = added.length ? added : pendingItems.length > 0 ? pendingItems : order.items;
+    const isAddonTicket = itemsForTicket.length < order.items.length;
     if (isAddonTicket) {
       text += '\x1B\x61\x01' + INV_ON + SIZE_2X + BOLD_ON + ' TAMBAHAN \n' + BOLD_OFF + SIZE_NORMAL + INV_OFF + '\x1B\x61\x00';
       text += separator;
@@ -690,6 +706,9 @@ export class BluetoothPrinterService {
       group.variants.forEach((variant, vIdx) => {
         const indent = multi ? '      ' : '    ';
         if (multi) text += BOLD_ON + wrap(`[${String.fromCharCode(65 + (vIdx % 26))}] ${variant.qty}x`, '  ') + BOLD_OFF;
+        if (!takeAway.all && isTakeAwayNote(variant.notes)) {
+          text += indent + INV_ON + BOLD_ON + ' TAKE AWAY ' + BOLD_OFF + INV_OFF + '\n';
+        }
         variant.condiments.forEach((line) => { text += wrap(`- ${line}`, indent); });
         if (variant.notes) {
           // Catatan disorot inverse supaya tidak terlewat dan jelas saat audit.

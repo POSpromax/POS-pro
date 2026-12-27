@@ -3,7 +3,9 @@ import type { LandingPromo } from '../../types/pos';
 import { optimizeLandingBackgroundImage } from '../../utils/imageUrl';
 import { safeExternalUrl } from '../../utils/landingCustomization';
 
-const AUTOPLAY_MS = 5500;
+/** Waktu tampil mengikuti panjang teks (±55 md per huruf) supaya promo panjang sempat dibaca. */
+const readingTimeMs = (promo?: LandingPromo) =>
+  Math.min(12_000, Math.max(5_500, 2_500 + 55 * `${promo?.title || ''}${promo?.description || ''}`.length));
 
 /** Mangkuk bakso merek: dipakai sebagai seni banner saat promo tanpa gambar. */
 export const BowlGlyph: React.FC<{ className?: string }> = ({ className }) => (
@@ -25,9 +27,10 @@ const prefersReducedMotion = () =>
   typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
 /**
- * Banner promo bergaya iOS: geser (snap) + berganti otomatis tiap 5,5 detik,
+ * Banner promo bergaya iOS: geser (snap) + berganti otomatis sesuai panjang teks,
  * berhenti saat disentuh/di-hover, tab tersembunyi, atau reduced-motion.
- * Tanpa pustaka: scroll-snap bawaan browser + satu IntersectionObserver.
+ * Teks muncul halus satu kali saat bannernya aktif, tidak berulang; tinggi kartu mengikuti isi.
+ * Tanpa pustaka: scroll-snap bawaan browser + IntersectionObserver.
  */
 /** Teks promo yang diketik huruf besar semua dibuat kalimat biasa agar tidak terasa berteriak. */
 const calmCase = (value?: string) => {
@@ -37,8 +40,34 @@ const calmCase = (value?: string) => {
   return lower.charAt(0).toUpperCase() + lower.slice(1);
 };
 
+/** Judul naik halus kata demi kata; keterangan menyusul utuh. Gerak diatur CSS lewat data-live. */
+const PromoText: React.FC<{ promo: LandingPromo; titleClass: string }> = ({ promo, titleClass }) => {
+  const words = calmCase(promo.title).split(/\s+/).filter(Boolean);
+  return (
+    <>
+      {promo.badge && <span className="so5-promo-badge shrink-0">{promo.badge}</span>}
+      {words.length > 0 && (
+        <span className={`block shrink-0 font-extrabold text-white [overflow-wrap:anywhere] ${titleClass}`}>
+          {words.map((word, i) => (
+            <React.Fragment key={i}>
+              {i > 0 && ' '}
+              <span className="so5-promo-in inline-block" style={{ ['--i' as string]: i }}>{word}</span>
+            </React.Fragment>
+          ))}
+        </span>
+      )}
+      {promo.description && (
+        <span className="so5-promo-in block shrink-0 text-[13px] font-semibold leading-snug text-white [overflow-wrap:anywhere]" style={{ ['--i' as string]: words.length + 1 }}>
+          {calmCase(promo.description)}
+        </span>
+      )}
+    </>
+  );
+};
+
 export const LandingPromoCarousel: React.FC<{ promos: LandingPromo[]; title: string; fallbackImage?: string }> = ({ promos, title, fallbackImage }) => {
   const rowRef = useRef<HTMLDivElement | null>(null);
+  const [seen, setSeen] = useState(() => typeof IntersectionObserver === 'undefined');
   const [active, setActive] = useState(0);
   const pausedRef = useRef(false);
   const multiple = promos.length > 1;
@@ -55,6 +84,17 @@ export const LandingPromoCarousel: React.FC<{ promos: LandingPromo[]; title: str
     return () => observer.disconnect();
   }, [multiple, promos.length]);
 
+  // Teks baru bergerak setelah pelanggan benar-benar sampai di banner.
+  useEffect(() => {
+    const row = rowRef.current;
+    if (!row || seen) return undefined;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setSeen(true);
+    }, { threshold: 0.35 });
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [seen]);
+
   const goTo = useCallback((index: number) => {
     const row = rowRef.current;
     const target = row?.children[index] as HTMLElement | undefined;
@@ -63,13 +103,13 @@ export const LandingPromoCarousel: React.FC<{ promos: LandingPromo[]; title: str
   }, []);
 
   useEffect(() => {
-    if (!multiple || prefersReducedMotion()) return undefined;
+    if (!multiple || !seen || prefersReducedMotion()) return undefined;
     const timer = window.setInterval(() => {
       if (pausedRef.current || document.visibilityState !== 'visible') return;
       goTo((active + 1) % promos.length);
-    }, AUTOPLAY_MS);
+    }, readingTimeMs(promos[active]));
     return () => window.clearInterval(timer);
-  }, [active, goTo, multiple, promos.length]);
+  }, [active, goTo, multiple, promos, seen]);
 
   const pause = () => { pausedRef.current = true; };
   const resume = () => { pausedRef.current = false; };
@@ -97,11 +137,9 @@ export const LandingPromoCarousel: React.FC<{ promos: LandingPromo[]; title: str
           const body = photo ? (
             <>
               <img src={optimizeLandingBackgroundImage(photo, 500)} alt="" loading="lazy" fetchPriority="low" decoding="async" className="so-promo-photo absolute inset-0 h-full w-full object-cover" />
-              <span className="absolute inset-0 bg-[linear-gradient(180deg,rgba(0,0,0,0)_35%,rgba(0,0,0,.7)_100%)]" />
-              <span className="relative mt-auto block max-w-[82%] p-4 text-left text-white">
-                {promo.badge && <span className="so5-promo-badge">{promo.badge}</span>}
-                <span className="block text-[17px] font-extrabold leading-tight tracking-[-.01em]">{calmCase(promo.title)}</span>
-                {promo.description && <span className="mt-1 block text-[12.5px] font-semibold leading-snug text-white/85 line-clamp-2">{calmCase(promo.description)}</span>}
+              <span className="absolute inset-0 bg-[linear-gradient(180deg,rgba(0,0,0,.12)_0%,rgba(0,0,0,.78)_100%)]" />
+              <span className="relative mt-auto flex max-w-[88%] flex-col gap-1.5 p-4 text-left">
+                <PromoText promo={promo} titleClass="text-[17px] leading-tight tracking-[-.01em]" />
               </span>
             </>
           ) : (
@@ -110,10 +148,8 @@ export const LandingPromoCarousel: React.FC<{ promos: LandingPromo[]; title: str
               <span aria-hidden="true" className="so5-promo-glow so5-promo-glow-b" />
               <span aria-hidden="true" className="so5-promo-shine" />
               <span className="relative z-[1] flex min-w-0 flex-1 flex-col justify-center gap-1.5 py-4 pl-4 pr-1 text-left">
-                {promo.badge && <span className="so5-promo-badge">{promo.badge}</span>}
-                <span className="block text-[18px] font-extrabold leading-[1.15] tracking-[-.02em] text-white line-clamp-3">{calmCase(promo.title)}</span>
-                {promo.description && <span className="block text-[12.5px] font-semibold leading-snug text-white/85 line-clamp-2">{calmCase(promo.description)}</span>}
-                {href && <span className="so5-promo-go">Lihat promo</span>}
+                <PromoText promo={promo} titleClass="text-[18px] leading-[1.2] tracking-[-.02em]" />
+                {href && <span className="so5-promo-go shrink-0">Lihat promo</span>}
               </span>
               <span aria-hidden="true" className="so5-promo-dish">
                 {fallbackImage
@@ -122,10 +158,10 @@ export const LandingPromoCarousel: React.FC<{ promos: LandingPromo[]; title: str
               </span>
             </>
           );
-          const cls = `${photo ? 'so-promo-card flex-col' : 'so5-promo-card items-stretch'} relative flex h-[164px] shrink-0 snap-center overflow-hidden rounded-[1.6rem] ${multiple ? 'w-[86%] max-w-[360px]' : 'w-full'}`;
+          const cls = `${photo ? 'so-promo-card flex-col' : 'so5-promo-card items-stretch'} relative flex min-h-[164px] shrink-0 snap-center overflow-hidden rounded-[1.6rem] ${multiple ? 'w-[86%] max-w-[360px]' : 'w-full'}`;
           return href
-            ? <a key={promo.id} data-index={i} href={href} target="_blank" rel="noreferrer noopener" className={cls} aria-label={`${i + 1} dari ${promos.length}: ${promo.title}`}>{body}</a>
-            : <div key={promo.id} data-index={i} className={cls} aria-label={`${i + 1} dari ${promos.length}: ${promo.title}`}>{body}</div>;
+            ? <a key={promo.id} data-index={i} data-live={seen && i === active} href={href} target="_blank" rel="noreferrer noopener" className={cls} aria-label={`${i + 1} dari ${promos.length}: ${promo.title}`}>{body}</a>
+            : <div key={promo.id} data-index={i} data-live={seen && i === active} className={cls} aria-label={`${i + 1} dari ${promos.length}: ${promo.title}`}>{body}</div>;
         })}
       </div>
       {multiple && (

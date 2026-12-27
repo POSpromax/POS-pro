@@ -73,7 +73,7 @@ import { buildBranchSelfOrderUrl } from './utils/selfOrderUrl';
 import { normalizeBranchId } from './utils/branchId';
 import { recoverFromAssetVersionError } from './utils/versionRecovery';
 import { BranchRuntimeGuard } from './utils/branchRuntime';
-import { buildOrderItemVariantKey } from './utils/orderItemIdentity';
+import { summarizeOrderItemContent } from './utils/orderItemIdentity';
 import { withEffectiveMenuStock } from './utils/menuStock';
 import {
   formatPaymentMethodLabel,
@@ -139,15 +139,6 @@ const CLOUD_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9
 const isCloudUuid = (id?: string | null): boolean => CLOUD_UUID_PATTERN.test(String(id || ''));
 const isCloudOrderId = (id: string): boolean => isCloudUuid(id);
 
-const normalizeOrderItemsForComparison = (items: Order['items'] = []) => {
-  const quantities = new Map<string, number>();
-  items.forEach((item) => {
-    const key = buildOrderItemVariantKey(item);
-    quantities.set(key, (quantities.get(key) || 0) + item.quantity);
-  });
-  return [...quantities.entries()].sort(([left], [right]) => left.localeCompare(right, 'id'));
-};
-
 const hasUnsavedOrderChanges = (draft: Partial<Order>, saved: Order): boolean => {
   // condimentsEnabled (saklar Topping) SENGAJA tidak dibandingkan: itu preferensi
   // UI kasir, bukan isi pesanan. Kalau ikut dibandingkan, mematikan saklar Topping
@@ -160,7 +151,7 @@ const hasUnsavedOrderChanges = (draft: Partial<Order>, saved: Order): boolean =>
     merchantChannel: resolveOrderMerchantChannel(draft as Order) || '',
     merchantOrderCode: draft.merchantOrderCode || '',
     merchantGrossTotal: draft.merchantGrossTotal || 0,
-    items: normalizeOrderItemsForComparison(draft.items),
+    items: summarizeOrderItemContent(draft.items),
     subtotal: draft.subtotal || 0,
     discount: draft.discount || 0,
     discountType: draft.discountType || 'NONE',
@@ -174,7 +165,7 @@ const hasUnsavedOrderChanges = (draft: Partial<Order>, saved: Order): boolean =>
     merchantChannel: resolveOrderMerchantChannel(saved) || '',
     merchantOrderCode: saved.merchantOrderCode || '',
     merchantGrossTotal: saved.merchantGrossTotal || 0,
-    items: normalizeOrderItemsForComparison(saved.items),
+    items: summarizeOrderItemContent(saved.items),
     subtotal: saved.subtotal || 0,
     discount: saved.discount || 0,
     discountType: saved.discountType || 'NONE',
@@ -1189,14 +1180,15 @@ export default function App() {
     if (!isTerminalUnlocked) {
       tracker.knownQty.clear();
       tracker.notifiedQty.clear();
+      tracker.seenItemIds.clear();
     }
     tracker.baselineAt = Date.now();
   }, [isTerminalUnlocked]);
 
   // Satu jalur notifikasi untuk semua pemantau (POS/KDS, tab Meja, Shift,
   // Pengaturan, dll.): lonceng+flash, alarm/suara, toast, dan auto-cetak dapur.
-  const dispatchCustomerOrderAlertsRef = useRef<(orders: Order[]) => void>(() => undefined);
-  dispatchCustomerOrderAlertsRef.current = (orders: Order[]) => {
+  const dispatchCustomerOrderAlertsRef = useRef<(orders: Order[], addedItemIds?: Map<string, Set<string>>) => void>(() => undefined);
+  dispatchCustomerOrderAlertsRef.current = (orders, addedItemIds) => {
     if (!orders.length) return;
     registerIncomingOrdersRef.current(orders);
     const soundOn = profileRef.current.soundNotificationsEnabled !== false;
@@ -1224,6 +1216,8 @@ export default function App() {
       orders.forEach((order) => {
         void BluetoothPrinterService.printKitchenTicket(
           order, profileRef.current, printer, condimentGroupsRef.current, menuItemsRef.current,
+          // Tambahan pelanggan: cetak item tambahannya saja, bukan tiket penuh lagi.
+          addedItemIds?.get(order.id),
         ).then((result) => {
           if (!result.success) {
             showPushToast('Auto Print Gagal', `${formatOrderLabel(order)} — ${result.error || 'Periksa koneksi printer.'}`);
@@ -1293,9 +1287,9 @@ export default function App() {
       // Tracker bersama dengan pemantau POS/KDS: order yang sudah diberitahukan
       // di POS tidak berbunyi/tercetak dua kali di sini; order baru saat kasir
       // berada di tab lain (Meja/Shift/Pengaturan) tetap deteksi + auto-cetak.
-      const { customerOrders, otherNewOrders } = observeIncomingOrders(scoped, incomingTrackerRef.current);
+      const { customerOrders, otherNewOrders, addedItemIds } = observeIncomingOrders(scoped, incomingTrackerRef.current);
       if (customerOrders.length > 0) {
-        dispatchCustomerOrderAlertsRef.current(customerOrders);
+        dispatchCustomerOrderAlertsRef.current(customerOrders, addedItemIds);
       } else if (otherNewOrders.length > 0 && profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') {
         playNewOrderSound(profileRef.current.soundPesananMasuk);
       }
@@ -1374,9 +1368,9 @@ export default function App() {
       void listCloudOrders(branchId)
         .then((cloudOrders) => {
           if (!isRuntimeActive()) return;
-          const { customerOrders, otherNewOrders } = observeIncomingOrders(cloudOrders, incomingTrackerRef.current);
+          const { customerOrders, otherNewOrders, addedItemIds } = observeIncomingOrders(cloudOrders, incomingTrackerRef.current);
           if (customerOrders.length > 0) {
-            dispatchCustomerOrderAlertsRef.current(customerOrders);
+            dispatchCustomerOrderAlertsRef.current(customerOrders, addedItemIds);
           } else if (
             otherNewOrders.length > 0
             && profileRef.current.soundNotificationsEnabled !== false
@@ -1444,14 +1438,14 @@ export default function App() {
           if (scoped.length === 0) return;
           // Tracker bersama: deteksi tidak bergantung isFirstLoad dan tidak
           // menggandakan notifikasi/auto-cetak saat respons datang terlambat.
-          const { customerOrders, otherNewOrders } = observeIncomingOrders(scoped, incomingTrackerRef.current);
+          const { customerOrders, otherNewOrders, addedItemIds } = observeIncomingOrders(scoped, incomingTrackerRef.current);
           setOrders((current) => {
             const map = new Map(current.map((order) => [order.id, order] as [string, Order]));
             scoped.forEach((order) => mergeOrderInto(map, order));
             return [...map.values()].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
           });
           if (customerOrders.length > 0) {
-            dispatchCustomerOrderAlertsRef.current(customerOrders);
+            dispatchCustomerOrderAlertsRef.current(customerOrders, addedItemIds);
           } else if (otherNewOrders.length > 0 && profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') {
             playNewOrderSound(profileRef.current.soundPesananMasuk);
           }
@@ -1476,9 +1470,9 @@ export default function App() {
           return [...map.values()].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         });
 
-        const { customerOrders, otherNewOrders } = observeIncomingOrders(fetched, incomingTrackerRef.current);
+        const { customerOrders, otherNewOrders, addedItemIds } = observeIncomingOrders(fetched, incomingTrackerRef.current);
         if (customerOrders.length > 0) {
-          dispatchCustomerOrderAlertsRef.current(customerOrders);
+          dispatchCustomerOrderAlertsRef.current(customerOrders, addedItemIds);
         } else if (otherNewOrders.length > 0 && profileRef.current.soundNotificationsEnabled !== false && activeTabRef.current !== 'kds') {
           playNewOrderSound(profileRef.current.soundPesananMasuk);
         }
@@ -2265,7 +2259,7 @@ export default function App() {
     setActiveCheckoutOrder(null);
     setPaymentSuccessSignal({ orderId: fullOrder.id, requestId: Date.now() });
 
-    showPushToast('Pembayaran Lunas!', `Order ${saved.orderNumber} telah dibayar (${formatPaymentMethodLabel(saved.paymentMethod, saved.merchantChannel)}). Disampaikan ke Dapur.`);
+    showPushToast('Pembayaran Lunas!', `Order ${saved.orderNumber} telah dibayar (${formatPaymentMethodLabel(saved.paymentMethod, saved.merchantChannel)}).`);
     if (profile.soundNotificationsEnabled !== false) {
       playNewOrderSound(profile.soundPembayaranSukses || 'Success Chime');
     }

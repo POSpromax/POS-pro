@@ -1,3 +1,4 @@
+import { isTakeAwayNote, summarizeTakeAway } from '../../utils/takeAway';
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {
@@ -51,7 +52,6 @@ interface KitchenDisplayViewProps {
 type ViewMode = 'ACTIVE' | 'HISTORY';
 type FilterType = 'ALL' | 'FOOD' | 'DRINK';
 
-const TAKE_AWAY_NOTE_PATTERN = /\b(bungkus|dibungkus|take\s*away|takeaway|bawa\s*pulang)\b/i;
 
 const formatElapsedCompact = (minutes: number) => {
   if (minutes < 60) return `${minutes}m`;
@@ -185,9 +185,6 @@ const filterKitchenItems = (
       });
   return sortKitchenItemsByCategory(bucketed, lookup, categoryOrder);
 };
-
-const isTakeAwayNote = (note?: string) =>
-  Boolean(note && TAKE_AWAY_NOTE_PATTERN.test(note));
 
 const totalItemQuantity = (order: Order) =>
   order.items.reduce(
@@ -662,6 +659,7 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
                     new Date(currentShiftStartedAt).getTime(),
               );
               const orderIsTakeAway = order.type === 'TAKE_AWAY';
+              const takeAway = summarizeTakeAway(order);
               const fifoRank = fifoRankMap.get(order.id) || 0;
               const fifoLabel = formatFifoRank(fifoRank, kitchenOrders.length);
 
@@ -671,6 +669,12 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
                   className="relative overflow-hidden rounded-lg border-2 border-slate-400 bg-white shadow-[0_2px_7px_rgba(15,23,42,.09)]"
                 >
                   <div className={`absolute inset-x-0 top-0 h-[3px] ${tone.accent}`} />
+
+                  {takeAway.quantity > 0 && (
+                    <div className="mt-[3px] flex items-center justify-center gap-1.5 bg-amber-400 px-2 py-1.5 text-[13px] font-black uppercase leading-none tracking-wide text-[#0b1220]!">
+                      {takeAway.all ? 'Take away' : `Ada take away · ${takeAway.quantity} porsi`}
+                    </div>
+                  )}
 
                   <div className="border-b border-slate-300 bg-slate-100/95 px-2 pb-1.5 pt-2">
                     <div className="flex min-w-0 items-center gap-1">
@@ -703,7 +707,7 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
                           }
                           return (
                             <span className="inline-flex h-7 items-center rounded-md border border-slate-300 bg-white px-2 text-[9px] font-black text-slate-700 shadow-sm">
-                              {orderIsTakeAway ? 'TA' : `MEJA ${order.tableNumber || '-'}`}
+                              {orderIsTakeAway ? 'TAKE AWAY' : `MEJA ${order.tableNumber || '-'}`}
                             </span>
                           );
                         })()}
@@ -790,8 +794,8 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
                                           : `×${subgroup.quantity}`}
                                       </span>
                                       {takeawayItem && (
-                                        <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[8px] font-black text-amber-800">
-                                          BUNGKUS
+                                        <span className="inline-flex items-center gap-1 rounded-md bg-amber-400 px-1.5 py-0.5 text-[10px] font-black text-[#0b1220]!">
+                                          TAKE AWAY
                                         </span>
                                       )}
                                     </div>
@@ -822,7 +826,7 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
                                     <div
                                       className={`mt-1 flex items-start gap-1 rounded-md border px-1.5 py-1 text-[9px] font-extrabold leading-snug ${
                                         takeawayItem
-                                          ? 'border-amber-200 bg-amber-50 text-amber-900'
+                                          ? 'border-amber-400 bg-amber-400 text-[#0b1220]!'
                                           : 'border-rose-200 bg-rose-50 text-rose-800'
                                       }`}
                                     >

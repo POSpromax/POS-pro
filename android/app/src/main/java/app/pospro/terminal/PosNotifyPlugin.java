@@ -39,6 +39,11 @@ import java.util.UUID;
 )
 public class PosNotifyPlugin extends Plugin {
 
+    @Override
+    public void load() {
+        OrderVoice.warmUp(getContext());
+    }
+
     @PluginMethod
     public void show(PluginCall call) {
         String key = call.getString("id", String.valueOf(System.currentTimeMillis()));
@@ -73,7 +78,43 @@ public class PosNotifyPlugin extends Plugin {
     @PluginMethod
     public void stopOrderAlert(PluginCall call) {
         OrderAlarm.stop();
+        OrderVoice.stop();
         call.resolve();
+    }
+
+    /**
+     * Suara robot lewat mesin Text-to-Speech HP. Selesai saat ucapan mulai
+     * terdengar; status: OK, NO_INDONESIAN, NO_ENGINE, atau FAILED.
+     */
+    @PluginMethod
+    public void speak(PluginCall call) {
+        String text = call.getString("text", "").trim();
+        if (text.isEmpty()) {
+            call.reject("EMPTY_TEXT");
+            return;
+        }
+        if (text.length() > 300) text = text.substring(0, 300);
+        int repeat = Math.max(1, Math.min(3, call.getInt("repeat", 1)));
+        double volume = Math.max(0d, Math.min(1d, call.getDouble("volume", 1d)));
+        OrderVoice.speak(getContext(), text, repeat, (float) volume, (status) -> {
+            JSObject result = new JSObject();
+            result.put("status", status);
+            result.put("alarmVolume", OrderAlarm.alarmVolumePercent(getContext()));
+            call.resolve(result);
+        });
+    }
+
+    /** Setelan Text-to-Speech HP: tempat memasang suara bahasa Indonesia. */
+    @PluginMethod
+    public void openVoiceSettings(PluginCall call) {
+        Intent intent = new Intent("com.android.settings.TTS_SETTINGS");
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (RuntimeException error) {
+            call.reject("VOICE_SETTINGS_UNAVAILABLE");
+        }
     }
 
     /** ID instalasi acak (bukan ID hardware), dipakai server untuk mengganti token lama. */

@@ -110,3 +110,41 @@ test('effect remount / pindah tab tidak menghilangkan state notifikasi', () => {
   const next = order({ id: 'r2', createdAt: '2026-12-22T06:10:00.000Z' });
   assert.deepEqual(observeIncomingOrders([next], tracker).customerOrders.map((o) => o.id), ['r2']);
 });
+
+const items = (...ids: string[]) => ids.map((id) => ({ id, quantity: 1 }));
+
+test('kasir menambah item lalu bayar (semua baris ditulis ulang) → tiket dapur tidak tercetak lagi', () => {
+  const tracker = createIncomingOrderTracker(BASELINE);
+  observeIncomingOrders([order({ id: 'k', items: items('a', 'b') })], tracker);
+  const edited = order({ id: 'k', items: items('c', 'd', 'e'), paymentStatus: 'UNPAID' });
+  assert.equal(observeIncomingOrders([edited], tracker).customerOrders.length, 0);
+  const paid = { ...edited, paymentStatus: 'PAID' };
+  assert.equal(observeIncomingOrders([paid], tracker).customerOrders.length, 0);
+});
+
+test('pelanggan menambah dari HP → hanya item tambahan, sekali saja', () => {
+  const tracker = createIncomingOrderTracker(BASELINE);
+  assert.equal(observeIncomingOrders([order({ id: 'p', items: items('a', 'b') })], tracker).addedItemIds.size, 0);
+  const grown = order({ id: 'p', items: items('a', 'b', 'c') });
+  const result = observeIncomingOrders([grown], tracker);
+  assert.deepEqual(result.customerOrders.map((o) => o.id), ['p']);
+  assert.deepEqual([...result.addedItemIds.get('p')!], ['c']);
+  assert.equal(observeIncomingOrders([grown], tracker).customerOrders.length, 0);
+});
+
+test('tambahan pelanggan tetap terdeteksi walau kasir sempat mengurangi item', () => {
+  const tracker = createIncomingOrderTracker(BASELINE);
+  observeIncomingOrders([order({ id: 'q', items: items('a', 'b', 'c') })], tracker);
+  observeIncomingOrders([order({ id: 'q', items: items('d', 'e') })], tracker);
+  const result = observeIncomingOrders([order({ id: 'q', items: items('d', 'e', 'f') })], tracker);
+  assert.deepEqual([...result.addedItemIds.get('q')!], ['f']);
+});
+
+test('self-order lunas tidak mencetak; merchant lunas tetap mencetak', () => {
+  const tracker = createIncomingOrderTracker(BASELINE);
+  const rows = [
+    order({ id: 's', paymentStatus: 'PAID', items: items('a') }),
+    order({ id: 'm', source: 'MERCHANT_API', paymentStatus: 'PAID', items: items('b') }),
+  ];
+  assert.deepEqual(observeIncomingOrders(rows, tracker).customerOrders.map((o) => o.id), ['m']);
+});

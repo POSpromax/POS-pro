@@ -56,7 +56,7 @@ import {
 } from '../../types/pos';
 import { INITIAL_CONDIMENT_GROUPS } from '../../data/initialData';
 import { CustomerTableManagementModal } from '../SelfOrder/CustomerTableManagementModal';
-import { playNewOrderSound, playSelfOrderAlertSound, announceCustomerOrder, getNotificationVolumePercent, setNotificationVolume } from '../../utils/audioNotification';
+import { playNewOrderSound, playSelfOrderAlertSound, announceCustomerOrder, canOpenVoiceSettings, isVoiceApkOutdated, openVoiceSettings, type VoiceStatus, getNotificationVolumePercent, setNotificationVolume } from '../../utils/audioNotification';
 import { uploadImage } from '../../services/cloudinaryMedia';
 import { LandingCustomizationPanel } from './LandingCustomizationPanel';
 import { CondimentPreviewPanel } from './CondimentPreviewPanel';
@@ -840,14 +840,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     toast('Test Suara', `Memainkan chime: ${soundName}`);
   };
 
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(() => (isVoiceApkOutdated() ? 'APK_OUTDATED' : null));
+  const voiceProblem = !voiceStatus || voiceStatus === 'OK' ? '' : {
+    NO_INDONESIAN: 'Suara Indonesia belum terpasang di perangkat ini, jadi logatnya asing.',
+    NO_ENGINE: 'Perangkat ini belum punya mesin suara. Pasang “Speech Recognition & Synthesis” dari Google di Play Store.',
+    FAILED: 'Suara robot gagal diputar. Coba Test lengkap sekali lagi.',
+    ALARM_MUTED: 'Volume alarm perangkat ini nol. Naikkan volume alarm supaya suara terdengar.',
+    APK_OUTDATED: 'Aplikasi POS-PRO di perangkat ini belum punya suara robot. Pasang APK versi 1.5 atau lebih baru.',
+    UNSUPPORTED: 'Browser ini tidak mendukung suara robot. Gunakan Chrome atau APK POS-PRO.',
+  }[voiceStatus];
+
   /** Menguji jalur produksi persis: chime self-order + suara robot (bila aktif). */
   const handleTestSelfOrderAnnouncement = () => {
     announceCustomerOrder(
       'Pesanan masuk. Meja 5.',
       formProfile.soundCustomerOrder || 'Customer Order',
       formProfile.voiceAnnouncementEnabled !== false,
+      setVoiceStatus,
     );
-    toast('Test Notifikasi Self-Order', 'Chime + suara robot diputar seperti pesanan pelanggan sungguhan.');
+    toast('Test Notifikasi Self-Order', formProfile.voiceAnnouncementEnabled !== false
+      ? 'Bunyi diputar dulu, lalu suara robot menyebut nomor meja.'
+      : 'Hanya bunyi yang diputar karena suara robot dimatikan.');
   };
 
   const handleVolumeChange = (next: number) => {
@@ -1534,6 +1547,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <Play className="w-3 h-3" /> Test lengkap
                         </button>
                       </div>
+                      {voiceProblem && formProfile.voiceAnnouncementEnabled !== false && (
+                        <div role="status" className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+                          <span className="min-w-0 flex-1">{voiceProblem}</span>
+                          {(voiceStatus === 'NO_INDONESIAN' || voiceStatus === 'NO_ENGINE') && canOpenVoiceSettings() && (
+                            <button type="button" onClick={() => { void openVoiceSettings(); }} className="min-h-[40px] rounded-lg border border-amber-400 bg-white px-3 font-bold">
+                              Buka setelan suara
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>

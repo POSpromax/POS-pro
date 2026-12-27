@@ -1,3 +1,4 @@
+import { summarizeTakeAway } from '../../utils/takeAway';
 import React, { useState, useEffect } from 'react';
 import { isGroupApplicable } from '../../utils/condimentUtils';
 import { formatOrderLabel } from '../../utils/orderNumber';
@@ -640,6 +641,14 @@ export const CashierView: React.FC<CashierViewProps> = ({
 
   const queueListToRender = displayedOrders;
 
+  const cartTakeAway = summarizeTakeAway({
+    type: orderType,
+    merchantChannel,
+    paymentMethod: undefined,
+    notes: currentEditingOrder?.notes,
+    items: cartItems,
+  });
+
   const buildCurrentOrderDraft = (): Partial<Order> => ({
     id: currentEditingOrderId || `ord-${Date.now().toString().slice(-6)}`,
     // Hanya untuk order BARU. Order yang sudah tersimpan memakai id UUID-nya
@@ -851,7 +860,9 @@ export const CashierView: React.FC<CashierViewProps> = ({
                                 ? `${mMeta.shortLabel} · ${order.merchantOrderCode}`
                                 : mMeta.shortLabel;
                             }
-                            return `Meja ${tableDisplay}`;
+                            if (order.type === 'TAKE_AWAY') return 'TAKE AWAY';
+                            const partial = summarizeTakeAway(order).quantity;
+                            return `Meja ${tableDisplay}${partial > 0 ? ` · ${partial} TA` : ''}`;
                           })()}
                         </span>
                       </div>
@@ -971,6 +982,11 @@ export const CashierView: React.FC<CashierViewProps> = ({
 
             {/* Cart Header Top Row with Live Customer Name & Pure Text Table Number Input */}
             <div className="shrink-0 p-3 border-b border-slate-100 space-y-2">
+              {cartTakeAway.quantity > 0 && (
+                <div className="flex items-center justify-center rounded-xl bg-amber-400 px-3 py-2 text-[13px] font-black uppercase leading-none tracking-wide text-slate-950" role="status">
+                  {cartTakeAway.all ? 'Take away' : `Ada take away · ${cartTakeAway.quantity} porsi`}
+                </div>
+              )}
               {/* Top Row: identity only. Topping has one source of control in HeaderBar. */}
               <div className="flex items-center justify-between gap-2">
                 <span className="px-2.5 py-1 rounded-xl font-extrabold text-xs font-mono shrink-0" style={{ background: '#DCFCE7', color: '#166534' }}>
