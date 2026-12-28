@@ -30,6 +30,7 @@ import {formatOrderLabel} from '../../utils/orderNumber';
 import {buildFifoRankMap, formatFifoRank, sortOrdersFifo, sortOrdersNewestFirst} from '../../utils/orderQueue';
 import {ONLINE_MERCHANT_META, resolveOrderMerchantChannel} from '../../utils/merchantChannel';
 import type {RealtimeConnectionState} from '../../services/orderService';
+import type {KitchenTicketStation} from '../../services/bluetoothPrinter';
 
 interface KitchenDisplayViewProps {
   orders: Order[];
@@ -38,8 +39,9 @@ interface KitchenDisplayViewProps {
   categoryOrder?: CategoryType[];
   runningText?: string;
   outletName: string;
-  onUpdateOrderStatus: (orderId: string, newStatus: OrderStatus) => void;
-  onPrintKitchenTicket: (order: Order) => void;
+  /** `itemIds` = item yang terlihat di stasiun ini; stasiun lain tidak ikut berubah. */
+  onUpdateOrderStatus: (orderId: string, newStatus: OrderStatus, itemIds?: string[]) => void;
+  onPrintKitchenTicket: (order: Order, station?: KitchenTicketStation) => void;
   connectionState?: RealtimeConnectionState;
   currentShiftId?: string;
   currentShiftStartedAt?: string;
@@ -168,6 +170,11 @@ const sortKitchenItemsByCategory = (
     })
     .map(({item}) => item);
 
+const filterStationItems = (items: OrderItem[], filterType: FilterType, lookup: MenuCategoryLookup) =>
+  filterType === 'ALL'
+    ? items
+    : items.filter((item) => (resolveKitchenCategory(item, lookup) === 'MINUMAN') === (filterType === 'DRINK'));
+
 const filterKitchenItems = (
   order: Order,
   filterType: FilterType,
@@ -177,13 +184,7 @@ const filterKitchenItems = (
   const activeItems = order.items.filter(
     (item) => order.status === 'READY' || item.status !== 'DONE',
   );
-  const bucketed = filterType === 'ALL'
-    ? activeItems
-    : activeItems.filter((item) => {
-        const isDrink = resolveKitchenCategory(item, lookup) === 'MINUMAN';
-        return filterType === 'DRINK' ? isDrink : !isDrink;
-      });
-  return sortKitchenItemsByCategory(bucketed, lookup, categoryOrder);
+  return sortKitchenItemsByCategory(filterStationItems(activeItems, filterType, lookup), lookup, categoryOrder);
 };
 
 const totalItemQuantity = (order: Order) =>
@@ -227,7 +228,17 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
     try { window.localStorage.setItem('kds-comfort-mode', next ? 'on' : 'off'); } catch { /* abaikan */ }
     return next;
   });
-  const [filterType, setFilterType] = useState<FilterType>('ALL');
+  // Tablet bar tetap "Minuman" setelah dimuat ulang. Disimpan per perangkat.
+  const [filterType, setFilterTypeState] = useState<FilterType>(() => {
+    try {
+      const saved = window.localStorage.getItem('kds-station-filter');
+      return saved === 'FOOD' || saved === 'DRINK' ? saved : 'ALL';
+    } catch { return 'ALL'; }
+  });
+  const setFilterType = (next: FilterType) => {
+    setFilterTypeState(next);
+    try { window.localStorage.setItem('kds-station-filter', next); } catch { /* abaikan */ }
+  };
   const [soundEnabled, setSoundEnabled] = useState(soundEnabledByDefault);
   const [nowMs, setNowMs] = useState(Date.now());
   const previousOrderQuantitiesRef = useRef<Map<string, number> | null>(null);
@@ -295,9 +306,17 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
   );
 
   const completedOrders = useMemo(
-    () => sortOrdersNewestFirst(orders.filter((order) => order.status === 'COMPLETED')),
-    [orders],
+    () => sortOrdersNewestFirst(orders.filter((order) => (
+      order.status === 'COMPLETED' && filterStationItems(order.items, filterType, menuCategoryLookup).length > 0
+    ))),
+    [orders, filterType, menuCategoryLookup],
   );
+
+  // Tiket mengikuti filter stasiun: yang tercetak sama dengan yang terlihat.
+  const printTicket = (order: Order) => onPrintKitchenTicket(order, filterType === 'ALL' ? undefined : {
+    label: filterType === 'DRINK' ? 'MINUMAN' : 'MAKANAN',
+    itemIds: new Set(filterStationItems(order.items, filterType, menuCategoryLookup).map((item) => item.id)),
+  });
 
   const fifoRankMap = useMemo(() => buildFifoRankMap(kitchenOrders), [kitchenOrders]);
 
@@ -647,7 +666,11 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
               const tone = timeTone(elapsed, overdueMinutes);
               const visibleItems = filterKitchenItems(order, filterType, menuCategoryLookup, effectiveCategoryOrder);
               const productGroups = groupKitchenItems(visibleItems);
-              const isNew = order.status === 'NEW';
+              // Dinilai dari item yang terlihat: tambahan tamu di pesanan yang sedang
+              // dimasak tetap harus "diterima", dan stasiun lain tidak memengaruhi.
+              const isNew = order.status !== 'READY' && visibleItems.some((item) => (
+                (item.status || (order.status === 'NEW' ? 'PENDING' : 'PREPARING')) === 'PENDING'
+              ));
               const nextStatus: OrderStatus = isNew ? 'COOKING' : 'COMPLETED';
               const originShiftId = order.createdShiftId || order.shiftId;
               const isCarryOver = Boolean(
@@ -713,10 +736,10 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
                         })()}
                         <button
                           type="button"
-                          onClick={() => onPrintKitchenTicket(order)}
+                          onClick={() => printTicket(order)}
                           className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-500 shadow-sm hover:bg-slate-50"
                           aria-label={`Cetak tiket ${formatOrderLabel(order, orders)}`}
-                          title="Cetak tiket dapur"
+                          title={filterType === 'ALL' ? 'Cetak tiket dapur' : `Cetak tiket ${filterType === 'DRINK' ? 'minuman' : 'makanan'} saja`}
                         >
                           <Printer className="h-3.5 w-3.5" />
                         </button>
@@ -744,7 +767,7 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
 
                   <div className="p-1.5">
                     {order.notes && (
-                      <div className="flex items-start gap-1.5 rounded-md border border-slate-300 bg-slate-100 px-2 py-1.5 text-[9px] font-bold leading-snug text-slate-800">
+                      <div className="flex items-start gap-1.5 rounded-md border border-slate-300 bg-slate-100 px-2 py-1.5 text-[12px] font-bold leading-snug text-slate-800">
                         <MessageSquare className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
                         <span>{order.notes}</span>
                       </div>
@@ -757,7 +780,7 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
                           className="bg-white px-2 py-1.5"
                         >
                           <div className="flex items-start gap-2">
-                            <h2 className="min-w-0 flex-1 text-[12.5px] font-black leading-tight tracking-[-.01em] text-slate-950">
+                            <h2 className="min-w-0 flex-1 text-[14px] font-black leading-tight tracking-[-.01em] text-slate-950">
                               {product.menuName}
                             </h2>
                             {product.modifierGroups.length > 1 && (
@@ -765,7 +788,7 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
                                 {product.modifierGroups.length} racikan
                               </span>
                             )}
-                            <span className="flex h-6 min-w-7 shrink-0 items-center justify-center rounded-md bg-slate-950 px-1.5 text-[10px] font-black text-white">
+                            <span className="flex h-6 min-w-7 shrink-0 items-center justify-center rounded-md bg-slate-950 px-1.5 text-[13px] font-black text-white">
                               ×{product.totalQuantity}
                             </span>
                           </div>
@@ -788,7 +811,7 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
                                 >
                                   {(product.modifierGroups.length > 1 || subgroup.quantity !== product.totalQuantity || takeawayItem) && (
                                     <div className="mb-0.5 flex items-center justify-between gap-1.5">
-                                      <span className="text-[8px] font-black text-[var(--primary)]">
+                                      <span className="text-[11px] font-black text-[var(--primary)]">
                                         {product.modifierGroups.length > 1
                                           ? `RACIKAN ${index + 1} · ×${subgroup.quantity}`
                                           : `×${subgroup.quantity}`}
@@ -806,7 +829,7 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
                                       {subgroup.selectedCondiments.map((group) => (
                                         <div
                                           key={`${subgroup.key}-${group.groupName}`}
-                                          className="grid grid-cols-[42px_1fr] gap-1 text-[9px] leading-snug"
+                                          className="grid grid-cols-[48px_1fr] gap-1 text-[12px] leading-snug"
                                         >
                                           <span className="font-extrabold uppercase tracking-wide text-[var(--text-tertiary)]">
                                             {formatKitchenGroupName(group.groupName)}
@@ -824,7 +847,7 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
 
                                   {subgroup.note && (
                                     <div
-                                      className={`mt-1 flex items-start gap-1 rounded-md border px-1.5 py-1 text-[9px] font-extrabold leading-snug ${
+                                      className={`mt-1 flex items-start gap-1 rounded-md border px-1.5 py-1 text-[12px] font-extrabold leading-snug ${
                                         takeawayItem
                                           ? 'border-amber-400 bg-amber-400 text-[#0b1220]!'
                                           : 'border-rose-200 bg-rose-50 text-rose-800'
@@ -856,8 +879,8 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
                   <div className="border-t border-slate-200 bg-slate-50 p-1">
                     <button
                       type="button"
-                      onClick={() => onUpdateOrderStatus(order.id, nextStatus)}
-                      className={`flex min-h-8 w-full items-center justify-center gap-1.5 rounded-md px-2.5 text-[10px] font-black text-white transition active:scale-[0.99] ${
+                      onClick={() => onUpdateOrderStatus(order.id, nextStatus, visibleItems.map((item) => item.id))}
+                      className={`flex min-h-11 w-full items-center justify-center gap-1.5 rounded-md px-2.5 text-[13px] font-black text-white transition active:scale-[0.99] ${
                         isNew
                           ? 'bg-[var(--primary)] hover:bg-[var(--primary-hover)]'
                           : 'bg-[var(--accent-green)] hover:opacity-90'
@@ -933,7 +956,7 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
                   </div>
 
                   <div className="mt-2.5 space-y-1.5">
-                    {groupKitchenItems(sortKitchenItemsByCategory(order.items, menuCategoryLookup, effectiveCategoryOrder)).map((item) => (
+                    {groupKitchenItems(sortKitchenItemsByCategory(filterStationItems(order.items, filterType, menuCategoryLookup), menuCategoryLookup, effectiveCategoryOrder)).map((item) => (
                       <div
                         key={item.key}
                         className="flex justify-between gap-3 text-[11px] font-bold"
@@ -945,16 +968,17 @@ export const KitchenDisplayView: React.FC<KitchenDisplayViewProps> = ({
                   </div>
 
                   <div className="mt-3 flex gap-2 border-t border-[var(--panel-border-light)] pt-2.5">
-                    <button
+                    {/* Server menolak membuka kembali pesanan lunas, jadi tombolnya tidak ditawarkan. */}
+                    {order.paymentStatus !== 'PAID' && <button
                       type="button"
-                      onClick={() => onUpdateOrderStatus(order.id, 'COOKING')}
-                      className="flex min-h-9 flex-1 items-center justify-center gap-1 rounded-lg bg-[var(--warning-soft)] px-2 text-[11px] font-bold text-[var(--accent-amber)]"
+                      onClick={() => onUpdateOrderStatus(order.id, 'COOKING', filterStationItems(order.items, filterType, menuCategoryLookup).map((item) => item.id))}
+                      className="flex min-h-11 flex-1 items-center justify-center gap-1 rounded-lg bg-[var(--warning-soft)] px-2 text-[11px] font-bold text-[var(--accent-amber)]"
                     >
                       <RotateCcw className="h-3.5 w-3.5" /> Kembalikan
-                    </button>
+                    </button>}
                     <button
                       type="button"
-                      onClick={() => onPrintKitchenTicket(order)}
+                      onClick={() => printTicket(order)}
                       className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--panel-border)]"
                       aria-label={`Cetak ulang ${formatOrderLabel(order, orders)}`}
                       title="Cetak ulang"

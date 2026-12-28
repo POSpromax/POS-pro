@@ -153,6 +153,24 @@ async function mapShiftsBatch(rows: any[], branchId: string, admin: SupabaseClie
   // seolah sesi pembuka masih menyangkut di shift berjalan.
   const userIds = [...new Set(rows.flatMap((row) => [row.opened_by, row.closed_by]).filter(Boolean))];
 
+  // Server data membatasi 1.000 baris per permintaan, sedangkan 100 shift bisa
+  // memuat ribuan pembayaran. Ambil per kelompok shift, tiap kelompok sampai habis.
+  const readAllByShift = async (build: (ids: string[]) => any): Promise<{ data: any[]; error: any }> => {
+    const groups: string[][] = [];
+    for (let i = 0; i < shiftIds.length; i += 10) groups.push(shiftIds.slice(i, i + 10));
+    const parts = await Promise.all(groups.map(async (ids) => {
+      const found: any[] = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await build(ids).order('id').range(from, from + 999);
+        if (error) return { data: [] as any[], error };
+        found.push(...(data || []));
+        if ((data || []).length < 1000) return { data: found, error: null };
+      }
+    }));
+    const failed = parts.find((part) => part.error);
+    return failed ? { data: [], error: failed.error } : { data: parts.flatMap((part) => part.data), error: null };
+  };
+
   const [profilesRes, membersRes, paymentsRes, expensesRes] = await Promise.all([
     userIds.length
       ? admin.from('user_profiles').select('user_id,display_name').in('user_id', userIds)
@@ -160,17 +178,18 @@ async function mapShiftsBatch(rows: any[], branchId: string, admin: SupabaseClie
     userIds.length
       ? admin.from('branch_members').select('user_id,role').eq('branch_id', branchId).in('user_id', userIds)
       : Promise.resolve({ data: [], error: null }),
-    admin.from('payments')
-      .select('shift_id,amount,method,orders!inner(status,notes)')
+    readAllByShift((ids) => admin.from('payments')
+      .select('id,shift_id,amount,method,orders!inner(status,notes)')
       .eq('branch_id', branchId)
-      .in('shift_id', shiftIds)
+      .in('shift_id', ids)
       .eq('status', 'PAID')
-      .neq('orders.status', 'CANCELLED'),
-    admin.from('expense_income_records')
-      .select('shift_id,record_type,amount')
+      .neq('orders.status', 'CANCELLED')),
+    readAllByShift((ids) => admin.from('expense_income_records')
+      .select('id,shift_id,record_type,amount')
       .eq('branch_id', branchId)
-      .in('shift_id', shiftIds),
+      .in('shift_id', ids)),
   ]);
+  if (expensesRes.error) throw expensesRes.error;
 
   const names = new Map((profilesRes.data || []).map((r: any) => [r.user_id, r.display_name]));
   const roles = new Map((membersRes.data || []).map((r: any) => [r.user_id, r.role]));
@@ -178,12 +197,13 @@ async function mapShiftsBatch(rows: any[], branchId: string, admin: SupabaseClie
   // Fallback bila kolom payments.shift_id belum ada (migrasi lama).
   let salesRows: Array<{ shift_id: string; amount: number; method: string; notes?: string }> = [];
   if (paymentsRes.error) {
-    const { data: orders } = await admin.from('orders')
+    const { data: orders, error: ordersError } = await admin.from('orders')
       .select('shift_id,total_amount,payment_method,notes')
       .eq('branch_id', branchId)
       .in('shift_id', shiftIds)
       .eq('payment_status', 'PAID')
       .neq('status', 'CANCELLED');
+    if (ordersError) throw ordersError;
     salesRows = (orders || []).map((o: any) => ({
       shift_id: o.shift_id,
       amount: Number(o.total_amount || 0),

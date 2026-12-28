@@ -351,9 +351,12 @@ async function deactivateStaff(
   if (!isOwner && (memberships || []).some((item) => !allowedBranches.has(item.branch_id))) {
     return fail(403, 'Staff memiliki penugasan outlet di luar kewenangan Anda');
   }
-  await admin.from('user_profiles').update({ is_active: false }).eq('user_id', userId);
-  await admin.from('branch_members').update({ is_active: false }).eq('user_id', userId);
+  const [profileUpdate, memberUpdate] = await Promise.all([
+    admin.from('user_profiles').update({ is_active: false }).eq('user_id', userId),
+    admin.from('branch_members').update({ is_active: false }).eq('user_id', userId),
+  ]);
   invalidateAuthorizationForUser(userId);
+  if (profileUpdate.error || memberUpdate.error) return fail(500, 'Akun staff belum sepenuhnya dinonaktifkan. Coba lagi.');
   return { status: 200, data: { id: userId, isActive: false } };
 }
 

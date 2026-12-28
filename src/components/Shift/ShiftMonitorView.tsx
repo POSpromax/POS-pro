@@ -264,12 +264,10 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
     .filter((r) => r.type === 'INCOME')
     .reduce((s, r) => s + r.amount, 0);
 
-  const pengeluaranTotal = currentShift.totalExpense > 0
-    ? currentShift.totalExpense
-    : pengeluaranFromRecords;
-  const pemasukanTotal = currentShift.totalIncome > 0
-    ? currentShift.totalIncome
-    : pemasukanFromRecords;
+  // Catatan kas selalu lebih baru daripada ringkasan shift: pengeluaran kedua dan
+  // seterusnya dulu tidak ikut mengurangi target laci sampai halaman disegarkan.
+  const pengeluaranTotal = expenseRecords.length > 0 ? pengeluaranFromRecords : currentShift.totalExpense;
+  const pemasukanTotal = expenseRecords.length > 0 ? pemasukanFromRecords : currentShift.totalIncome;
 
   const cashInDrawer = currentShift.initialCash + tunaiSales + pemasukanTotal - pengeluaranTotal;
   const avgTransactionValue = activeOrders.length > 0 ? Math.round(grossOmset / activeOrders.length) : 0;
@@ -349,7 +347,7 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setIsCloseModalOpen(true)}
+            onClick={() => { setIsCloseModalOpen(true); void onRefreshShift?.().catch(() => undefined); }}
             className="ui-button ui-button-danger px-4 py-2 text-[11px] shadow-[var(--shadow-sm)] gap-1.5"
           >
             <Power className="w-3.5 h-3.5" />
@@ -691,9 +689,8 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
                   const diff = actualVal - cashInDrawer;
                   if (actualCashInput === '') {
                     return (
-                      <p className="text-[11px] font-bold text-[var(--accent-red)] flex items-center gap-1.5 pt-1">
-                        <span className="w-2 h-2 rounded-full bg-[var(--accent-red)] inline-block" />
-                        <span>🔴 Selisih: -Rp {cashInDrawer.toLocaleString('id-ID')}</span>
+                      <p className="text-[12px] font-bold text-[var(--text-secondary)] pt-1">
+                        Hitung uang di laci lalu isi jumlahnya. Isi 0 kalau laci memang kosong.
                       </p>
                     );
                   }
@@ -767,10 +764,10 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
                       .catch(() => undefined)
                       .finally(() => setIsShiftMutationPending(false));
                   }}
-                  disabled={isShiftMutationPending}
+                  disabled={isShiftMutationPending || actualCashInput === ''}
                   className="ui-button ui-button-primary flex-1 py-4 text-[11px] uppercase tracking-wider shadow-[var(--shadow-md)]"
                 >
-                  {isShiftMutationPending ? 'MENGONFIRMASI SERVER...' : 'TUTUP SHIFT & CETAK LAPORAN'}
+                  {isShiftMutationPending ? 'MENGONFIRMASI SERVER...' : actualCashInput === '' ? 'ISI UANG FISIK DULU' : shouldPrintZReport ? 'TUTUP SHIFT & CETAK LAPORAN' : 'TUTUP SHIFT'}
                 </button>
               </div>
             </div>
@@ -891,8 +888,12 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
                     toast('Input Tidak Lengkap', 'Mohon isi nama kasir penerima handover.');
                     return;
                   }
-                  const actualVal = Number(actualCashInput || cashInDrawer);
-                  const handoverNotes = `[HANDOVER] Serah terima shift ke ${handoverStaffName}. Uang fisik: Rp ${Number(actualCashInput || cashInDrawer).toLocaleString('id-ID')}`;
+                  if (actualCashInput === '') {
+                    toast('Uang Fisik Belum Diisi', 'Hitung uang di laci bersama kasir penerima, lalu isi jumlahnya.');
+                    return;
+                  }
+                  const actualVal = Number(actualCashInput);
+                  const handoverNotes = `[HANDOVER] Serah terima shift ke ${handoverStaffName}. Uang fisik: Rp ${actualVal.toLocaleString('id-ID')}`;
                   setIsShiftMutationPending(true);
                   void onCloseShift(handoverNotes, actualVal, cashInDrawer, shouldPrintZReport)
                     .then(() => setIsHandoverModalOpen(false))

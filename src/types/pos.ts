@@ -194,6 +194,8 @@ export interface Order {
   // Kunci idempotensi yang STABIL untuk satu bill baru, dipakai server agar
   // percobaan ulang tidak membuat order kedua. Kosong untuk order tersimpan.
   clientRequestId?: string;
+  /** Id item yang dilihat kasir saat bill dibuka; server menolak menimpa isi yang lebih baru. */
+  expectedItemIds?: string[];
   dailyNumber?: number; // Nomor antrean harian per cabang, untuk ditampilkan
   customerName: string;
   notes?: string;

@@ -61,15 +61,32 @@ export const isOrderOperationallyClosed = (
   order: Pick<Order, 'status' | 'paymentStatus'>,
 ): boolean => order.status === 'CANCELLED' || order.paymentStatus === 'PAID';
 
+/**
+ * Shift tempat order dibukukan, sama dengan Riwayat Shift dan laporan: lunas
+ * ikut shift pembayaran, batal ikut shift pembatalan. Shift pembuat hanya
+ * cadangan; self-order tidak memilikinya (dibuat pelanggan, bukan kasir).
+ */
+export const shiftOfRecord = (
+  order: Pick<Order, 'status' | 'paidShiftId' | 'completedShiftId' | 'createdShiftId' | 'shiftId'>,
+): string | undefined => (order.status !== 'CANCELLED' && order.paidShiftId)
+  || order.completedShiftId || order.createdShiftId || order.shiftId;
+
+/** Riwayat kasir: yang terakhir dibayar/dibatalkan tampil paling atas. */
+export const sortOrdersLatestActivity = (orders: Order[]): Order[] => {
+  const activity = (order: Order) => {
+    const stamp = safeTimestamp(order.updatedAt || order.createdAt);
+    return stamp === INVALID_TIMESTAMP ? 0 : stamp;
+  };
+  return [...orders].sort((a, b) => activity(b) - activity(a) || -compareOrdersFifo(a, b));
+};
+
 export function selectCashierShiftOrders(
   branchOrders: readonly Order[],
   currentShift: Pick<Shift, 'id' | 'status'>,
 ): Order[] {
   if (currentShift.status !== 'OPEN') return [];
   return branchOrders.filter(
-    (order) =>
-      (order.createdShiftId || order.shiftId) === currentShift.id
-      || !isOrderOperationallyClosed(order),
+    (order) => !isOrderOperationallyClosed(order) || shiftOfRecord(order) === currentShift.id,
   );
 }
 
@@ -85,7 +102,7 @@ export function selectKitchenDisplayOrders(
 ): Order[] {
   const isShiftOpen = currentShift.status === 'OPEN';
   return branchOrders.filter((order) => {
-    if (isShiftOpen && (order.createdShiftId || order.shiftId) === currentShift.id) {
+    if (isShiftOpen && [order.createdShiftId || order.shiftId, order.completedShiftId].includes(currentShift.id)) {
       return true;
     }
     if (order.status === 'COMPLETED' || order.status === 'CANCELLED') {

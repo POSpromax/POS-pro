@@ -5,7 +5,7 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense, lazy } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { Sidebar } from './components/Navigation/Sidebar';
 import { HeaderBar } from './components/Navigation/HeaderBar';
 import { PinAuthModal } from './components/Auth/PinAuthModal';
@@ -15,7 +15,7 @@ import { CustomerTableManagementModal } from './components/SelfOrder/CustomerTab
 import { QuickTableModal } from './components/Tables/QuickTableModal';
 import { QrLabelPrintModal } from './components/Tables/QrLabelPrintModal';
 import { playNewOrderSound, playSelfOrderAlertSound, announceCustomerOrder, isAudioReady, subscribeAudioReady, unlockAudioNow, setNotificationVolume } from './utils/audioNotification';
-import { BluetoothPrinterService, type ZReportData } from './services/bluetoothPrinter';
+import { BluetoothPrinterService, type KitchenTicketStation, type ZReportData } from './services/bluetoothPrinter';
 
 import {
   MenuItem,
@@ -74,7 +74,7 @@ import { buildBranchSelfOrderUrl } from './utils/selfOrderUrl';
 import { normalizeBranchId } from './utils/branchId';
 import { recoverFromAssetVersionError } from './utils/versionRecovery';
 import { BranchRuntimeGuard } from './utils/branchRuntime';
-import { summarizeOrderItemContent } from './utils/orderItemIdentity';
+import { applyKitchenProgress, applyOrderSnapshot, hasUnsavedOrderChanges, isFailureNotice, itemIdsOf, sameItemContent, sameItemIds, upsertOrder } from './utils/orderSync';
 import { withEffectiveMenuStock } from './utils/menuStock';
 import {
   formatPaymentMethodLabel,
@@ -157,41 +157,6 @@ const toIncomingEntry = (order: Order): IncomingOrderEntry => {
   };
 };
 
-const hasUnsavedOrderChanges = (draft: Partial<Order>, saved: Order): boolean => {
-  // condimentsEnabled (saklar Topping) SENGAJA tidak dibandingkan: itu preferensi
-  // UI kasir, bukan isi pesanan. Kalau ikut dibandingkan, mematikan saklar Topping
-  // membuat order tersimpan dianggap "berubah" → memicu re-submit + re-validasi
-  // saat Bayar → pembayaran bisa terblokir. Bayar tidak boleh bergantung saklar.
-  const comparableDraft = {
-    customerName: draft.customerName || 'Guest',
-    tableNumber: draft.tableNumber || '',
-    type: draft.type,
-    merchantChannel: resolveOrderMerchantChannel(draft as Order) || '',
-    merchantOrderCode: draft.merchantOrderCode || '',
-    merchantGrossTotal: draft.merchantGrossTotal || 0,
-    items: summarizeOrderItemContent(draft.items),
-    subtotal: draft.subtotal || 0,
-    discount: draft.discount || 0,
-    discountType: draft.discountType || 'NONE',
-    tax: draft.tax || 0,
-    total: draft.total || 0,
-  };
-  const comparableSaved = {
-    customerName: saved.customerName || 'Guest',
-    tableNumber: saved.tableNumber || '',
-    type: saved.type,
-    merchantChannel: resolveOrderMerchantChannel(saved) || '',
-    merchantOrderCode: saved.merchantOrderCode || '',
-    merchantGrossTotal: saved.merchantGrossTotal || 0,
-    items: summarizeOrderItemContent(saved.items),
-    subtotal: saved.subtotal || 0,
-    discount: saved.discount || 0,
-    discountType: saved.discountType || 'NONE',
-    tax: saved.tax || 0,
-    total: saved.total || 0,
-  };
-  return JSON.stringify(comparableDraft) !== JSON.stringify(comparableSaved);
-};
 
 const getPaidOrdersForShift = (orders: Order[], shiftId: string): Order[] =>
   orders.filter((order) => order.paidShiftId === shiftId && order.paymentStatus === 'PAID' && order.status !== 'CANCELLED');
@@ -566,7 +531,8 @@ export default function App() {
     () => defaultBranchOperationalConfig(currentBranch.id),
   );
   const [isSelfOrderSystemEnabled, setIsSelfOrderSystemEnabled] = useState<boolean>(() => DBStorage.getProfile().isSelfOrderEnabled !== false);
-  const [selfOrderCatalogState, setSelfOrderCatalogState] = useState<{ loading: boolean; error: string | null }>({ loading: isSelfOrderUrlParam && cloudReadiness.supabase, error: null });
+  const [selfOrderCatalogState, setSelfOrderCatalogState] = useState<{ loading: boolean; error: string | null; invalidLink?: boolean }>({ loading: isSelfOrderUrlParam && cloudReadiness.supabase, error: null });
+  const [selfOrderCatalogAttempt, setSelfOrderCatalogAttempt] = useState(0);
   const [publicSelfOrderShiftActive, setPublicSelfOrderShiftActive] = useState(false);
 
   useEffect(() => {
@@ -592,7 +558,7 @@ export default function App() {
   useEffect(() => {
     if (!isSelfOrderUrlParam || !cloudReadiness.supabase) return;
     if (!requestedSelfOrderBranchId && !requestedSelfOrderRouteCode) {
-      setSelfOrderCatalogState({ loading: false, error: 'Link QR tidak memiliki tujuan cabang yang valid.' });
+      setSelfOrderCatalogState({ loading: false, error: 'Link QR tidak memiliki tujuan cabang yang valid.', invalidLink: true });
       return;
     }
     let active = true;
@@ -618,9 +584,14 @@ export default function App() {
       })
       .catch((error) => {
         if (!active) return;
-        const message = error instanceof Error ? error.message : 'Katalog cabang tidak dapat dimuat.';
-        setSelfOrderCatalogState({ loading: false, error: message });
-        showPushToast('Self-order Belum Siap', message);
+        // Penyegaran latar yang gagal tidak boleh mengganti layar status pesanan tamu.
+        if (lastLoadedAt) return;
+        const invalidLink = [400, 404].includes(Number(error?.status));
+        setSelfOrderCatalogState({
+          loading: false,
+          invalidLink,
+          error: invalidLink && error instanceof Error ? error.message : 'Periksa internet HP kamu, lalu coba lagi. Pesanan yang sudah terkirim tetap aman.',
+        });
       })
       .finally(() => { refreshing = false; });
     };
@@ -641,7 +612,7 @@ export default function App() {
       window.removeEventListener('focus', refreshCatalogWhenStale);
       document.removeEventListener('visibilitychange', refreshCatalogWhenStale);
     };
-  }, [isSelfOrderUrlParam, requestedSelfOrderBranchId, requestedSelfOrderTenantId, requestedSelfOrderRouteCode]);
+  }, [isSelfOrderUrlParam, requestedSelfOrderBranchId, requestedSelfOrderTenantId, requestedSelfOrderRouteCode, selfOrderCatalogAttempt]);
 
   useEffect(() => {
     if (!isSelfOrderUrlParam || !cloudReadiness.supabase) return;
@@ -1406,7 +1377,7 @@ export default function App() {
           // Saat Supabase aktif, database adalah satu-satunya sumber kebenaran.
           // Order lokal tidak boleh disisipkan ke layar cloud karena dapat membuat
           // kasir/KDS melihat transaksi yang belum pernah diterima server.
-          setOrders(cloudOrders);
+          setOrders((current) => applyOrderSnapshot(current, cloudOrders));
           advanceCursor(cloudOrders);
           isFirstLoad = false;
           consecutiveRefreshFailures = 0;
@@ -1993,7 +1964,7 @@ export default function App() {
   systemPortalRef.current = systemPortal;
 
   // 5. Toast Push Notifications State
-  const [toastNotification, setToastNotification] = useState<{ title: string; message: string } | null>(null);
+  const [toastNotification, setToastNotification] = useState<{ title: string; message: string; failed?: boolean } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   // Flag to block an in-flight cloud shift snapshot immediately after closeShift
   // so a delayed response cannot overwrite the newly saved CLOSED shift.
@@ -2044,13 +2015,14 @@ export default function App() {
     return unsubscribe;
   }, [isTerminalUnlocked]);
 
-  const showPushToast = (title: string, message: string) => {
+  const showPushToast = (title: string, message: string, durationMs?: number) => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    setToastNotification({ title, message });
+    const failed = isFailureNotice(title);
+    setToastNotification({ title, message, failed });
     toastTimerRef.current = window.setTimeout(() => {
       setToastNotification(null);
       toastTimerRef.current = null;
-    }, 4000);
+    }, durationMs || (failed ? 8000 : 4000));
   };
 
   useEffect(() => () => {
@@ -2089,7 +2061,7 @@ export default function App() {
         listCloudExpenseRecords(currentBranch.id),
         getCloudActiveShift(currentBranch.id),
       ]);
-      setOrders(cloudOrders);
+      setOrders((current) => applyOrderSnapshot(current, cloudOrders));
       setTables((existing) => [...existing.filter((table) => table.branchId !== currentBranch.id), ...cloudTables]);
       setMenuItems(catalog.menuItems);
       setRawMaterials(catalog.rawMaterials.map((material) => ({ ...material, branchName: currentBranch.name })));
@@ -2124,6 +2096,24 @@ export default function App() {
     ]);
   };
 
+  const refreshOrder = async (orderId: string, branchId = currentBranch.id) => {
+    if (!isCloudOrderId(orderId)) return;
+    const latest = await getCloudOrder(branchId, orderId).catch(() => null);
+    if (latest) setOrders((current) => upsertOrder(current, latest));
+  };
+
+  const refreshActiveShift = async () => {
+    const shift = await getCloudActiveShift(currentBranch.id);
+    if (!isClosingShiftRef.current) setCurrentShift(shift || createInactiveShift(currentBranch.id));
+  };
+
+  // Server menolak karena data di layar tertinggal (409): muat yang terbaru
+  // supaya ketukan berikutnya langsung berhasil.
+  const isStaleRejection = (error: unknown) => (error as { status?: number } | null)?.status === 409;
+  const recoverFromStale = async (orderId: string) => {
+    await Promise.allSettled([refreshOrder(orderId), refreshActiveShift(), refreshBranchTables()]);
+  };
+
   const handleSaveHoldOrder = async (draftOrder: Order): Promise<boolean> => {
     if (!ensureOpenShift('menyimpan transaksi')) return false;
     const persistedOrder = orders.find((order) => order.id === draftOrder.id);
@@ -2146,6 +2136,7 @@ export default function App() {
         await refreshBranchTables(saved.branchId).catch(() => undefined);
       } catch (error) {
         setIsShiftStatusLoading(false);
+        if (isStaleRejection(error)) await recoverFromStale(draftOrder.id);
         showPushToast('Order Gagal Disimpan', error instanceof Error ? error.message : 'Cloud belum menerima transaksi. Silakan coba kembali.');
         return false;
       }
@@ -2176,7 +2167,40 @@ export default function App() {
     setIsPaymentModalOpen(true);
   };
 
+  // Tamu bisa menambah pesanan saat layar bayar terbuka. Jangan biarkan kasir
+  // menagih total lama: tutup layar bayar dan tampilkan isi terbaru.
+  const isProcessingPaymentRef = useRef(false);
+  useEffect(() => {
+    if (!isPaymentModalOpen || isProcessingPaymentRef.current || !activeCheckoutOrder?.expectedItemIds) return;
+    const latest = orders.find((order) => order.id === activeCheckoutOrder.id);
+    if (!latest) return;
+    const closed = latest.paymentStatus === 'PAID' || latest.status === 'CANCELLED';
+    if (!closed && sameItemIds(itemIdsOf(latest.items), activeCheckoutOrder.expectedItemIds)) return;
+    if (!closed && sameItemContent(latest.items, activeCheckoutOrder.items)) {
+      setActiveCheckoutOrder({ ...activeCheckoutOrder, expectedItemIds: itemIdsOf(latest.items) });
+      return;
+    }
+    setIsPaymentModalOpen(false);
+    setActiveCheckoutOrder(null);
+    showPushToast(
+      closed ? 'Pesanan Sudah Tidak Aktif' : 'Isi Pesanan Berubah',
+      closed ? 'Pesanan ini sudah dibayar atau dibatalkan dari perangkat lain.' : 'Periksa tambahannya di keranjang, lalu tekan Bayar lagi.',
+    );
+  }, [orders, isPaymentModalOpen, activeCheckoutOrder]);
+
   const handleProcessPayment = async (
+    ...args: Parameters<typeof processPayment>
+  ) => {
+    if (isProcessingPaymentRef.current) return;
+    isProcessingPaymentRef.current = true;
+    try {
+      await processPayment(...args);
+    } finally {
+      isProcessingPaymentRef.current = false;
+    }
+  };
+
+  const processPayment = async (
     paymentMethod: PaymentMethod,
     cashPaid: number,
     shouldPrint: boolean,
@@ -2226,8 +2250,15 @@ export default function App() {
           // tambahan item setelah dibuka), sinkronkan item dulu — setara menekan
           // Simpan — supaya kasir bisa langsung Bayar tanpa Simpan manual.
           const existingOrder = orders.find((order) => order.id === fullOrder.id);
+          let expectedTotal = existingOrder?.total;
           if (!existingOrder || hasUnsavedOrderChanges(fullOrder, existingOrder)) {
-            await submitCloudOrder({ ...fullOrder, paymentStatus: 'UNPAID' });
+            const synced = await submitCloudOrder({ ...fullOrder, paymentStatus: 'UNPAID' });
+            expectedTotal = synced.total;
+            // Bila pembayarannya gagal, percobaan berikutnya berangkat dari isi ini.
+            setOrders((current) => upsertOrder(current, synced));
+            setActiveCheckoutOrder((current) => current && current.id === synced.id
+              ? { ...current, expectedItemIds: itemIdsOf(synced.items) }
+              : current);
           }
           saved = await payCloudOrder(
             currentBranch.id,
@@ -2242,6 +2273,7 @@ export default function App() {
                   merchantGrossTotal: fullOrder.merchantGrossTotal,
                 }
               : undefined,
+            expectedTotal,
           );
         } else {
           saved = await submitCloudOrder(fullOrder);
@@ -2267,6 +2299,11 @@ export default function App() {
           );
         }
       } catch (error) {
+        if (isStaleRejection(error)) {
+          await recoverFromStale(fullOrder.id);
+          setIsPaymentModalOpen(false);
+          setActiveCheckoutOrder(null);
+        }
         showPushToast('Pembayaran Gagal', error instanceof Error ? error.message : 'Cloud belum mengakui pembayaran. Silakan coba kembali.');
         return;
       }
@@ -2284,7 +2321,12 @@ export default function App() {
     setActiveCheckoutOrder(null);
     setPaymentSuccessSignal({ orderId: fullOrder.id, requestId: Date.now() });
 
-    showPushToast('Pembayaran Lunas!', `Order ${saved.orderNumber} telah dibayar (${formatPaymentMethodLabel(saved.paymentMethod, saved.merchantChannel)}).`);
+    const change = fullOrder.change || 0;
+    showPushToast(
+      change > 0 ? `Lunas · Kembalian Rp ${change.toLocaleString('id-ID')}` : 'Pembayaran Lunas!',
+      `${formatOrderLabel(saved)} · Rp ${(saved.total || 0).toLocaleString('id-ID')} · ${formatPaymentMethodLabel(saved.paymentMethod, saved.merchantChannel)}`,
+      change > 0 ? 12000 : undefined,
+    );
     if (profile.soundNotificationsEnabled !== false) {
       playNewOrderSound(profile.soundPembayaranSukses || 'Success Chime');
     }
@@ -2294,12 +2336,14 @@ export default function App() {
     }
   };
 
-  const printOrder = async (order: Order) => {
+  const printOrder = async (order: Order, isPreBill = false) => {
     // Coba pulihkan koneksi yang pernah diizinkan sebelum meminta operator
     // memilih ulang printer. Pembayaran tetap sah ketika proses cetak gagal.
     const result = await BluetoothPrinterService.printReceipt(order, profile, printerConfig);
     if (result.success) {
-      showPushToast('Struk Tercetak', `Struk ${order.orderNumber} berhasil dikirim ke printer.`);
+      if (isPreBill) showPushToast(order.paymentStatus === 'PAID' ? 'Struk Tercetak' : 'Tagihan Tercetak', `${formatOrderLabel(order)} dikirim ke printer.`);
+      // Setelah bayar, pemberitahuan kembalian tidak boleh tertimpa.
+      else if (!order.change) showPushToast('Struk Tercetak', `Struk ${order.orderNumber} berhasil dikirim ke printer.`);
     } else {
       showPushToast('Cetak Gagal', result.error || `Struk ${order.orderNumber} belum tercetak. Buka Setup Printer lalu coba ulang.`);
     }
@@ -2315,57 +2359,53 @@ export default function App() {
   };
 
   const handlePrintPreBill = (order: Order) => {
-    void printOrder(order);
+    void printOrder(order, true);
   };
 
-  const printKitchenTicket = async (order: Order) => {
-    const result = await BluetoothPrinterService.printKitchenTicket(order, profile, printerConfig, condimentGroups, menuItems);
+  const printKitchenTicket = async (order: Order, station?: KitchenTicketStation) => {
+    const result = await BluetoothPrinterService.printKitchenTicket(order, profile, printerConfig, condimentGroups, menuItems, undefined, station);
     if (result.success) {
-      showPushToast('Tiket Dapur Tercetak', `${formatOrderLabel(order)} dikirim tanpa harga ke printer kitchen.`);
+      showPushToast('Tiket Dapur Tercetak', `${formatOrderLabel(order)}${station ? ` · ${station.label.toLowerCase()} saja` : ''} dikirim ke printer kitchen.`);
     } else {
       showPushToast('Cetak Kitchen Gagal', result.error || 'Periksa koneksi printer kitchen lalu coba lagi.');
     }
   };
 
   // Kitchen Status Update
-  const handleUpdateOrderStatus = (orderId: string, newStatus: OrderStatus) => {
+  const KITCHEN_STATUS_LABEL: Partial<Record<OrderStatus, string>> = { NEW: 'menunggu dapur', COOKING: 'sedang dimasak', READY: 'siap', COMPLETED: 'selesai' };
+  const handleUpdateOrderStatus = (orderId: string, newStatus: OrderStatus, itemIds?: string[]) => {
     const found = orders.find((order) => order.id === orderId);
-    setOrders((current) => current.map((order) => order.id === orderId ? { ...order, status: newStatus } : order));
     const label = found ? formatOrderLabel(found, orders) : orderId;
-    if (cloudReadiness.supabase && isOnline && isCloudOrderId(orderId)) {
-      // Hanya order berid cloud (UUID) yang bisa di-PATCH. Perubahannya tersiar
-      // realtime ke semua terminal lewat trigger database.
-      void updateCloudOrderStatus(currentBranch.id, orderId, newStatus, currentShift.id)
-        .then(async () => {
-          // Jangan hanya menunggu event realtime: ambil ulang satu order yang
-          // baru diubah agar status pembayaran, status dapur, dan atribusi shift
-          // langsung konsisten di POS. Payload ini kecil dan mencegah order
-          // PAID + COMPLETED tertahan di antrean aktif karena state optimistis.
-          const authoritative = await getCloudOrder(currentBranch.id, orderId);
-          if (authoritative) {
-            setOrders((current) => [
-              authoritative,
-              ...current.filter((order) => order.id !== authoritative.id),
-            ]);
-          }
-          showPushToast('Update Status Dapur', `Status order ${label} diperbarui menjadi ${newStatus}.`);
-        })
-        .catch((error) => {
-          void listCloudOrders(currentBranch.id).then(setOrders);
-          showPushToast('Update Dapur Ditolak', error instanceof Error ? error.message : 'Status cloud belum berubah.');
-        });
+    const branchId = currentBranch.id;
+    if (!cloudReadiness.supabase) {
+      const saved = DBStorage.updateOrderStatus(orderId, newStatus, itemIds);
+      setOrders(DBStorage.getOrders());
+      showPushToast('Status Dapur Diperbarui', `${label} ${KITCHEN_STATUS_LABEL[saved?.status || newStatus] || ''}.`);
       return;
-    } else if (cloudReadiness.supabase) {
-      // Mode cloud tidak pernah mengantrekan perubahan status ke localStorage.
-      // Pulihkan layar dari database dan minta operator mencoba ulang.
-      void listCloudOrders(currentBranch.id).then(setOrders);
+    }
+    if (!isOnline || !isCloudOrderId(orderId)) {
       showPushToast('Update Dapur Ditolak', isOnline ? 'Order belum memiliki ID cloud yang valid.' : 'Terminal sedang offline.');
       return;
-    } else if (!cloudReadiness.supabase) {
-      DBStorage.updateOrderStatus(orderId, newStatus);
-      setOrders(DBStorage.getOrders());
     }
-    showPushToast('Update Status Dapur', `Status order ${label} diperbarui menjadi ${newStatus}.`);
+    setOrders((current) => current.map((order) => order.id === orderId ? applyKitchenProgress(order, newStatus, itemIds) : order));
+    // Hanya order berid cloud (UUID) yang bisa di-PATCH. Perubahannya tersiar
+    // realtime ke semua terminal lewat trigger database.
+    void updateCloudOrderStatus(branchId, orderId, newStatus, currentShift.id, undefined, itemIds)
+      .then(async (progress) => {
+        const status = progress?.status || newStatus;
+        const waiting = newStatus === 'COMPLETED' && status !== 'COMPLETED';
+        showPushToast(waiting ? 'Bagian Ini Selesai' : 'Status Dapur Diperbarui', waiting
+          ? `${label}: masih ada ${progress?.remaining || ''} item di stasiun lain.`
+          : `${label} ${KITCHEN_STATUS_LABEL[status] || ''}.`);
+        // Ambil ulang satu order ini saja agar status bayar, dapur, dan shift
+        // langsung sama dengan server. Gagal membaca bukan berarti gagal menyimpan.
+        const authoritative = await getCloudOrder(branchId, orderId).catch(() => null);
+        if (authoritative) setOrders((current) => upsertOrder(current, authoritative));
+      })
+      .catch((error) => {
+        showPushToast('Update Dapur Ditolak', error instanceof Error ? error.message : 'Status cloud belum berubah.');
+        void refreshOrder(orderId, branchId);
+      });
   };
 
   // Kasir menerima pesanan pelanggan; layar tamu berubah menjadi "diterima".
@@ -2412,9 +2452,20 @@ export default function App() {
         throw new Error('Perangkat sedang offline. Sambungkan internet lalu kirim ulang.');
       }
       try {
-        const saved = await submitCloudOrder(orderToSave);
-        setOrders((current) => [saved, ...current.filter((order) => order.id !== orderToSave.id && order.id !== saved.id)]);
-        
+        // Sinyal putus di tengah kirim: ulangi kiriman yang sama. Server mengenali
+        // clientRequestId-nya, jadi tidak pernah menjadi dua pesanan.
+        let saved: Order | undefined;
+        for (let attempt = 1; !saved; attempt += 1) {
+          try {
+            saved = await submitCloudOrder(orderToSave);
+          } catch (error) {
+            if ((error as { status?: number } | null)?.status || attempt >= 3) throw error;
+            await new Promise((resolve) => window.setTimeout(resolve, attempt * 1200));
+          }
+        }
+        const submitted = saved;
+        setOrders((current) => [submitted, ...current.filter((order) => order.id !== orderToSave.id && order.id !== submitted.id)]);
+
         // CRITICAL FIX: Don't call refreshBranchTables for public self-order URLs (no auth)
         // Refresh snapshot RINGKAS; katalog lengkap tidak perlu diunduh ulang
         // setelah setiap order berhasil.
@@ -2465,30 +2516,37 @@ export default function App() {
     return orderToSave;
   };
 
-  const handleVoidOrder = async (orderId: string, reason: string) => {
+  /** true = pesanan benar-benar dibatalkan di server. */
+  const handleVoidOrder = async (orderId: string, reason: string): Promise<boolean> => {
     const found = orders.find((order) => order.id === orderId);
     const label = found ? formatOrderLabel(found, orders) : orderId;
     if (cloudReadiness.supabase) {
-      if (!isOnline || !isCloudOrderId(orderId)) throw new Error('Void membutuhkan koneksi dan order cloud yang valid.');
+      if (!isOnline || !isCloudOrderId(orderId)) {
+        showPushToast('Void Pesanan Gagal', 'Void membutuhkan internet dan pesanan yang sudah tersimpan.');
+        return false;
+      }
       try {
         await updateCloudOrderStatus(currentBranch.id, orderId, 'CANCELLED', currentShift.id, reason);
-        const [authoritative] = await Promise.all([
-          getCloudOrder(currentBranch.id, orderId),
-          refreshBranchTables(currentBranch.id),
-          refreshBranchRawMaterials(currentBranch.id, currentBranch.name).catch(() => undefined),
-        ]);
-        if (authoritative) {
-          setOrders((current) => [authoritative, ...current.filter((order) => order.id !== authoritative.id)]);
-        }
-        showPushToast('Pesanan Berhasil Divoid', `${label} dibatalkan dan stok dikembalikan.`);
       } catch (error) {
         showPushToast('Void Pesanan Gagal', error instanceof Error ? error.message : 'Pesanan tidak dapat dibatalkan.');
+        void refreshOrder(orderId);
+        return false;
       }
-      return;
+      // Sudah batal di server; penyegaran layar yang gagal bukan kegagalan void.
+      setOrders((current) => current.map((order) => order.id === orderId ? { ...order, status: 'CANCELLED' } : order));
+      showPushToast('Pesanan Berhasil Divoid', `${label} dibatalkan dan stok dikembalikan.`);
+      void Promise.allSettled([
+        refreshOrder(orderId),
+        refreshBranchTables(currentBranch.id),
+        refreshBranchRawMaterials(currentBranch.id, currentBranch.name),
+        refreshActiveShift(),
+      ]);
+      return true;
     }
     DBStorage.updateOrderStatus(orderId, 'CANCELLED');
     setOrders(DBStorage.getOrders());
     showPushToast('Pesanan Berhasil Divoid', `${label} dibatalkan pada mode demo.`);
+    return true;
   };
 
   // Condiments Management
@@ -2873,10 +2931,14 @@ export default function App() {
           <div className={`relative mx-auto flex h-16 w-16 items-center justify-center rounded-[1.4rem] ${selfOrderCatalogState.loading ? 'bg-orange-500' : 'bg-rose-500'}`}>
             {selfOrderCatalogState.loading ? <span className="h-6 w-6 animate-spin rounded-full border-2 border-white/30 border-t-white" /> : <span className="text-xl font-black">!</span>}
           </div>
-          <h1 className="text-lg font-extrabold text-slate-900">{selfOrderCatalogState.loading ? 'Memuat outlet…' : 'Link Self-order Tidak Valid'}</h1>
+          <h1 className="text-lg font-extrabold text-slate-900">{selfOrderCatalogState.loading ? 'Memuat outlet…' : selfOrderCatalogState.invalidLink ? 'Link Self-order Tidak Valid' : 'Belum Tersambung'}</h1>
           <p className="relative mt-2 text-xs font-medium leading-relaxed text-white/50">
             {selfOrderCatalogState.loading ? 'Memastikan tenant dan cabang tujuan QR.' : selfOrderCatalogState.error}
           </p>
+          {selfOrderCatalogState.error && !selfOrderCatalogState.invalidLink && (
+            <button type="button" onClick={() => setSelfOrderCatalogAttempt((attempt) => attempt + 1)}
+              className="relative mt-5 min-h-12 w-full rounded-2xl bg-orange-500 px-5 text-sm font-extrabold text-white active:scale-[0.98]">Coba lagi</button>
+          )}
           {selfOrderCatalogState.loading && <div className="relative mt-6 flex justify-center gap-1.5">{[0, 1, 2].map((item) => <span key={item} className={`h-1.5 rounded-full bg-orange-400 ${item === 0 ? 'w-8 animate-pulse' : 'w-3 opacity-20'}`} />)}</div>}
         </div>
       </div>
@@ -3142,12 +3204,12 @@ export default function App() {
           aria-live="polite"
           className="animate-fadeIn fixed bottom-6 left-1/2 z-[60] flex max-w-[92vw] -translate-x-1/2 items-center gap-3 rounded-2xl border border-[var(--panel-border)] bg-white py-3 pl-3 pr-5 text-[var(--text-primary)] shadow-[0_18px_48px_rgba(26,23,20,0.16)]"
         >
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--primary)]">
-            <CheckCircle2 className="w-4 h-4 text-white" />
+          <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${toastNotification.failed ? 'bg-rose-600' : 'bg-[var(--primary)]'}`}>
+            {toastNotification.failed ? <AlertTriangle className="w-4 h-4 text-white" /> : <CheckCircle2 className="w-4 h-4 text-white" />}
           </div>
           <div className="min-w-0">
-            <p className="text-xs font-bold text-[var(--text-primary)]">{toastNotification.title}</p>
-            <p className="text-[11px] font-medium text-[var(--text-secondary)]">{toastNotification.message}</p>
+            <p className="text-[13px] font-bold text-[var(--text-primary)]">{toastNotification.title}</p>
+            <p className="text-[12px] font-medium text-[var(--text-secondary)]">{toastNotification.message}</p>
           </div>
         </div>
       )}
@@ -3294,7 +3356,7 @@ export default function App() {
               selfOrderSound={profile.soundCustomerOrder}
               overdueMinutes={profile.orderTimeLimitMinutes || 5}
               onUpdateOrderStatus={handleUpdateOrderStatus}
-              onPrintKitchenTicket={(ord) => void printKitchenTicket(ord)}
+              onPrintKitchenTicket={(ord, station) => void printKitchenTicket(ord, station)}
             />
           )}
 
@@ -3408,7 +3470,15 @@ export default function App() {
                 return listCloudOrdersForShiftAudit(currentBranch.id, shift.id);
               }}
               onReprintZReport={async (shift) => {
-                await printZReport(shift, branchOrders);
+                // Shift lama tidak ada di layar kasir; tanpa rincian ini QRIS/debit tercetak nol.
+                const shiftOrdersToPrint = cloudReadiness.supabase
+                  ? await listCloudOrdersForShiftAudit(currentBranch.id, shift.id).catch(() => null)
+                  : branchOrders;
+                if (!shiftOrdersToPrint) {
+                  showPushToast('Cetak Z-Report Gagal', 'Rincian shift belum bisa dimuat. Periksa internet lalu coba lagi.');
+                  return;
+                }
+                await printZReport(shift, shiftOrdersToPrint);
               }}
               onAddExpenseIncome={(rec) => {
                 if (!cloudReadiness.supabase) {
@@ -3418,7 +3488,10 @@ export default function App() {
                   return;
                 }
                 void saveCloudExpenseRecord(currentBranch.id, rec)
-                  .then((saved) => setExpenseRecords((current) => [saved, ...current.filter((item) => item.id !== saved.id)]))
+                  .then((saved) => {
+                    setExpenseRecords((current) => [saved, ...current.filter((item) => item.id !== saved.id)]);
+                    void refreshActiveShift().catch(() => undefined);
+                  })
                   .catch((error) => showPushToast('Catatan Kas Gagal Disimpan', error instanceof Error ? error.message : 'Pengeluaran/pemasukan gagal disimpan.'));
               }}
               onRefreshShift={async () => {
@@ -3426,8 +3499,7 @@ export default function App() {
                   setCurrentShift(DBStorage.getCurrentShift(currentBranch.id));
                   return;
                 }
-                const cloudShift = await getCloudActiveShift(currentBranch.id);
-                setCurrentShift(cloudShift || createInactiveShift(currentBranch.id));
+                await refreshActiveShift();
               }}
               onCloseShift={async (notes, actualCash, expectedCash, shouldPrintZReport) => {
                 // Snapshot shift and all data BEFORE any async operation

@@ -1,3 +1,4 @@
+import { jakartaDateKey } from '../../utils/jakartaDate';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen, Plus, Trash2, Scale, TrendingUp, Wallet, Layers, Loader2, CalendarDays,
@@ -33,8 +34,8 @@ interface DraftLine {
 }
 
 const rp = (n: number) => `Rp ${Math.round(n).toLocaleString('id-ID')}`;
-const todayKey = () => new Date().toISOString().slice(0, 10);
-const currentMonth = () => new Date().toISOString().slice(0, 7);
+const todayKey = () => jakartaDateKey();
+const currentMonth = () => jakartaDateKey().slice(0, 7);
 const emptyLine = (): DraftLine => ({ code: '', debit: 0, credit: 0, memo: '' });
 
 const TYPE_LABEL: Record<Account['type'], string> = {
@@ -208,15 +209,15 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
   // Rentang tanggal BERSAMA untuk semua tab. Bekerja pada data bulan yang sudah
   // dimuat, jadi berganti rentang tidak menembak jaringan sama sekali.
   const [range, setRange] = useState<'MONTH' | 'WEEK' | 'DAY'>('MONTH');
-  const [pickedDate, setPickedDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [pickedDate, setPickedDate] = useState(todayKey);
   const dateRange = useMemo<BalanceRange | undefined>(() => {
     if (range === 'MONTH') return undefined;
     if (range === 'DAY') return { from: pickedDate, to: pickedDate };
     // Tujuh hari mundur dari tanggal yang dipilih, bukan minggu kalender: lebih
     // sesuai cara pemilik menelusuri buku harian.
-    const end = new Date(`${pickedDate}T00:00:00`);
+    const end = new Date(`${pickedDate}T00:00:00Z`);
     const start = new Date(end);
-    start.setDate(start.getDate() - 6);
+    start.setUTCDate(start.getUTCDate() - 6);
     return { from: start.toISOString().slice(0, 10), to: pickedDate };
   }, [range, pickedDate]);
   const balances = useMemo(() => (data ? computeBalances(data, dateRange) : []), [data, dateRange]);

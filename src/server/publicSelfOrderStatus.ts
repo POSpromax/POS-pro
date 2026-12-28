@@ -50,14 +50,15 @@ export async function getPublicSelfOrderStatus(
     return { status: 400, data: { error: 'Outlet tidak valid' } };
   }
 
-  const { data: branch } = await admin
+  const { data: branch, error: branchError } = await admin
     .from('branches')
     .select('id,is_active')
     .eq('id', resolvedBranchId)
     .maybeSingle();
+  if (branchError) throw branchError;
   if (!branch?.is_active) return { status: 404, data: { error: 'Outlet tidak tersedia' } };
 
-  const [{ data: tables }, { data: activeShift }, { data: menus }, { data: unavailableOptions }] = await Promise.all([
+  const [tablesResult, shiftResult, menusResult, { data: unavailableOptions }] = await Promise.all([
     admin
       .from('restaurant_tables')
       .select('id,number,capacity,status,self_order_enabled,active_order_id')
@@ -81,6 +82,13 @@ export async function getPublicSelfOrderStatus(
       .eq('condiment_groups.branch_id', resolvedBranchId)
       .eq('is_available', false),
   ]);
+  // Gangguan database tidak boleh terbaca sebagai "kasir tutup"; klien
+  // mempertahankan status terakhirnya bila endpoint ini gagal.
+  const failed = tablesResult.error || shiftResult.error || menusResult.error;
+  if (failed) throw failed;
+  const tables = tablesResult.data;
+  const activeShift = shiftResult.data;
+  const menus = menusResult.data;
 
   const businessEnabledMenus = (menus || []).filter((menu) => menu.is_available !== false);
   const menuIds = businessEnabledMenus.map((menu) => menu.id);
@@ -139,9 +147,8 @@ export async function getPublicSelfOrderStatus(
         id: table.id,
         number: table.number,
         capacity: table.capacity,
-        status: table.status,
+        status: table.active_order_id ? 'OCCUPIED' : table.status,
         isSelfOrderEnabled: table.self_order_enabled,
-        activeOrderId: table.active_order_id || undefined,
         branchId: resolvedBranchId,
       })),
       serverTime: new Date().toISOString(),

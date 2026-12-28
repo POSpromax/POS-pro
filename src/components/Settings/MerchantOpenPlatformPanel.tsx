@@ -606,7 +606,8 @@ export const MerchantOpenPlatformPanel: React.FC<MerchantOpenPlatformPanelProps>
             </label>
           </div>
 
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 pt-1">
+          <p className="pt-1 text-[12px] font-semibold text-amber-800">Tiga saklar ini baru tersimpan sebagai pilihan. Fungsinya belum berjalan.</p>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 text-xs font-bold text-slate-700 cursor-pointer">
               <input
                 type="checkbox"

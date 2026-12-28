@@ -273,6 +273,21 @@ async function readOrders(
     if (recentError || openError) throw recentError || openError;
     const unique = new Map<string, OrderReadRow>();
     [...(openLifecycle || []), ...(recent || [])].forEach((row) => unique.set(row.id, row));
+    // Riwayat kasir harus sama dengan Riwayat Shift: order shift berjalan yang
+    // lebih tua dari 150 terbaru (shift ramai, bill lama baru lunas) ikut dimuat.
+    if (recent && recent.length >= 150) {
+      const { data: shift } = await admin.from('cashier_shifts').select('id')
+        .eq('branch_id', branchId).in('status', ['OPEN', 'HANDOVER'])
+        .order('opened_at', { ascending: false }).limit(1).maybeSingle();
+      if (shift?.id) {
+        const { data: olderInShift, error: shiftError } = await query()
+          .or(`paid_shift_id.eq.${shift.id},completed_shift_id.eq.${shift.id}`)
+          .lt('created_at', recent[recent.length - 1].created_at)
+          .order('created_at', { ascending: false });
+        if (shiftError) throw shiftError;
+        (olderInShift || []).forEach((row) => unique.set(row.id, row));
+      }
+    }
     rows = [...unique.values()].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
   }
   return rows.map((row) => mapOrder(row, summary ? [] : (row.order_items || [])));
@@ -318,7 +333,12 @@ export async function handleOrderRequest(
     const auditShiftId = typeof payload.shiftId === 'string' ? payload.shiftId : undefined;
     if (auditShiftId && !UUID_PATTERN.test(auditShiftId)) return fail(400, 'ID shift tidak valid');
     if (auditShiftId && !['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(actor?.role || '')) {
-      return fail(403, 'Role tidak memiliki akses audit shift');
+      // Kasir boleh membuka rincian shift yang ia buka/tutup, sama seperti daftarnya.
+      const { data: ownShift } = actor?.role === 'KASIR'
+        ? await admin.from('cashier_shifts').select('id').eq('id', auditShiftId).eq('branch_id', branchId)
+          .or(`opened_by.eq.${actor.id},closed_by.eq.${actor.id}`).maybeSingle()
+        : { data: null };
+      if (!ownShift) return fail(403, 'Role tidak memiliki akses audit shift');
     }
     const reportRangeRequested = typeof payload.from === 'string' || typeof payload.to === 'string';
     const from = typeof payload.from === 'string' ? new Date(payload.from) : null;
@@ -337,6 +357,11 @@ export async function handleOrderRequest(
         offset: reportPage * reportPageSize,
         limit: reportPageSize,
       } : undefined, auditShiftId, orderIds);
+      if (!actor && orders[0]) {
+        // HP tamu tidak memerlukan identitas kasir dan shift.
+        const { cashierName: _cashier, shiftId: _shift, createdShiftId: _created, paidShiftId: _paid, completedShiftId: _completed, ...publicOrder } = orders[0];
+        return { status: 200, data: publicOrder };
+      }
       return { status: 200, data: orderId ? (orders[0] || null) : orders };
     } catch {
       return fail(500, 'Pesanan tidak dapat dimuat');
@@ -377,13 +402,19 @@ export async function handleOrderRequest(
       // Bila order tersimpan dibayar sebagai Online Merchant (Grab/Shopee/Gojek),
       // pastikan order_type = TAKE_AWAY (agar stok kemasan ikut dipotong oleh
       // deduct_order_inventory) dan metadata merchant tersimpan sebelum finalisasi.
+      let expectedTotal = typeof payload.expectedTotal === 'number' && Number.isFinite(payload.expectedTotal)
+        ? Math.round(payload.expectedTotal)
+        : null;
+      const orderChanged = () => fail(409, 'Isi pesanan baru saja berubah. Periksa totalnya lalu tekan Bayar lagi.');
       if (payMerchant) {
-        const { data: preOrder } = await admin.from('orders')
+        const { data: preOrder, error: preOrderError } = await admin.from('orders')
           .select('payment_status,notes,total_amount')
           .eq('id', payload.orderId)
           .eq('branch_id', branchId)
           .maybeSingle();
+        if (preOrderError) return fail(500, 'Pesanan gagal dibaca. Coba lagi.');
         if (preOrder && preOrder.payment_status !== 'PAID') {
+          if (expectedTotal !== null && expectedTotal !== Number(preOrder.total_amount)) return orderChanged();
           let prevMeta: Record<string, unknown> = {};
           try { prevMeta = typeof preOrder.notes === 'string' ? JSON.parse(preOrder.notes) : {}; } catch { prevMeta = {}; }
           const grossOverride = Math.floor(Number(payload.merchantGrossTotal) || 0);
@@ -395,12 +426,14 @@ export async function handleOrderRequest(
             ...(payload.merchantOrderCode ? { merchantOrderCode: String(payload.merchantOrderCode).trim().slice(0, 60) } : {}),
             ...(grossOverride > 0 ? { merchantGrossTotal: grossOverride } : {}),
           };
-          await admin.from('orders').update({
+          if (expectedTotal !== null && grossOverride > 0) expectedTotal = grossOverride;
+          const { error: merchantError } = await admin.from('orders').update({
             order_type: 'TAKE_AWAY',
             table_id: null,
             notes: JSON.stringify(nextMeta),
             ...(grossOverride > 0 ? { total_amount: grossOverride } : {}),
           }).eq('id', payload.orderId).eq('branch_id', branchId).neq('payment_status', 'PAID');
+          if (merchantError) return fail(500, 'Data pesanan online gagal disimpan. Pembayaran belum diproses.');
         }
       }
 
@@ -418,6 +451,7 @@ export async function handleOrderRequest(
           p_paid_amount: paidAmount,
           p_paid_shift_id: payload.paidShiftId,
           p_cashier_user_id: actor.id,
+          p_expected_total: expectedTotal,
         },
       );
 
@@ -426,6 +460,7 @@ export async function handleOrderRequest(
       }
 
       if (!paymentResult?.success) {
+        if (paymentResult?.error === 'ORDER_CHANGED') return orderChanged();
         const errorMsg = paymentResult?.error || 'Pembayaran pesanan gagal diproses';
         return fail(400, errorMsg);
       }
@@ -514,60 +549,28 @@ export async function handleOrderRequest(
       return { status: 200, data: { success: true } };
     }
 
-    const { data: currentOrder, error: currentOrderError } = await admin.from('orders')
-      .select('status,payment_status')
-      .eq('id', payload.orderId)
-      .eq('branch_id', branchId)
-      .maybeSingle();
-    if (currentOrderError || !currentOrder) return fail(404, 'Pesanan tidak ditemukan');
-
-    // Pembayaran tidak boleh membekukan proses dapur: order yang dibayar di
-    // awal masih boleh maju NEW -> COOKING -> READY -> COMPLETED. Namun order
-    // lunas yang sudah COMPLETED adalah final dan tidak boleh dibuka kembali.
-    if (currentOrder.payment_status === 'PAID' && currentOrder.status === 'COMPLETED') {
-      if (payload.status === 'COMPLETED') return { status: 200, data: { success: true } };
-      return fail(409, 'Pesanan lunas yang sudah selesai tidak dapat dibuka atau diubah kembali');
+    // Item yang terlihat di layar koki. Filter stasiun hanya menyelesaikan bagiannya,
+    // dan tambahan tamu yang belum tampil tidak ikut ditandai selesai.
+    const itemIds = Array.isArray(payload.itemIds)
+      ? payload.itemIds.map(String).filter((id: string) => UUID_PATTERN.test(id)).slice(0, 200)
+      : [];
+    const { data: progress, error: progressError } = await admin.rpc('set_kitchen_progress', {
+      p_order_id: payload.orderId,
+      p_branch_id: branchId,
+      p_status: payload.status,
+      p_item_ids: itemIds.length ? itemIds : null,
+      p_shift_id: UUID_PATTERN.test(String(payload.shiftId || '')) ? String(payload.shiftId) : null,
+    });
+    if (progressError) {
+      const message = String(progressError.message || '');
+      if (message.includes('KITCHEN_NOT_FOUND')) return fail(404, 'Pesanan tidak ditemukan');
+      if (message.includes('KITCHEN_CANCELLED')) return fail(409, 'Pesanan yang dibatalkan tidak dapat diubah');
+      if (message.includes('KITCHEN_FINAL')) return fail(409, 'Pesanan lunas yang sudah selesai tidak dapat dibuka kembali');
+      if (message.includes('KITCHEN_ITEMS_CHANGED')) return fail(409, 'Isi pesanan baru saja berubah. Periksa tiketnya lalu tekan lagi.');
+      if (message.includes('KITCHEN_INVALID_STATUS')) return fail(400, 'Status pesanan tidak valid');
+      return fail(500, 'Status pesanan gagal diperbarui');
     }
-    if (currentOrder.status === 'CANCELLED') {
-      return fail(409, 'Pesanan yang dibatalkan tidak dapat diubah');
-    }
-    if (currentOrder.payment_status === 'PAID') {
-      const progressRank: Record<string, number> = { NEW: 0, ACCEPTED: 0, COOKING: 1, READY: 2, COMPLETED: 3 };
-      if ((progressRank[payload.status] ?? -1) < (progressRank[currentOrder.status] ?? -1)) {
-        return fail(409, 'Status pesanan lunas hanya dapat bergerak maju sampai selesai');
-      }
-    }
-
-    const completedShiftId = UUID_PATTERN.test(String(payload.shiftId || '')) ? String(payload.shiftId) : null;
-    let updateResult = await admin.from('orders').update({
-      status: payload.status,
-      ...(payload.status === 'COMPLETED' && completedShiftId ? { completed_shift_id: completedShiftId } : {}),
-    }).eq('id', payload.orderId).eq('branch_id', branchId).select('table_id,payment_status,status').maybeSingle();
-    // Kompatibilitas singkat selama migrasi attribution belum diterapkan.
-    if (updateResult.error && payload.status === 'COMPLETED' && completedShiftId) {
-      updateResult = await admin.from('orders').update({ status: payload.status })
-        .eq('id', payload.orderId).eq('branch_id', branchId).select('table_id,payment_status,status').maybeSingle();
-    }
-    const { data: updated, error } = updateResult;
-    if (error || !updated) return fail(500, 'Status pesanan gagal diperbarui');
-    if (payload.status === 'COOKING') {
-      await admin.from('order_items').update({ kitchen_status: 'PREPARING' }).eq('order_id', payload.orderId).eq('kitchen_status', 'PENDING');
-    } else if (payload.status === 'READY' || payload.status === 'COMPLETED') {
-      await admin.from('order_items').update({ kitchen_status: 'DONE' }).eq('order_id', payload.orderId).neq('kitchen_status', 'DONE');
-    }
-
-    // Cadangan bila trigger orders_finalize_paid_table_state belum terpasang.
-    if (updated.table_id) {
-      await syncTableForOrder(
-        admin,
-        branchId,
-        updated.table_id,
-        payload.orderId,
-        isBillSettled(updated.status, updated.payment_status),
-      );
-    }
-
-    return { status: 200, data: { success: true } };
+    return { status: 200, data: { success: true, ...(progress as object) } };
   }
 
   const input = payload.order;
@@ -631,6 +634,14 @@ export async function handleOrderRequest(
     if (source === 'POS' && existingOrder?.status === 'CANCELLED') {
       return fail(409, 'Pesanan yang dibatalkan tidak dapat diubah');
     }
+  }
+  // Tablet yang baru bangun bisa masih memegang shift yang sudah ditutup; uangnya
+  // akan masuk ke shift lama dan laci shift berjalan jadi tidak cocok.
+  if (source === 'POS' && UUID_PATTERN.test(String(input.shiftId || ''))) {
+    const { data: activeShift, error: shiftError } = await admin.from('cashier_shifts').select('id')
+      .eq('id', input.shiftId).eq('branch_id', branchId).in('status', ['OPEN', 'HANDOVER']).maybeSingle();
+    if (shiftError) return fail(500, 'Status shift gagal diperiksa. Coba lagi.');
+    if (!activeShift) return fail(409, 'Shift sudah berganti. Shift dimuat ulang, silakan coba lagi.');
   }
   const appendToOrderId = source === 'SELF_ORDER' && UUID_PATTERN.test(String(input.appendToOrderId || ''))
     ? String(input.appendToOrderId)
@@ -1032,6 +1043,10 @@ export async function handleOrderRequest(
     change_amount: change,
     shift_id: input.shiftId ? String(input.shiftId).slice(0, 100) : (selfOrderShiftId || null),
     cashier_name: actor?.name || 'Self Order',
+    // Item yang dilihat kasir saat membuka bill; RPC menolak bila sudah berubah.
+    ...(source === 'POS' && existingOrderId && Array.isArray(input.expectedItemIds)
+      ? { expected_item_ids: input.expectedItemIds.map(String).slice(0, 200) }
+      : {}),
   };
 
   // Kunci idempotensi ditetapkan RPC dari order_id, supaya bill yang diedit
@@ -1090,6 +1105,12 @@ export async function handleOrderRequest(
     if (source === 'SELF_ORDER' && errMsg.includes('SELF_ORDER_ALREADY_CLOSED')) {
       return fail(409, 'Tagihan meja ini sudah lunas atau ditutup. Silakan buat pesanan baru.');
     }
+    if (errMsg.includes('ORDER_CHANGED')) {
+      return fail(409, 'Isi pesanan baru saja berubah. Periksa tambahannya lalu coba lagi.');
+    }
+    if (errMsg.includes('ORDER_LOCKED')) {
+      return fail(409, 'Pesanan ini sudah lunas atau dibatalkan dari perangkat lain.');
+    }
     if (errMsg.includes('INSUFFICIENT_RESERVED_STOCK:')) {
       const materialOrMenu = errMsg.split('INSUFFICIENT_RESERVED_STOCK:')[1]?.split('\n')[0]?.trim() || 'menu';
       return fail(409, `Stok ${materialOrMenu} baru saja habis dipesan meja lain.`);
@@ -1110,11 +1131,11 @@ export async function handleOrderRequest(
     }
   }
 
-  const [{ data: savedRow }, { data: savedItems }] = await Promise.all([
+  const [{ data: savedRow }, { data: savedItems, error: savedItemsError }] = await Promise.all([
     admin.from('orders').select(ORDER_READ_FIELDS).eq('id', savedOrderId).single(),
     admin.from('order_items').select(ORDER_ITEM_READ_FIELDS).eq('order_id', savedOrderId).order('created_at'),
   ]);
-  if (!savedRow) return fail(500, 'Pesanan gagal dibaca setelah disimpan');
+  if (!savedRow || savedItemsError) return fail(500, 'Pesanan gagal dibaca setelah disimpan');
 
   const hydratedItems = (savedItems || []).map((item) => ({
     ...item,

@@ -572,7 +572,10 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
 .kds-comfort article .bg-slate-100\/95 { background: #232833 !important; }
 .kds-comfort article .text-slate-400 { color: #8b94a5 !important; }
 .kds-comfort article .bg-amber-50 { background: #3a2a0e !important; }
-.kds-comfort article .text-amber-700 { color: #fcd34d !important; }
+.kds-comfort article .text-amber-700,
+.kds-comfort article .text-amber-800 { color: #fcd34d !important; }
+.kds-comfort .text-\[var\(--text-primary\)\] { color: #f2f4f8 !important; }
+.kds-comfort article .text-\[var\(--text-tertiary\)\] { color: #aab2c0 !important; }
 .kds-comfort article .border-amber-200 { border-color: #7c5a12 !important; }
 /* Kartu kosong / filter kosong ikut gelap. */
 .kds-comfort .ui-card { background: #181b21; border-color: #353b47; color: #e9ecf2; }

@@ -290,8 +290,8 @@ async function startServer() {
       // Katalog publik sama untuk SEMUA pelanggan di satu outlet dan jarang
       // berubah. Tanpa cache, tiap perangkat yang memindai QR menarik ulang
       // katalog langsung dari Supabase.
-      res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
       const result = await getPublicCatalog(String(req.query.branchId || ''), getSupabaseAdmin(), String(req.query.tenantId || '') || undefined, String(req.query.branchCode || '') || undefined);
+      if (result.status === 200) res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
       res.status(result.status).json(result.data);
     } catch {
       res.status(503).json({ error: 'Katalog self-order belum tersedia' });
@@ -307,12 +307,12 @@ async function startServer() {
       // berbagi satu hasil dan hanya menyisakan 4 panggilan per menit per outlet.
       // Keterlambatan 15 detik aman: klaim meja dan stok tetap divalidasi atomik
       // saat POST order, bukan bergantung pada polling ini.
-      res.setHeader('Cache-Control', 'public, max-age=3, s-maxage=5, stale-while-revalidate=10');
       const result = await getPublicSelfOrderStatus(
         String(req.query.branchId || ''),
         getSupabaseAdmin(),
         String(req.query.branchCode || '') || undefined,
       );
+      if (result.status === 200) res.setHeader('Cache-Control', 'public, max-age=3, s-maxage=5, stale-while-revalidate=10');
       res.status(result.status).json(result.data);
     } catch {
       res.status(503).json({ error: 'Status self-order belum tersedia' });

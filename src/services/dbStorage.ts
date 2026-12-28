@@ -1,3 +1,4 @@
+import { applyKitchenProgress } from '../utils/orderSync';
 import {
   Order,
   MenuItem,
@@ -411,11 +412,11 @@ export class DBStorage {
     return newOrder;
   }
 
-  static updateOrderStatus(orderId: string, status: Order['status']): Order | null {
+  static updateOrderStatus(orderId: string, status: Order['status'], itemIds?: string[]): Order | null {
     const orders = this.getOrders();
     const order = orders.find((o) => o.id === orderId);
     if (order) {
-      order.status = status;
+      Object.assign(order, applyKitchenProgress(order, status, itemIds));
       setStoredItem(STORAGE_KEYS.ORDERS, orders);
       return order;
     }

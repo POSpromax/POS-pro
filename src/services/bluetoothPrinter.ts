@@ -70,6 +70,12 @@ const bytesToBase64 = (bytes: Uint8Array): string => {
 
 const wait = (milliseconds: number) => new Promise((resolve) => window.setTimeout(resolve, milliseconds));
 
+/** Bagian dapur yang dicetak; item di luar daftar ini tidak ikut ke tiket. */
+export interface KitchenTicketStation {
+  label: string;
+  itemIds: Set<string>;
+}
+
 export class BluetoothPrinterService {
   private static device: any = null;
   private static gattServer: any = null;
@@ -345,8 +351,8 @@ export class BluetoothPrinterService {
     return this.enqueuePrint(() => this.performPrint(this.generateReceiptBytes(order, profile, config), config));
   }
 
-  static async printKitchenTicket(order: Order, profile: RestaurantProfile, config: PrinterConfig, condimentGroups: CondimentGroup[] = [], menuItems: MenuItem[] = [], addedItemIds?: Set<string>): Promise<{ success: boolean; error?: string }> {
-    return this.enqueuePrint(() => this.performPrint(this.generateKitchenTicketBytes(order, profile, config, condimentGroups, menuItems, addedItemIds), config));
+  static async printKitchenTicket(order: Order, profile: RestaurantProfile, config: PrinterConfig, condimentGroups: CondimentGroup[] = [], menuItems: MenuItem[] = [], addedItemIds?: Set<string>, station?: KitchenTicketStation): Promise<{ success: boolean; error?: string }> {
+    return this.enqueuePrint(() => this.performPrint(this.generateKitchenTicketBytes(order, profile, config, condimentGroups, menuItems, addedItemIds, station), config));
   }
 
   static async printZReport(report: ZReportData, profile: RestaurantProfile, config: PrinterConfig): Promise<{ success: boolean; error?: string }> {
@@ -438,7 +444,10 @@ export class BluetoothPrinterService {
       text += `\x1D\x21\x11\x1B\x45\x01${takeAway.all ? 'TAKE AWAY' : 'ADA TAKE AWAY'}\n\x1B\x45\x00\x1D\x21\x00`;
       if (!takeAway.all) text += centerText(`${takeAway.quantity} porsi dibungkus`);
     }
+    // Tagihan sebelum bayar jangan sampai dikira bukti lunas.
+    const isUnpaid = order.paymentStatus !== 'PAID';
     text += centerText(profile.name.toUpperCase());
+    if (isUnpaid) text += `\x1B\x45\x01${centerText('TAGIHAN - BELUM LUNAS')}\x1B\x45\x00`;
     text += centerText(`NOTA ${order.orderNumber}`);
     if (profile.phone) text += centerText(`Telp: ${profile.phone}`);
     text += separator;
@@ -468,8 +477,8 @@ export class BluetoothPrinterService {
     if (order.discount > 0) text += justifyText('DISKON', `-Rp ${order.discount.toLocaleString('id-ID')}`);
     text += separator;
     text += justifyText(ordMerchant ? 'KOTOR MERCHANT' : 'TOTAL', `Rp ${order.total.toLocaleString('id-ID')}`);
-    text += justifyText('METODE', formatPaymentMethodLabel(order.paymentMethod, order.merchantChannel));
-    if (!ordMerchant && order.paymentMethod === 'CASH' && order.cashPaid) {
+    if (!isUnpaid) text += justifyText('METODE', formatPaymentMethodLabel(order.paymentMethod, order.merchantChannel));
+    if (!isUnpaid && !ordMerchant && order.paymentMethod === 'CASH' && order.cashPaid) {
       text += justifyText('BAYAR (CASH)', `Rp ${order.cashPaid.toLocaleString('id-ID')}`);
       text += justifyText('KEMBALI', `Rp ${(order.change || 0).toLocaleString('id-ID')}`);
     }
@@ -549,7 +558,7 @@ export class BluetoothPrinterService {
    * Kertas dapur hanya memuat informasi yang diperlukan untuk memasak dan
    * mengantar, dengan kuantitas/item dibuat lebih besar agar cepat dipindai.
    */
-  static generateKitchenTicketBytes(order: Order, profile: RestaurantProfile, config: PrinterConfig, condimentGroups: CondimentGroup[] = [], menuItems: MenuItem[] = [], addedItemIds?: Set<string>): Uint8Array {
+  static generateKitchenTicketBytes(order: Order, profile: RestaurantProfile, config: PrinterConfig, condimentGroups: CondimentGroup[] = [], menuItems: MenuItem[] = [], addedItemIds?: Set<string>, station?: KitchenTicketStation): Uint8Array {
     const encoder = new TextEncoder();
     const lineWidth = config.paperSize === '80mm' ? 48 : 32;
     const separator = '-'.repeat(lineWidth) + '\n';
@@ -613,9 +622,16 @@ export class BluetoothPrinterService {
     const sourceLabel = order.source === 'SELF_ORDER' ? 'SELF ORDER' : kitchenMerchant ? 'ONLINE' : 'KASIR';
 
     let text = '\x1B\x40' + FONT_A + LINE_AIRY + '\x1B\x61\x01';
-    // Take away paling atas dan disorot: dulu hanya terselip di catatan item.
     const added = addedItemIds?.size ? order.items.filter((item) => addedItemIds.has(item.id)) : [];
-    const takeAway = summarizeTakeAway(added.length ? { ...order, items: added } : order);
+    const pendingItems = order.items.filter((item) => item.status !== 'DONE');
+    const dueItems = added.length ? added : pendingItems.length > 0 ? pendingItems : order.items;
+    // Dicek sebelum disaring stasiun: tiket minuman saja bukan berarti tambahan.
+    const isAddonTicket = dueItems.length < order.items.length;
+    const atStation = (items: Order['items']) => station ? items.filter((item) => station.itemIds.has(item.id)) : items;
+    const stationItems = atStation(dueItems);
+    const itemsForTicket = stationItems.length ? stationItems : atStation(order.items);
+    // Take away paling atas dan disorot: dulu hanya terselip di catatan item.
+    const takeAway = summarizeTakeAway(added.length || station ? { ...order, items: itemsForTicket } : order);
     if (takeAway.quantity > 0) {
       text += INV_ON + SIZE_2X + BOLD_ON + (takeAway.all ? ' TAKE AWAY ' : ' ADA TAKE AWAY ') + BOLD_OFF + SIZE_NORMAL + INV_OFF + '\n';
       if (!takeAway.all) text += BOLD_ON + wrap(`${takeAway.quantity} porsi dibungkus`) + BOLD_OFF;
@@ -625,6 +641,8 @@ export class BluetoothPrinterService {
       text += SIZE_2X + BOLD_ON + wrap(destination, '', halfWidth) + BOLD_OFF + SIZE_NORMAL;
     }
     text += INV_ON + BOLD_ON + ` ${sourceLabel} ` + BOLD_OFF + INV_OFF + '\n';
+    // Tiket sebagian harus terbaca jelas, supaya tidak dikira seluruh pesanan.
+    if (station) text += BOLD_ON + wrap(`KHUSUS ${station.label}`) + BOLD_OFF;
     text += '\x1B\x61\x00';
     text += wrap(`${orderLabel}  ${dateTime}`);
     if (order.customerName) text += wrap(`Pelanggan: ${order.customerName}`);
@@ -647,9 +665,6 @@ export class BluetoothPrinterService {
       const drinkIndex = CATEGORY_ORDER.indexOf('MINUMAN');
       return drinkIndex >= 0 ? drinkIndex - 0.5 : CATEGORY_ORDER.length;
     };
-    const pendingItems = order.items.filter((item) => item.status !== 'DONE');
-    const itemsForTicket = added.length ? added : pendingItems.length > 0 ? pendingItems : order.items;
-    const isAddonTicket = itemsForTicket.length < order.items.length;
     if (isAddonTicket) {
       text += '\x1B\x61\x01' + INV_ON + SIZE_2X + BOLD_ON + ' TAMBAHAN \n' + BOLD_OFF + SIZE_NORMAL + INV_OFF + '\x1B\x61\x00';
       text += separator;

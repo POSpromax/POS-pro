@@ -3,6 +3,13 @@ import { loadServerUnpaidReservations } from './stockReservation';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+// Hanya yang tampil di halaman tamu. Pengaturan absen (titik GPS), jadwal staf,
+// batas PIN, dan keuangan tidak boleh ikut ke siapa pun yang memegang link QR.
+const PUBLIC_PROFILE_KEY = /^(landing|promoBanner|googleReview|wallpaper)|^(name|tagline|address|phone|instagram|tiktok|logoUrl|weeklyOffNotice)$/;
+const publicProfileFields = (source: unknown): Record<string, unknown> => Object.fromEntries(
+  Object.entries((source || {}) as Record<string, unknown>).filter(([key]) => PUBLIC_PROFILE_KEY.test(key)),
+);
+
 export async function getPublicCatalog(branchId: string, admin: SupabaseClient, tenantId?: string, branchRouteCode?: string) {
   const normalizedRouteCode = String(branchRouteCode || '').trim();
   if (!UUID_PATTERN.test(branchId) && !/^\d{2,4}$/.test(normalizedRouteCode)) return { status: 400, data: { error: 'Outlet tidak valid' } };
@@ -20,9 +27,10 @@ export async function getPublicCatalog(branchId: string, admin: SupabaseClient, 
     ? branchQuery.eq('id', resolvedBranchId)
     : branchQuery.ilike('code', `%-${normalizedRouteCode}`);
   if (tenantId) branchQuery = branchQuery.eq('tenant_id', tenantId);
-  const { data: branch } = await branchQuery.eq('is_active', true).limit(1).maybeSingle();
+  const { data: branch, error: branchError } = await branchQuery.eq('is_active', true).limit(1).maybeSingle();
+  if (branchError) throw branchError;
   if (!branch?.is_active) return { status: 404, data: { error: 'Outlet tidak tersedia' } };
-  const [{ data: menus }, { data: tables }, { data: groups }, { data: config }, { data: branchConfig }, { data: activeShift }] = await Promise.all([
+  const results = await Promise.all([
     admin.from('menu_items').select('id,name,category,price,image_url,description,stock_count,sort_order').eq('branch_id', branch.id).eq('is_available', true).order('sort_order'),
     admin.from('restaurant_tables').select('id,number,capacity,status,self_order_enabled,active_order_id').eq('branch_id', branch.id).order('number'),
     admin.from('condiment_groups').select('*, condiment_options(*)').eq('branch_id', branch.id).eq('is_active', true).order('sort_order'),
@@ -30,6 +38,10 @@ export async function getPublicCatalog(branchId: string, admin: SupabaseClient, 
     admin.from('branch_operational_config').select('self_order_base_url,profile_overrides,condiment_scopes').eq('branch_id', branch.id).maybeSingle(),
     admin.from('cashier_shifts').select('id,status,opened_at').eq('branch_id', branch.id).in('status', ['OPEN', 'HANDOVER']).order('opened_at', { ascending: false }).limit(1).maybeSingle(),
   ]);
+  // Gangguan database tidak boleh terbaca sebagai "menu kosong" atau "kasir tutup".
+  const failed = results.find((result) => result.error);
+  if (failed) throw failed.error;
+  const [{ data: menus }, { data: tables }, { data: groups }, { data: config }, { data: branchConfig }, { data: activeShift }] = results;
   const scopes = (branchConfig?.condiment_scopes || (config?.kds_config as any)?.condimentScopes || {}) as Record<string, {
     targetProductIds?: string[];
     targetProductNames?: string[];
@@ -49,14 +61,10 @@ export async function getPublicCatalog(branchId: string, admin: SupabaseClient, 
     instagram: config.instagram || '',
     tiktok: config.tiktok || '',
     logoUrl: config.logo_url || '',
-    ...((config.landing_page || {}) as Record<string, unknown>),
-    ...((config.kds_config || {}) as Record<string, unknown>),
-    ...((config.shift_config || {}) as Record<string, unknown>),
-    ...((config.attendance_config || {}) as Record<string, unknown>),
-    ...((config.finance_config || {}) as Record<string, unknown>),
+    ...publicProfileFields(config.landing_page),
   } : null;
   const publicProfile = tenantProfile
-    ? { ...tenantProfile, ...((branchConfig?.profile_overrides || {}) as Record<string, unknown>), isSelfOrderEnabled: true }
+    ? { ...tenantProfile, ...publicProfileFields(branchConfig?.profile_overrides), isSelfOrderEnabled: true }
     : null;
   const menuIds = (menus || []).map((row) => row.id);
   const [{ data: ingredientRows }, unpaidReservation] = await Promise.all([
@@ -109,7 +117,7 @@ export async function getPublicCatalog(branchId: string, admin: SupabaseClient, 
         selfOrderEnabled: true,
         selfOrderBaseUrl: branchConfig?.self_order_base_url || '',
         publicOrderSlug: normalizedRouteCode || '',
-        profileOverrides: branchConfig?.profile_overrides || {},
+        profileOverrides: publicProfileFields(branchConfig?.profile_overrides),
       },
       isShiftActive: Boolean(activeShift?.id),
       profile: publicProfile,
@@ -121,9 +129,9 @@ export async function getPublicCatalog(branchId: string, admin: SupabaseClient, 
         id: row.id,
         number: row.number,
         capacity: row.capacity,
-        status: row.status,
+        // ID order tidak dikirim: dengannya orang luar bisa membaca nama dan isi pesanan.
+        status: row.active_order_id ? 'OCCUPIED' : row.status,
         isSelfOrderEnabled: row.self_order_enabled,
-        activeOrderId: row.active_order_id || undefined,
         branchId: branch.id,
       })),
       condimentGroups: (groups || []).map((row) => ({

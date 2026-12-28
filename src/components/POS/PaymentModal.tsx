@@ -63,7 +63,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     ? (parsedMerchantGross > 0 ? parsedMerchantGross : (order.total || menuCalcTotal))
     : (order.total || 0);
   const changeAmount = Math.max(0, cashPaid - totalAmount);
-  const canProcessPayment = (paymentMethod !== 'CASH' || cashPaid >= totalAmount) && !isSubmitting;
+  // Salah ketik nol berlebih (atau barcode terpindai ke kolom ini) tidak boleh tersimpan.
+  const isCashUnreasonable = paymentMethod === 'CASH' && changeAmount > 1_000_000;
+  const canProcessPayment = (paymentMethod !== 'CASH' || (cashPaid >= totalAmount && !isCashUnreasonable)) && !isSubmitting;
 
   const handlePay = async (shouldPrint: boolean) => {
     if (isSubmitting || !canProcessPayment) return;
@@ -121,7 +123,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
           <button
             onClick={onClose}
-            className="absolute top-4 right-4 p-2 text-white/80 hover:text-white hover:bg-white/20 rounded-full transition-colors cursor-pointer"
+            disabled={isSubmitting}
+            aria-label="Tutup"
+            className="absolute top-3 right-3 p-2.5 text-white/80 hover:text-white hover:bg-white/20 rounded-full transition-colors cursor-pointer disabled:opacity-40"
           >
             <X className="w-6 h-6" />
           </button>
@@ -231,9 +235,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                       Rp
                     </span>
                     <input
-                      type="number"
-                      value={cashPaid}
-                      onChange={(e) => setCashPaid(Number(e.target.value))}
+                      type="text"
+                      inputMode="numeric"
+                      aria-label="Uang diterima"
+                      // Sentuhan pertama memilih seluruh angka, jadi kasir langsung mengetik nominal baru.
+                      onFocus={(e) => e.currentTarget.select()}
+                      onClick={(e) => e.currentTarget.select()}
+                      value={cashPaid ? cashPaid.toLocaleString('id-ID') : ''}
+                      onChange={(e) => setCashPaid(Number(e.target.value.replace(/\D/g, '').slice(0, 10)) || 0)}
                       className="ui-input w-full !pl-12 !pr-4 py-3 text-2xl font-bold"
                     />
                   </div>
@@ -267,16 +276,19 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                     Rp {changeAmount.toLocaleString('id-ID')}
                   </span>
                 </div>
+                {(cashPaid < totalAmount || isCashUnreasonable) && (
+                  <p role="alert" className="text-[12px] font-bold text-rose-700">
+                    {isCashUnreasonable ? 'Kembaliannya lebih dari Rp 1.000.000. Periksa lagi uang yang diterima.' : `Uang kurang Rp ${(totalAmount - cashPaid).toLocaleString('id-ID')}`}
+                  </p>
+                )}
               </div>
             )}
 
             {paymentMethod === 'QRIS' && (
               <div className="bg-[var(--surface-secondary)] p-6 rounded-2xl border border-[var(--panel-border)] text-center space-y-2">
-                <div className="w-32 h-32 bg-[var(--surface-card)] p-2 border border-[var(--panel-border)] rounded-2xl mx-auto flex items-center justify-center shadow-sm">
-                  <QrCode className="w-24 h-24 text-[var(--text-primary)]" />
-                </div>
-                <p className="font-bold text-xs text-[var(--text-primary)]">Tampilkan QRIS ke Pelanggan</p>
-                <p className="text-[11px] text-[var(--text-secondary)] font-bold">Dukungan GoPay, OVO, ShopeePay, Dana, BCA, Mandiri</p>
+                <QrCode className="w-12 h-12 text-[var(--primary-text)] mx-auto" />
+                <p className="font-bold text-[13px] text-[var(--text-primary)]">Pelanggan memindai QRIS outlet di meja kasir</p>
+                <p className="text-[12px] text-[var(--text-secondary)] font-semibold">Pastikan uang sudah masuk sebelum menekan Bayar. Sistem tidak memeriksanya otomatis.</p>
               </div>
             )}
 
@@ -406,6 +418,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         <div className="p-4 bg-[var(--surface-secondary)] border-t border-[var(--panel-border)] flex flex-wrap items-center justify-between gap-3 shrink-0">
           <button
             onClick={onClose}
+            disabled={isSubmitting}
             className="ui-button ui-button-secondary px-5 py-3 text-xs flex items-center gap-1.5"
           >
             <X className="w-4 h-4" /> Tutup

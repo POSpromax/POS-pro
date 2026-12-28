@@ -1,3 +1,4 @@
+import { jakartaDateKey } from '../utils/jakartaDate';
 import { resolveHrBranchId } from './hrHome';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { notifyApprovers, notifyUser } from './hrNotifications';
@@ -53,7 +54,7 @@ export interface ScheduleRequestResult {
 const fail = (status: number, error: string): ScheduleRequestResult => ({ status, data: { error } });
 const ok = (data: unknown): ScheduleRequestResult => ({ status: 200, data });
 
-const todayIso = () => new Date().toISOString().slice(0, 10);
+const todayIso = () => jakartaDateKey();
 const addDays = (iso: string, days: number) => {
   const date = new Date(`${iso}T00:00:00Z`);
   date.setUTCDate(date.getUTCDate() + days);

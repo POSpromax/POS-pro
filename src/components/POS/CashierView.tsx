@@ -1,11 +1,12 @@
 import { summarizeTakeAway } from '../../utils/takeAway';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { isGroupApplicable } from '../../utils/condimentUtils';
 import { formatOrderLabel } from '../../utils/orderNumber';
 import { needsStaffAcceptance } from '../../utils/orderIncomingRules';
-import { buildFifoRankMap, formatFifoRank, sortOrdersFifo, sortOrdersNewestFirst } from '../../utils/orderQueue';
+import { buildFifoRankMap, formatFifoRank, shiftOfRecord, sortOrdersFifo, sortOrdersLatestActivity } from '../../utils/orderQueue';
 import { optimizeCloudinaryImage } from '../../utils/imageUrl';
 import { consolidateEquivalentOrderItems } from '../../utils/orderItemIdentity';
+import { hasUnsavedOrderChanges, itemIdsOf, resolveBillSync, sameItemContent } from '../../utils/orderSync';
 import { DISCOUNT_TYPE_LABELS, resolveDiscountType, SELECTABLE_DISCOUNT_TYPES } from '../../utils/discountType';
 import {
   DEFAULT_MERCHANT_CUSTOMER_NAMES,
@@ -28,7 +29,7 @@ import {
   Printer,
   User,
   Hash,
-  ChevronRight,
+  ChevronLeft,
   ChevronDown,
   ChevronUp,
   Filter,
@@ -202,6 +203,34 @@ const POSMenuItemCard: React.FC<{
   );
 };
 
+/**
+ * Keranjang yang ditinggal saat kasir pindah ke Shift, Meja, atau Laporan.
+ * Hanya di memori tab ini (bukan penyimpanan browser), jadi hilang bila dimuat ulang.
+ */
+interface ParkedCart {
+  branchId: string;
+  userId: string;
+  customerName: string;
+  selectedTable: string;
+  orderType: OrderType;
+  merchantChannel?: OnlineMerchantChannel;
+  merchantOrderCode: string;
+  merchantGrossInput: string;
+  cartItems: OrderItem[];
+  discountValue: number;
+  discountType: DiscountType;
+  discountMode: 'PERCENT' | 'AMOUNT';
+  taxValue: number;
+  editingOrderId: string | null;
+  baseOrder: Order | null;
+  requestId: string;
+}
+let parkedCart: ParkedCart | null = null;
+
+let handledTableRequestId = 0;
+
+const normalizeTable = (value?: string) => String(value || '').trim().replace(/^0+(?=\d)/, '').toUpperCase();
+
 interface CashierViewProps {
   menuItems: MenuItem[];
   orders: Order[];
@@ -216,7 +245,8 @@ interface CashierViewProps {
   // Promise<boolean>: true = tersimpan; false = gagal/ditolak. Keranjang hanya
   // dikosongkan setelah true agar input kasir tidak hilang saat server menolak.
   onSaveHoldOrder: (order: Order) => void | Promise<boolean | void>;
-  onVoidOrder?: (orderId: string, reason: string) => void | Promise<void>;
+  /** false = server menolak; jendela void tetap terbuka. */
+  onVoidOrder?: (orderId: string, reason: string) => void | Promise<boolean | void>;
   /** Terima self-order yang masih ditunggu pelanggan. */
   onAcceptOrder?: (order: Order) => void;
   acceptingOrderIds?: string[];
@@ -290,22 +320,33 @@ export const CashierView: React.FC<CashierViewProps> = ({
     return next;
   });
 
-  // Active Order Builder State — Starts with null editing ID for a fresh active order!
-  const [customerName, setCustomerName] = useState<string>('Guest');
-  const [selectedTable, setSelectedTable] = useState<string>('-');
-  const [orderType, setOrderType] = useState<OrderType>('DINE_IN');
-  const [merchantChannel, setMerchantChannel] = useState<OnlineMerchantChannel | undefined>(undefined);
-  const [merchantOrderCode, setMerchantOrderCode] = useState<string>('');
-  const [merchantGrossInput, setMerchantGrossInput] = useState<string>('');
-  const [cartItems, setCartItems] = useState<OrderItem[]>([]);
-  const [discountValue, setDiscountValue] = useState<number>(0);
-  const [discountType, setDiscountType] = useState<DiscountType>('NONE');
+  // Active Order Builder State. Keranjang yang ditinggal pindah tab dilanjutkan.
+  const [parked] = useState(() => (
+    parkedCart && parkedCart.branchId === currentBranch.id && parkedCart.userId === activeUser.id ? parkedCart : null
+  ));
+  const [customerName, setCustomerName] = useState<string>(parked?.customerName ?? 'Guest');
+  const [selectedTable, setSelectedTable] = useState<string>(parked?.selectedTable ?? '-');
+  const [orderType, setOrderType] = useState<OrderType>(parked?.orderType ?? 'DINE_IN');
+  const [merchantChannel, setMerchantChannel] = useState<OnlineMerchantChannel | undefined>(parked?.merchantChannel);
+  const [merchantOrderCode, setMerchantOrderCode] = useState<string>(parked?.merchantOrderCode ?? '');
+  const [merchantGrossInput, setMerchantGrossInput] = useState<string>(parked?.merchantGrossInput ?? '');
+  const [cartItems, setCartItems] = useState<OrderItem[]>(parked?.cartItems ?? []);
+  const [discountValue, setDiscountValue] = useState<number>(parked?.discountValue ?? 0);
+  const [discountType, setDiscountType] = useState<DiscountType>(parked?.discountType ?? 'NONE');
   // Diskon bisa PERSEN (%) atau NOMINAL rupiah. Alasan diskon disimpan eksplisit
   // agar laporan tidak menebak kategori berdasarkan besar potongannya.
-  const [discountMode, setDiscountMode] = useState<'PERCENT' | 'AMOUNT'>('PERCENT');
+  const [discountMode, setDiscountMode] = useState<'PERCENT' | 'AMOUNT'>(parked?.discountMode ?? 'PERCENT');
   const configuredTaxPercent = taxEnabled ? Math.max(0, Math.min(100, Number(taxRatePercent) || 0)) : 0;
-  const [taxValue, setTaxValue] = useState<number>(configuredTaxPercent);
-  const [currentEditingOrderId, setCurrentEditingOrderId] = useState<string | null>(null);
+  const [taxValue, setTaxValue] = useState<number>(parked?.taxValue ?? configuredTaxPercent);
+  const [currentEditingOrderId, setCurrentEditingOrderId] = useState<string | null>(parked?.editingOrderId ?? null);
+  // Versi server yang menjadi dasar keranjang ini; lihat resolveBillSync.
+  const baseOrderRef = useRef<Order | null>(parked?.baseOrder ?? null);
+  const [billNotice, setBillNotice] = useState<{ text: string; conflict: boolean } | null>(null);
+  const [leavePrompt, setLeavePrompt] = useState<{ proceed: () => void } | null>(null);
+  const [isVoiding, setIsVoiding] = useState(false);
+  // Hanya berpengaruh di layar kecil: antrean di bawah 1024px, keranjang di bawah 768px.
+  const [isQueueOpen, setIsQueueOpen] = useState(false);
+  const [isCartOpen, setIsCartOpen] = useState(false);
   const [isVoidModalOpen, setIsVoidModalOpen] = useState(false);
   const [voidReason, setVoidReason] = useState('');
 
@@ -457,6 +498,9 @@ export const CashierView: React.FC<CashierViewProps> = ({
     setDiscountType('NONE');
     setTaxValue(configuredTaxPercent);
     setCurrentEditingOrderId(null);
+    baseOrderRef.current = null;
+    setBillNotice(null);
+    setIsCartOpen(false);
   };
 
   // Setelah pembayaran sukses di App.tsx, kosongkan keranjang agar kasir
@@ -489,11 +533,15 @@ export const CashierView: React.FC<CashierViewProps> = ({
     const target = orders.find((order) => order.id === pendingOpenOrderId);
     if (!target) return;
     setPendingOpenOrderId(null);
-    handleLoadExistingOrder(target);
+    requestLeave(() => handleLoadExistingOrder(target), target.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingOpenOrderId, orders]);
 
-  const handleLoadExistingOrder = (order: Order) => {
+  const handleLoadExistingOrder = (order: Order, isRefresh = false) => {
+    baseOrderRef.current = order;
+    setBillNotice(null);
+    setIsQueueOpen(false);
+    if (!isRefresh) setIsCartOpen(true);
     setCurrentEditingOrderId(order.id);
     setCartItems(consolidateCartItems(order.items || []));
     setCustomerName(order.customerName || 'Guest');
@@ -516,7 +564,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
     setTaxValue(taxableBase > 0 && Number(order.tax || 0) > 0 ? Math.round((Number(order.tax || 0) / taxableBase) * 10000) / 100 : configuredTaxPercent);
     // Saklar Topping TIDAK diubah saat memuat order lama — ini preferensi kasir,
     // bukan properti per-order, supaya tetap stabil.
-    onSelectExistingOrderToEdit(order);
+    if (!isRefresh) onSelectExistingOrderToEdit(order);
   };
 
   // Quick Table is an operational shortcut, not a dead-end modal. If the
@@ -535,13 +583,18 @@ export const CashierView: React.FC<CashierViewProps> = ({
         || String(order.paymentStatus || '').toUpperCase() === 'PAID';
       return !closed && orderTable === normalized;
     });
-    if (existing) {
-      handleLoadExistingOrder(existing);
-      return;
-    }
-    handleClearCart();
-    setOrderType('DINE_IN');
-    setSelectedTable(tableSelectionRequest.tableNumber);
+    // Permintaan lama tidak diulang saat layar kasir dibuka lagi.
+    if (tableSelectionRequest.requestId <= handledTableRequestId) return;
+    handledTableRequestId = tableSelectionRequest.requestId;
+    requestLeave(() => {
+      if (existing) {
+        handleLoadExistingOrder(existing);
+        return;
+      }
+      handleClearCart();
+      setOrderType('DINE_IN');
+      setSelectedTable(tableSelectionRequest.tableNumber);
+    }, existing?.id);
   }, [tableSelectionRequest?.requestId]);
 
   // Condiments Trigger Modal Handler
@@ -604,7 +657,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   // reset yang terlewat akan melebur dua transaksi menjadi satu dan omzet hilang
   // diam-diam. Keranjang kosong adalah satu-satunya penanda bahwa bill sebelumnya
   // benar-benar selesai, dan penanda itu tidak bisa gagal terpanggil.
-  const newOrderRequestIdRef = React.useRef('');
+  const newOrderRequestIdRef = React.useRef(parked?.requestId || '');
   useEffect(() => {
     if (cartItems.length === 0) newOrderRequestIdRef.current = '';
   }, [cartItems.length]);
@@ -634,14 +687,9 @@ export const CashierView: React.FC<CashierViewProps> = ({
   // antrean & riwayat kasir otomatis mulai dari 0 tiap buka shift baru. Riwayat
   // lengkap lintas shift ada di menu Laporan.
   const activeHoldOrders = sortOrdersFifo(orders.filter((o) => !isOrderClosed(o)));
-  const historyShiftOrders = sortOrdersNewestFirst(orders.filter((order) => {
-    if (!isOrderClosed(order)) return false;
-    // completedShiftId hanya terisi lewat penyelesaian dapur. Order yang lunas
-    // tetapi tidak pernah ditandai COMPLETED harus tetap terlihat di riwayat
-    // shift asalnya; tanpa cadangan ini order tersebut hilang dari kedua tab.
-    const shiftOfRecord = order.completedShiftId || order.createdShiftId || order.shiftId;
-    return shiftOfRecord === currentShift.id;
-  }));
+  const historyShiftOrders = sortOrdersLatestActivity(orders.filter(
+    (order) => isOrderClosed(order) && shiftOfRecord(order) === currentShift.id,
+  ));
   const displayedOrders = queueTab === 'ACTIVE' ? activeHoldOrders : historyShiftOrders;
   const activeFifoRanks = buildFifoRankMap(activeHoldOrders);
 
@@ -682,7 +730,71 @@ export const CashierView: React.FC<CashierViewProps> = ({
     createdAt: currentEditingOrder?.createdAt || new Date().toISOString(),
     cashierName: activeUser.name,
     condimentsEnabled: isCondimentsEnabled,
+    expectedItemIds: currentEditingOrderId && baseOrderRef.current ? itemIdsOf(baseOrderRef.current.items) : undefined,
   });
+
+  // Bill yang sedang terbuka berubah di server (tamu menambah dari HP, atau
+  // tablet lain menyimpannya). Jangan pernah menimpa perubahan itu.
+  useEffect(() => {
+    const base = baseOrderRef.current;
+    if (!currentEditingOrder || !base || base.id !== currentEditingOrder.id) return;
+    const sync = resolveBillSync(base, cartItems, hasUnsavedOrderChanges(buildCurrentOrderDraft(), base), currentEditingOrder);
+    if (sync.kind === 'NONE') return;
+    const describe = (items: OrderItem[]) => items.map((item) => `${item.quantity}× ${item.menuName}`).join(', ');
+    if (sync.kind === 'CONFLICT') {
+      setBillNotice({ conflict: true, text: 'Pesanan ini diubah dari perangkat lain. Muat ulang, lalu ulangi perubahan Anda.' });
+      return;
+    }
+    if (sync.kind === 'RELOAD') {
+      handleLoadExistingOrder(currentEditingOrder, true);
+      setBillNotice({ conflict: false, text: sync.added.length ? `Baru ditambahkan: ${describe(sync.added)}` : 'Isi pesanan diperbarui dari server.' });
+      return;
+    }
+    baseOrderRef.current = currentEditingOrder;
+    if (sync.kind === 'MERGE') {
+      setCartItems((prev) => consolidateCartItems([...prev, ...sync.added]));
+      setBillNotice({ conflict: false, text: `Baru ditambahkan: ${describe(sync.added)}. Ubahan Anda tetap ada.` });
+    } else {
+      setBillNotice(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentEditingOrder]);
+
+  // Apakah ada ubahan yang akan hilang? Sengaja tidak membandingkan total agar
+  // pembulatan diskon/pajak tidak memunculkan peringatan palsu.
+  const hasUnsavedWork = () => {
+    if (isPaidOrder) return false;
+    const base = baseOrderRef.current;
+    if (!currentEditingOrderId || !base) return cartItems.length > 0;
+    return !sameItemContent(cartItems, base.items)
+      || (customerName || 'Guest') !== (base.customerName || 'Guest')
+      || (!merchantChannel && normalizeTable(selectedTable).replace('-', '') !== normalizeTable(base.tableNumber).replace('-', ''));
+  };
+  const requestLeave = (proceed: () => void, targetOrderId?: string) => {
+    if ((targetOrderId && targetOrderId === currentEditingOrderId) || !hasUnsavedWork()) proceed();
+    else setLeavePrompt({ proceed });
+  };
+
+  // Simpan keranjang di memori saat layar kasir ditinggal pindah tab.
+  const parkRef = useRef<ParkedCart | null>(null);
+  parkRef.current = cartItems.length > 0 ? {
+    branchId: currentBranch.id, userId: activeUser.id, customerName, selectedTable, orderType, merchantChannel,
+    merchantOrderCode, merchantGrossInput, cartItems, discountValue, discountType, discountMode, taxValue,
+    editingOrderId: currentEditingOrderId, baseOrder: baseOrderRef.current, requestId: newOrderRequestIdRef.current,
+  } : null;
+  useEffect(() => {
+    parkedCart = null;
+    return () => { parkedCart = parkRef.current; };
+  }, []);
+
+  const typedTable = !merchantChannel && orderType === 'DINE_IN' && selectedTable !== '-' ? normalizeTable(selectedTable) : '';
+  const otherBillOnTable = typedTable && !isPaidOrder
+    ? activeHoldOrders.find((order) => order.id !== currentEditingOrderId && normalizeTable(order.tableNumber) === typedTable)
+    : undefined;
+  const tableWarning = !typedTable || isPaidOrder ? ''
+    : tables.length > 0 && !tables.some((table) => normalizeTable(table.number) === typedTable) ? `Meja ${selectedTable} tidak terdaftar`
+    : otherBillOnTable ? `Meja ${selectedTable} masih punya tagihan ${otherBillOnTable.customerName || 'Guest'}` : '';
+  const cartQuantity = cartItems.reduce((sum, item) => sum + item.quantity, 0);
 
   // Gerbang shift: dirender SETELAH semua hook dipanggil (mencegah React #310).
   if (!isShiftActiveForCurrentContext) {
@@ -712,7 +824,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
             merchantChannel,
             onSelectOrderType: isPaidOrder ? () => undefined : handleSelectOrderTypeMode,
             onSelectMerchantChannel: isPaidOrder ? () => undefined : handleSelectMerchantMode,
-            onClearCart: handleClearCart,
+            onClearCart: () => requestLeave(handleClearCart),
             isCondimentsEnabled,
             onToggleCondiments: isPaidOrder ? () => undefined : toggleCondiments
           })
@@ -723,7 +835,8 @@ export const CashierView: React.FC<CashierViewProps> = ({
         <div className="flex flex-1 min-w-0 min-h-0 gap-3">
           
           {/* 1. LEFT PANEL: ANTREAN POS (Active Orders Queue Sidebar matching Emerald Green Mockup) */}
-          <div className="hidden lg:flex w-64 shrink-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
+          {isQueueOpen && <div aria-hidden="true" onClick={() => setIsQueueOpen(false)} className="fixed inset-0 z-[84] bg-slate-950/40 lg:hidden" />}
+          <div className={`${isQueueOpen ? 'fixed inset-y-0 left-0 z-[85] flex w-[88vw] max-w-sm rounded-r-2xl' : 'hidden rounded-2xl'} shrink-0 flex-col overflow-hidden border border-slate-200 bg-white p-3.5 shadow-sm lg:static lg:z-auto lg:flex lg:w-64 lg:rounded-2xl`}>
             {/* Panel Title Header */}
             <div className="flex items-center justify-between gap-2 pb-2">
               <div className="flex items-center gap-2">
@@ -734,8 +847,8 @@ export const CashierView: React.FC<CashierViewProps> = ({
               </div>
               <button
                 type="button"
-                onClick={handleClearCart}
-                className="flex items-center justify-center gap-1 rounded-lg bg-emerald-700 px-2 py-1.5 text-[10px] font-extrabold text-white transition-colors hover:bg-emerald-800"
+                onClick={() => requestLeave(() => { handleClearCart(); setIsQueueOpen(false); })}
+                className="flex min-h-9 items-center justify-center gap-1 rounded-lg bg-emerald-700 px-2 py-1.5 text-[10px] font-extrabold text-white transition-colors hover:bg-emerald-800"
               >
                 <Plus className="h-3 w-3 stroke-[3]" />
                 <span>Order Baru</span>
@@ -815,7 +928,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 return (
                   <div
                     key={order.id}
-                    onClick={() => handleLoadExistingOrder(order)}
+                    onClick={() => requestLeave(() => handleLoadExistingOrder(order), order.id)}
                     className={`group relative rounded-xl border p-2 transition-all cursor-pointer space-y-1 border-l-4 shadow-2xs ${
                       locked ? '' : 'hover:border-[#059669]'
                     } ${isSelected ? 'ring-2 ring-[#047857]/30 border-[#059669]' : ''}`}
@@ -909,7 +1022,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
                             e.stopPropagation();
                             onPrintPreBill(order);
                           }}
-                          className="w-5 h-5 rounded-md border border-[#A7F3D0] bg-white text-[#047857] flex items-center justify-center hover:bg-[#047857] hover:text-white transition-colors cursor-pointer"
+                          className="h-8 w-8 rounded-md border border-[#A7F3D0] bg-white text-[#047857] flex items-center justify-center hover:bg-[#047857] hover:text-white transition-colors cursor-pointer"
                           title="Cetak Struk"
                         >
                           <Printer className="w-3 h-3" style={{ color: '#047857' }} />
@@ -926,6 +1039,10 @@ export const CashierView: React.FC<CashierViewProps> = ({
           <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
             {/* Category Pills Slider matching Mockup */}
             <div className="flex items-center gap-2 overflow-x-auto pb-3 mb-3 border-b border-slate-100 scrollbar-none shrink-0">
+              <button type="button" onClick={() => setIsQueueOpen(true)}
+                className="flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border border-emerald-700 bg-white px-3.5 text-xs font-extrabold text-emerald-800 lg:hidden">
+                <FileText className="h-3.5 w-3.5" /> Antrian ({activeHoldOrders.length})
+              </button>
               {categories.map((cat) => {
                 const isSelected = selectedCategory === cat.id;
                 return (
@@ -944,14 +1061,6 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 );
               })}
 
-              <div className="ml-auto shrink-0 pl-1">
-                <button
-                  type="button"
-                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700 cursor-pointer"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
             </div>
 
             {/* Product Catalog Grid (4 cols x 2 rows on desktop) — Ultra Compact Card Heights */}
@@ -983,19 +1092,16 @@ export const CashierView: React.FC<CashierViewProps> = ({
               )}
             </div>
 
-            {/* Bottom Catalog Pagination matching Mockup */}
-            <div className="pt-2 text-center shrink-0 border-t border-slate-100">
-              <button type="button" className="text-xs font-extrabold text-slate-500 hover:text-[#047857] flex items-center justify-center gap-1 mx-auto cursor-pointer">
-                <span>Tampilkan lebih banyak</span>
-                <ChevronDown className="w-3.5 h-3.5" />
-              </button>
-            </div>
           </div>
         </div>
 
         {/* 3. RIGHT PANEL: ORDER CART SIDEBAR (Ultra Compact & Minimalist Layout) */}
-        <div className="flex min-h-[54vh] w-full shrink-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white md:h-full md:min-h-0 md:w-80 lg:w-[340px] xl:w-96 shadow-sm">
+        <div className={`${isCartOpen ? 'fixed inset-0 z-40 flex' : 'hidden'} w-full shrink-0 flex-col overflow-hidden border border-slate-200 bg-white shadow-sm md:static md:z-auto md:flex md:h-full md:min-h-0 md:w-80 md:rounded-2xl lg:w-[340px] xl:w-96`}>
           <div className="flex h-full flex-col overflow-hidden">
+            <button type="button" onClick={() => setIsCartOpen(false)}
+              className="flex min-h-11 shrink-0 items-center gap-2 border-b border-slate-100 px-4 pt-[env(safe-area-inset-top)] text-[13px] font-extrabold text-emerald-800 md:hidden">
+              <ChevronLeft className="h-4 w-4" /> Tambah menu lagi
+            </button>
 
             {/* Cart Header Top Row with Live Customer Name & Pure Text Table Number Input */}
             <div className="shrink-0 p-3 border-b border-slate-100 space-y-2">
@@ -1020,6 +1126,17 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   <span className="text-[11px] font-bold leading-snug text-orange-900">Pelanggan menunggu pesanan diterima</span>
                   <button type="button" disabled={acceptingOrderIds.includes(currentEditingOrder.id)} onClick={() => onAcceptOrder(currentEditingOrder)}
                     className="min-h-9 shrink-0 rounded-lg bg-emerald-600 px-3 text-[12px] font-extrabold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60">Terima</button>
+                </div>
+              )}
+
+              {billNotice && (
+                <div role="status" className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 ${billNotice.conflict ? 'border-rose-300 bg-rose-50 text-rose-900' : 'border-sky-200 bg-sky-50 text-sky-900'}`}>
+                  <span className="text-[12px] font-bold leading-snug">{billNotice.text}</span>
+                  <button type="button"
+                    onClick={() => { if (billNotice.conflict && currentEditingOrder) handleLoadExistingOrder(currentEditingOrder, true); else setBillNotice(null); }}
+                    className={`min-h-9 shrink-0 rounded-lg px-3 text-[12px] font-extrabold ${billNotice.conflict ? 'bg-rose-700 text-white' : 'bg-white text-sky-900'}`}>
+                    {billNotice.conflict ? 'Muat ulang' : 'Oke'}
+                  </button>
                 </div>
               )}
 
@@ -1145,6 +1262,9 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   </div>
                 )}
               </div>
+              {tableWarning && (
+                <p role="status" className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-[12px] font-bold leading-snug text-amber-900">{tableWarning}</p>
+              )}
             </div>
 
             {/* Cart Items List — Tight, Minimalist Row Height & Inline Price/Notes */}
@@ -1172,7 +1292,8 @@ export const CashierView: React.FC<CashierViewProps> = ({
                             type="button"
                             disabled={isPaidOrder}
                             onClick={() => handleUpdateQuantity(item.id, -1)}
-                            className="w-5 h-5 rounded-md bg-white border border-slate-200 text-slate-600 flex items-center justify-center hover:bg-slate-100 cursor-pointer disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-300"
+                            aria-label={`Kurangi ${item.menuName}`}
+                            className="h-8 w-8 rounded-md bg-white border border-slate-200 text-slate-600 flex items-center justify-center hover:bg-slate-100 cursor-pointer disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-300"
                           >
                             <Minus className="w-2.5 h-2.5 stroke-[2.5]" />
                           </button>
@@ -1183,7 +1304,8 @@ export const CashierView: React.FC<CashierViewProps> = ({
                             type="button"
                             disabled={isPaidOrder}
                             onClick={() => handleUpdateQuantity(item.id, 1)}
-                            className="w-5 h-5 rounded-md text-white flex items-center justify-center cursor-pointer disabled:cursor-not-allowed disabled:opacity-35"
+                            aria-label={`Tambah ${item.menuName}`}
+                            className="h-8 w-8 rounded-md text-white flex items-center justify-center cursor-pointer disabled:cursor-not-allowed disabled:opacity-35"
                             style={{ background: '#047857', color: '#ffffff' }}
                           >
                             <Plus className="w-2.5 h-2.5 stroke-[2.5] text-white" />
@@ -1193,7 +1315,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
                           type="button"
                           disabled={isPaidOrder}
                           onClick={() => handleUpdateQuantity(item.id, -item.quantity)}
-                          className="text-slate-400 hover:text-rose-600 cursor-pointer p-0.5 disabled:cursor-not-allowed disabled:text-slate-300"
+                          className="text-slate-400 hover:text-rose-600 cursor-pointer p-2 disabled:cursor-not-allowed disabled:text-slate-300"
                           title="Hapus item"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1212,7 +1334,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
                         placeholder="+ Catatan item..."
                         value={item.notes || ''}
                         onChange={(e) => handleUpdateNotes(item.id, e.target.value)}
-                        className="flex-1 bg-slate-50/80 border border-slate-200 rounded-lg px-2 py-0.5 text-[10px] font-semibold text-[#111827] placeholder:text-slate-400 outline-none focus:bg-white focus:border-[#047857] transition-all disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
+                        className="flex-1 bg-slate-50/80 border border-slate-200 rounded-lg px-2 py-1.5 text-[12px] font-semibold text-[#111827] placeholder:text-slate-400 outline-none focus:bg-white focus:border-[#047857] transition-all disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
                         title="Catatan pesanan"
                       />
                     </div>
@@ -1363,7 +1485,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
               </div>
 
               {/* Bottom Action Buttons */}
-              <div className="grid grid-cols-2 gap-2 pt-0.5 pb-[max(12px,env(safe-area-inset-bottom))] sm:grid-cols-3 lg:flex">
+              <div className="flex flex-wrap gap-2 pt-0.5 pb-[max(12px,env(safe-area-inset-bottom))]">
                 {currentEditingOrder && currentEditingOrder.status !== 'CANCELLED' && onVoidOrder && ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(activeUser.role) && (
                   <button
                     type="button"
@@ -1388,7 +1510,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
 
                 <button
                   type="button"
-                  disabled={cartItems.length === 0 || !isShiftActiveForCurrentContext || isPaidOrder}
+                  disabled={cartItems.length === 0 || !isShiftActiveForCurrentContext || isPaidOrder || billNotice?.conflict}
                   onClick={() => {
                     if (confirmBeforeSaveOrder && pendingConfirm !== 'SAVE') { setPendingConfirm('SAVE'); return; }
                     if (!acquireSubmitLock()) return;
@@ -1421,7 +1543,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 ) : (
                   <button
                     type="button"
-                    disabled={cartItems.length === 0 || !isShiftActiveForCurrentContext}
+                    disabled={cartItems.length === 0 || !isShiftActiveForCurrentContext || billNotice?.conflict}
                     onClick={() => {
                       if (confirmBeforePayment && pendingConfirm !== 'PAY') { setPendingConfirm('PAY'); return; }
                       setPendingConfirm(null);
@@ -1447,6 +1569,28 @@ export const CashierView: React.FC<CashierViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* HP: keranjang dibuka dari bilah bawah supaya menu mendapat seluruh layar. */}
+      <button type="button" onClick={() => setIsCartOpen(true)}
+        className="mx-3 mb-[max(12px,env(safe-area-inset-bottom))] flex min-h-13 shrink-0 items-center justify-between gap-3 rounded-2xl bg-emerald-700 px-4 text-white shadow-lg active:scale-[0.99] md:hidden">
+        <span className="flex items-center gap-2 text-[13px] font-extrabold"><ShoppingBag className="h-4 w-4" /> {cartQuantity > 0 ? `${cartQuantity} item` : 'Keranjang kosong'}</span>
+        <span className="font-mono text-[15px] font-extrabold">Rp {total.toLocaleString('id-ID')}</span>
+      </button>
+
+      {leavePrompt && (
+        <div role="dialog" aria-modal="true" aria-label="Pesanan belum disimpan" className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/40 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+            <h3 className="text-base font-extrabold text-slate-900">Pesanan belum disimpan</h3>
+            <p className="mt-1 text-[13px] leading-relaxed text-slate-600">{currentEditingOrder ? 'Ubahan pada pesanan ini' : `${cartQuantity} item di keranjang`} akan hilang kalau dilanjutkan.</p>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => { const { proceed } = leavePrompt; setLeavePrompt(null); proceed(); }}
+                className="min-h-11 rounded-xl border border-rose-200 bg-rose-50 text-[13px] font-extrabold text-rose-700">Buang</button>
+              <button type="button" autoFocus onClick={() => setLeavePrompt(null)}
+                className="min-h-11 rounded-xl bg-emerald-700 text-[13px] font-extrabold text-white">Kembali</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Condiment / Topping Selection Modal */}
       <CondimentSelectionModal
@@ -1491,7 +1635,18 @@ export const CashierView: React.FC<CashierViewProps> = ({
             <textarea autoFocus value={voidReason} onChange={(event) => setVoidReason(event.target.value)} className="ui-input mt-4 min-h-24 resize-none" placeholder="Alasan void wajib diisi…" />
             <div className="mt-4 flex justify-end gap-2">
               <button type="button" onClick={() => { setIsVoidModalOpen(false); setVoidReason(''); }} className="ui-button ui-button-secondary px-4 py-2 text-xs">Batal</button>
-              <button type="button" disabled={!voidReason.trim()} onClick={() => { void Promise.resolve(onVoidOrder(currentEditingOrder.id, voidReason.trim())); setIsVoidModalOpen(false); setVoidReason(''); handleClearCart(); }} className="ui-button ui-button-danger px-4 py-2 text-xs disabled:opacity-40">Konfirmasi Void</button>
+              <button type="button" disabled={!voidReason.trim() || isVoiding} onClick={() => {
+                if (isVoiding) return;
+                setIsVoiding(true);
+                void (async () => {
+                  try {
+                    if (await onVoidOrder(currentEditingOrder.id, voidReason.trim()) === false) return;
+                    setIsVoidModalOpen(false);
+                    setVoidReason('');
+                    handleClearCart();
+                  } finally { setIsVoiding(false); }
+                })();
+              }} className="ui-button ui-button-danger px-4 py-2 text-xs disabled:opacity-40">Konfirmasi Void</button>
             </div>
           </div>
         </div>

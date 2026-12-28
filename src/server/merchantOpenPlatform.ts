@@ -439,13 +439,15 @@ export async function ingestNormalizedMerchantOrder(
       .maybeSingle();
 
     if (existing?.id && existing.status !== 'CANCELLED') {
-      await admin.rpc('void_order', {
+      const { error: voidError } = await admin.rpc('void_order', {
         p_order_id: existing.id,
         p_branch_id: branchId,
         p_reason: `Dibatalkan dari ${normalized.platform} (${normalized.externalOrderId})`,
         p_actor_user_id: null,
         p_request_id: null,
       });
+      // Jawaban gagal membuat platform mengirim ulang pembatalannya.
+      if (voidError) return { status: 500, data: { error: 'Pembatalan pesanan merchant gagal diproses' } };
     }
     return { status: 200, data: { ok: true, cancelledOrderId: existing?.id || null } };
   }

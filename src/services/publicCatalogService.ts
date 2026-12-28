@@ -27,7 +27,7 @@ export async function getPublicCatalogContext(branchId?: string, tenantId?: stri
   if (branchCode) query.set('branchCode', branchCode);
   const response = await fetch(`/api/public-catalog?${query.toString()}`);
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'Katalog self-order tidak tersedia');
+  if (!response.ok) throw Object.assign(new Error(data.error || 'Katalog self-order tidak tersedia'), { status: response.status });
   return data as PublicCatalogContext;
 }
 

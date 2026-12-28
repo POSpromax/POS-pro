@@ -19,6 +19,8 @@
  *    menjadi catatan audit (audit_events sudah merekam AUTH_PIN_FAILED).
  */
 
+import { normalizeBranchId } from '../utils/branchId';
+
 const WINDOW_MS = 60_000;
 const MAX_FAILURES = 10;
 const BLOCK_MS = 5 * 60_000;
@@ -39,7 +41,8 @@ const prune = (now: number): void => {
 };
 
 const keyOf = (ip: string, branchId: unknown): string =>
-  `${ip}|${typeof branchId === 'string' ? branchId.slice(0, 64) : '-'}`;
+  // Ejaan ID yang berbeda untuk cabang yang sama harus berbagi satu penghitung.
+  `${ip}|${typeof branchId === 'string' ? normalizeBranchId(branchId).toLowerCase().slice(0, 64) : '-'}`;
 
 /** Sisa detik blokir, atau 0 bila boleh mencoba. */
 export function pinAttemptBlockedFor(ip: string, branchId: unknown): number {

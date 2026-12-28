@@ -13,7 +13,8 @@ async function request<T>(url: string, init?: RequestInit, authenticated = true)
     headers: { 'Content-Type': 'application/json', ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}), ...(init?.headers || {}) },
   });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'Layanan pesanan tidak tersedia');
+  // `status` membedakan penolakan server dari jaringan putus (jawaban tidak diketahui).
+  if (!response.ok) throw Object.assign(new Error(data.error || 'Layanan pesanan tidak tersedia'), { status: response.status });
   return data as T;
 }
 
@@ -109,6 +110,8 @@ export const payCloudOrder = (
     merchantOrderCode?: string;
     merchantGrossTotal?: number;
   },
+  /** Total yang tampil di kasir; server menolak bila pesanannya sudah berubah. */
+  expectedTotal?: number,
 ): Promise<Order> =>
   request<Order>('/api/orders', {
     method: 'PATCH',
@@ -118,6 +121,7 @@ export const payCloudOrder = (
       paymentMethod,
       paidAmount,
       paidShiftId,
+      expectedTotal,
       ...(merchantDetails?.merchantChannel ? {
         merchantChannel: merchantDetails.merchantChannel,
         merchantOrderCode: merchantDetails.merchantOrderCode,
@@ -131,8 +135,8 @@ export const payCloudOrder = (
 export const acceptCloudOrder = (branchId: string, orderId: string, expectedTotal?: number): Promise<Order> =>
   request<Order>('/api/orders', { method: 'PATCH', body: JSON.stringify({ branchId, orderId, expectedTotal, action: 'ACCEPT' }) });
 
-export const updateCloudOrderStatus = (branchId: string, orderId: string, status: OrderStatus, shiftId?: string, reason?: string): Promise<void> =>
-  request<void>('/api/orders', { method: 'PATCH', body: JSON.stringify({ branchId, orderId, status, shiftId, reason }) });
+export const updateCloudOrderStatus = (branchId: string, orderId: string, status: OrderStatus, shiftId?: string, reason?: string, itemIds?: string[]): Promise<{ status?: OrderStatus; remaining?: number }> =>
+  request('/api/orders', { method: 'PATCH', body: JSON.stringify({ branchId, orderId, status, shiftId, reason, itemIds }) });
 
 export const getPublicOrder = (branchId: string, orderId: string): Promise<Order | null> =>
   request<Order | null>(`/api/orders?branchId=${encodeURIComponent(branchId)}&orderId=${encodeURIComponent(orderId)}`, undefined, false);

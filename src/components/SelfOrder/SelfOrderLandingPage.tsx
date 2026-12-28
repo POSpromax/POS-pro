@@ -48,60 +48,13 @@ import {
 import {getPublicOrder, getPublicOrderStatus} from '../../services/orderService';
 import {sendTableServiceRequest, type ServiceRequestType} from '../../services/serviceRequestService';
 import {CondimentSelectionModal, minimumChoices} from '../POS/CondimentSelectionModal';
+import {clearDeviceSession, clearDraft, readDeviceSession, readDraft, resolveRestoreAction, writeDeviceSession, writeDraft, type SelfOrderDeviceSession} from '../../utils/selfOrderDevice';
 import {pickLatestOrder, resolveSelfOrderStage, selfOrderPollDelay} from '../../utils/selfOrderProgress';
 import {OrderProgressCard} from './OrderProgressCard';
 import {LandingPromoCarousel} from './LandingPromoCarousel';
 import {HeroSlideshow} from './HeroSlideshow';
 import {bumpCard, flyToCart, reducedMotion, runStepTransition, supportsViewTransition} from './selfOrderMotion';
 import {FiveStars, GoogleIcon, InstagramIcon, MapsIcon, TikTokIcon, WhatsAppIcon} from './BrandIcons';
-
-interface SelfOrderDeviceSession {
-  branchId: string;
-  orderId: string;
-  orderNumber: string;
-  tableNumber: string;
-  customerName: string;
-  sessionToken: string;
-  savedAt: number;
-}
-
-const DEVICE_SESSION_STORAGE_PREFIX = 'omnipos_so_device_session_v1:';
-const SELF_ORDER_DEVICE_TTL_MS = 4 * 60 * 60 * 1000;
-
-const readStoredDeviceSession = (branchId?: string): SelfOrderDeviceSession | null => {
-  if (!branchId || typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(`${DEVICE_SESSION_STORAGE_PREFIX}${branchId}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as SelfOrderDeviceSession;
-    if (!parsed?.orderId || !parsed?.sessionToken || !parsed?.tableNumber) return null;
-    if (Date.now() - Number(parsed.savedAt || 0) > SELF_ORDER_DEVICE_TTL_MS) {
-      window.localStorage.removeItem(`${DEVICE_SESSION_STORAGE_PREFIX}${branchId}`);
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
-};
-
-const writeStoredDeviceSession = (session: SelfOrderDeviceSession) => {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(`${DEVICE_SESSION_STORAGE_PREFIX}${session.branchId}`, JSON.stringify(session));
-  } catch {
-    // ignore storage quota errors on private browsing
-  }
-};
-
-const clearStoredDeviceSession = (branchId?: string) => {
-  if (!branchId || typeof window === 'undefined') return;
-  try {
-    window.localStorage.removeItem(`${DEVICE_SESSION_STORAGE_PREFIX}${branchId}`);
-  } catch {
-    // ignore
-  }
-};
 
 type CustomerThemePreference = 'LIGHT' | 'DARK' | null;
 const CUSTOMER_THEME_STORAGE_KEY = 'omnipos_so_customer_theme_v1';
@@ -149,6 +102,12 @@ const prettyOption = (name: string) => (name === name.toUpperCase()
   ? name.toLowerCase().replace(/(^|[\s/(+-])([a-z])/g, (_m, p: string, c: string) => p + c.toUpperCase())
   : name);
 
+/** Server menjawab dan menolak (4xx). Selain itu nasib kiriman belum diketahui. */
+const isServerRejection = (error: unknown) => {
+  const status = Number((error as { status?: number } | null)?.status);
+  return status >= 400 && status < 500;
+};
+
 const formatMoney = (value: number) => `Rp ${value.toLocaleString('id-ID')}`;
 
 const categoryOptions: Array<{key: CategoryType; label: string; emoji: string}> = [
@@ -175,6 +134,10 @@ const normalizeTableNum = (value: string) => {
   return normalized || value.trim().toUpperCase();
 };
 
+
+/** Sidik isi kiriman: isi yang sama dikirim ulang sebagai pesanan yang sama. */
+const submissionKey = (branchId: string, tableNumber: string, customerName: string, orderNotes: string, items: OrderItem[]) =>
+  JSON.stringify([branchId, tableNumber, customerName.trim(), orderNotes.trim(), items]);
 
 const normalizeCondimentLabel = (value: string) =>
   value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -245,7 +208,10 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
   const [editingCartItemId, setEditingCartItemId] = useState<string | null>(null);
   const [submittedOrderId, setSubmittedOrderId] = useState<string | null>(null);
   const [submittedOrderSnapshot, setSubmittedOrderSnapshot] = useState<Order | null>(null);
-  const [deviceSession, setDeviceSession] = useState<SelfOrderDeviceSession | null>(() => readStoredDeviceSession(currentBranch.id));
+  const [deviceSession, setDeviceSession] = useState<SelfOrderDeviceSession | null>(() => readDeviceSession(currentBranch.id));
+  // true sejak render pertama agar halaman depan tidak sempat berkedip.
+  const [isRestoring, setIsRestoring] = useState(() => Boolean(readDeviceSession(currentBranch.id) || readDraft(currentBranch.id)));
+  const [isResuming, setIsResuming] = useState(false);
   const [isAddonMode, setIsAddonMode] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const pendingSubmissionRef = useRef<{ fingerprint: string; order: Order } | null>(null);
@@ -310,42 +276,46 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     customerName.trim() && isShiftActive && !isCheckingTable && (selectedTableObj || (selectedTableState && onRefreshTables)),
   );
 
-  useEffect(() => {
-    setDeviceSession(readStoredDeviceSession(currentBranch.id));
-  }, [currentBranch.id]);
+  // Cabut izin tambah pesanan, tetapi tetap ingat pesanannya: tamu yang sudah
+  // bayar masih menunggu makanan dan boleh memuat ulang halaman.
+  const closeDeviceSession = (session: SelfOrderDeviceSession) => {
+    const closed = { ...session, sessionToken: '' };
+    writeDeviceSession(closed);
+    setDeviceSession(closed);
+    setIsAddonMode(false);
+  };
 
-  // Hanguskan token di HP otomatis begitu meja sudah dilepas / tagihan selesai di server.
-  useEffect(() => {
-    if (!deviceSession || tables.length === 0) return;
-    const sessionTable = tables.find(
-      (table) =>
-        (!table.branchId || table.branchId === currentBranch.id)
-        && normalizeTableNum(table.number) === normalizeTableNum(deviceSession.tableNumber),
-    );
-    if (!sessionTable) return;
-    const tableStillOwnedByThisBill =
+  // Dihitung dari status meja terbaru, bukan dihapus permanen: daftar meja bisa
+  // tertinggal beberapa detik setelah pesanan terkirim.
+  const sessionTable = deviceSession && tables.find(
+    (table) => (!table.branchId || table.branchId === currentBranch.id)
+      && normalizeTableNum(table.number) === normalizeTableNum(deviceSession.tableNumber),
+  );
+  const canAppendFromDevice = Boolean(
+    deviceSession?.sessionToken
+    && (!sessionTable || (
       sessionTable.status === 'OCCUPIED'
       && sessionTable.isSelfOrderEnabled !== false
-      && (!sessionTable.activeOrderId || sessionTable.activeOrderId === deviceSession.orderId);
-    if (!tableStillOwnedByThisBill) {
-      clearStoredDeviceSession(currentBranch.id);
-      setDeviceSession(null);
-      setIsAddonMode(false);
-    }
-  }, [tables, currentBranch.id, deviceSession]);
+      && (!sessionTable.activeOrderId || sessionTable.activeOrderId === deviceSession.orderId)
+    )),
+  );
 
   const liveSubmittedOrder = pickLatestOrder(orders.find((order) => order.id === submittedOrderId), submittedOrderSnapshot);
+  const submittedTotalRef = useRef<number | null>(null);
+  submittedTotalRef.current = liveSubmittedOrder?.total ?? null;
   const orderStage = resolveSelfOrderStage(liveSubmittedOrder);
   const isSubmittedPaid = liveSubmittedOrder?.paymentStatus === 'PAID';
 
-  // Begitu pesanan PAID atau CANCELLED, hapus token perangkat seketika.
+  // Lunas: izin tambah pesanan dicabut. Batal: pesanan tidak perlu diingat lagi.
   useEffect(() => {
     if (!liveSubmittedOrder || !deviceSession) return;
     if (liveSubmittedOrder.id !== deviceSession.orderId) return;
-    if (liveSubmittedOrder.paymentStatus === 'PAID' || liveSubmittedOrder.status === 'CANCELLED') {
-      clearStoredDeviceSession(currentBranch.id);
+    if (liveSubmittedOrder.status === 'CANCELLED') {
+      clearDeviceSession(currentBranch.id);
       setDeviceSession(null);
       setIsAddonMode(false);
+    } else if (liveSubmittedOrder.paymentStatus === 'PAID' && deviceSession.sessionToken) {
+      closeDeviceSession(deviceSession);
     }
   }, [liveSubmittedOrder?.id, liveSubmittedOrder?.paymentStatus, liveSubmittedOrder?.status, currentBranch.id, deviceSession]);
 
@@ -363,10 +333,11 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       void getPublicOrderStatus(currentBranch.id, submittedOrderId)
         .then((order) => {
           if (active && order) {
-            if (order.paymentStatus === 'PAID' || order.status === 'CANCELLED') {
-              clearStoredDeviceSession(currentBranch.id);
-              setDeviceSession(null);
-              setIsAddonMode(false);
+            // Kasir mengubah isi bill: item dan total di HP ikut diperbarui.
+            if (submittedTotalRef.current !== null && submittedTotalRef.current !== order.total) {
+              void getPublicOrder(currentBranch.id, submittedOrderId)
+                .then((latest) => { if (active && latest) setSubmittedOrderSnapshot(latest); })
+                .catch(() => undefined);
             }
             setSubmittedOrderSnapshot((current) => current ? {
               ...current,
@@ -418,7 +389,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
   const submittedItemCount = (liveSubmittedOrder?.items || cartItems).reduce((total, item) => total + item.quantity, 0);
   const canAddMoreToActiveBill = Boolean(
     isShiftActive
-    && deviceSession
+    && canAppendFromDevice
     && (!liveSubmittedOrder || (liveSubmittedOrder.paymentStatus === 'UNPAID' && liveSubmittedOrder.status !== 'CANCELLED')),
   );
 
@@ -465,26 +436,106 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     }
   };
 
-  const handleResumeActiveOrderStatus = async () => {
-    if (!deviceSession) return;
-    setSelectedTable(deviceSession.tableNumber);
-    setCustomerName(deviceSession.customerName);
-    setSubmittedOrderId(deviceSession.orderId);
+  const openLoadedOrder = (session: SelfOrderDeviceSession, latest: Order) => {
+    setSelectedTable(latest.tableNumber || session.tableNumber);
+    setCustomerName(session.customerName);
+    setSubmittedOrderId(latest.id);
+    setSubmittedOrderSnapshot(latest);
+    setIsAddonMode(false);
     setActiveStep('ORDER_SUCCESS');
+  };
+
+  const handleResumeActiveOrderStatus = async () => {
+    if (!deviceSession || isResuming) return;
+    setIsResuming(true);
     try {
       const latest = await getPublicOrder(currentBranch.id, deviceSession.orderId);
-      if (!latest || latest.paymentStatus === 'PAID' || latest.status === 'CANCELLED') {
-        clearStoredDeviceSession(currentBranch.id);
+      if (latest) {
+        openLoadedOrder(deviceSession, latest);
+      } else {
+        clearDeviceSession(currentBranch.id);
         setDeviceSession(null);
-        setIsAddonMode(false);
-        if (latest) setSubmittedOrderSnapshot(latest);
-        return;
+        toast('Pesanan Tidak Ditemukan', 'Silakan tanyakan ke kasir.');
       }
-      setSubmittedOrderSnapshot(latest);
     } catch {
-      // keep existing snapshot
+      toast('Status Belum Bisa Dimuat', 'Pesanan kamu tetap aman di kasir. Periksa internet lalu coba lagi.');
+    } finally {
+      setIsResuming(false);
     }
   };
+
+  // Halaman dimuat ulang: kembalikan tamu ke keranjang yang belum terkirim atau
+  // ke status pesanannya, bukan ke halaman depan.
+  useEffect(() => {
+    const branchId = currentBranch.id;
+    const session = readDeviceSession(branchId);
+    setDeviceSession(session);
+    if (activeStepRef.current !== 'LANDING') return;
+
+    const draft = readDraft(branchId);
+    if (draft && (!draft.isAddon || session?.sessionToken)) {
+      pendingSubmissionRef.current = draft.pending || null;
+      setCartItems(draft.cartItems);
+      setSelectedTable(draft.tableNumber);
+      setCustomerName(draft.customerName);
+      setOrderNotes(draft.orderNotes);
+      setIsAddonMode(draft.isAddon);
+      setIsRestoring(false);
+      setActiveStep('CART');
+      const unconfirmed = draft.pending?.fingerprint
+        === submissionKey(branchId, draft.tableNumber, draft.customerName, draft.orderNotes, draft.cartItems);
+      if (unconfirmed) toast('Pesanan Belum Pasti Terkirim', 'Tekan kirim sekali lagi. Pesanan yang sama tidak akan dobel.');
+      return;
+    }
+    if (!session) {
+      setIsRestoring(false);
+      return;
+    }
+
+    let active = true;
+    setIsRestoring(true);
+    // Internet lambat tidak boleh menahan tamu di layar tunggu; tombol "Lihat
+    // status" tetap tersedia di halaman depan.
+    const giveUp = window.setTimeout(() => setIsRestoring(false), 8_000);
+    void (async () => {
+      for (const wait of [0, 1_000, 2_500]) {
+        if (wait) await new Promise((resolve) => window.setTimeout(resolve, wait));
+        if (!active) return;
+        try {
+          const latest = await getPublicOrder(branchId, session.orderId);
+          if (!active) return;
+          const action = resolveRestoreAction(latest);
+          if (action === 'FORGET') {
+            clearDeviceSession(branchId);
+            setDeviceSession(null);
+          } else if (latest?.paymentStatus === 'PAID') {
+            closeDeviceSession(session);
+          }
+          if (latest && action === 'OPEN' && activeStepRef.current === 'LANDING') openLoadedOrder(session, latest);
+          break;
+        } catch { /* coba lagi */ }
+      }
+      if (active) setIsRestoring(false);
+    })();
+    return () => {
+      active = false;
+      window.clearTimeout(giveUp);
+    };
+  }, [currentBranch.id]);
+
+  // Keranjang yang belum terkirim ikut bertahan saat halaman dimuat ulang.
+  useEffect(() => {
+    if (isRestoring) return;
+    if (cartItems.length === 0) {
+      clearDraft(currentBranch.id);
+      return;
+    }
+    writeDraft(currentBranch.id, {
+      cartItems, tableNumber: selectedTable, customerName, orderNotes, isAddon: isAddonMode,
+      pending: pendingSubmissionRef.current || undefined, savedAt: Date.now(),
+    });
+  }, [cartItems, selectedTable, customerName, orderNotes, isAddonMode, currentBranch.id, isRestoring]);
+
   const getItemCartQty = (menuId: string) => cartItems
     .filter((item) => item.menuId === menuId)
     .reduce((total, item) => total + item.quantity, 0);
@@ -737,18 +788,42 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     });
   };
 
+  const rememberSubmittedOrder = (savedOrder: Order) => {
+    pendingSubmissionRef.current = null;
+    clearDraft(currentBranch.id);
+    if (!savedOrder.selfOrderSessionToken && savedOrder.id === deviceSession?.orderId) return;
+    const nextSession: SelfOrderDeviceSession = {
+      branchId: currentBranch.id,
+      orderId: savedOrder.id,
+      orderNumber: savedOrder.orderNumber,
+      tableNumber: savedOrder.tableNumber || selectedTable,
+      customerName: savedOrder.customerName || customerName.trim(),
+      sessionToken: savedOrder.selfOrderSessionToken || '',
+      savedAt: Date.now(),
+    };
+    writeDeviceSession(nextSession);
+    setDeviceSession(nextSession);
+  };
+
   const handleSubmitOrder = async () => {
     if (isSubmitting) return;
     if (!isShiftActive) {
       toast('Pesanan Belum Dapat Dikirim', 'Shift kasir sedang tutup. Silakan hubungi kasir.');
       return;
     }
-    if (!customerName.trim() || (!selectedTableObj && !isAddonMode) || cartItems.length === 0) {
+    // Kirim ulang isi yang sama setelah sinyal putus: pakai kiriman yang sama
+    // persis, agar server mengenalinya dan tidak membuat pesanan kedua. Pesanan
+    // pertama mungkin sudah masuk, jadi meja terisi dan stok habis tidak menahannya.
+    const submissionFingerprint = submissionKey(currentBranch.id, selectedTable, customerName, orderNotes, cartItems);
+    const retryOrder = pendingSubmissionRef.current?.fingerprint === submissionFingerprint
+      ? pendingSubmissionRef.current.order
+      : null;
+    if (!customerName.trim() || (!selectedTableObj && !isAddonMode && !retryOrder) || cartItems.length === 0) {
       toast('Periksa Pesanan', 'Nama, nomor meja, dan isi keranjang wajib tersedia sebelum pesanan dikirim.');
       return;
     }
 
-    const unavailableCartItem = cartItems.find((cartItem) => (
+    const unavailableCartItem = !retryOrder && cartItems.find((cartItem) => (
       menuItems.find((menu) => menu.id === cartItem.menuId)?.isAvailable === false
     ));
     if (unavailableCartItem) {
@@ -799,10 +874,42 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       }
     }
 
-    const freshTable = tables.find(
+    const findSelectedTable = (list: RestaurantTable[]) => list.find(
       (table) => (!table.branchId || table.branchId === currentBranch.id)
         && normalizeTableNum(table.number) === normalizeTableNum(selectedTable),
     );
+    let freshTable = findSelectedTable(tables);
+
+    // Kiriman sebelumnya tidak terjawab dan keranjangnya sudah diubah. Bila mejanya
+    // kini terisi, pesanan pertama itu mungkin sudah masuk: kirim ulang yang sama
+    // (tidak akan dobel) untuk menemukannya, bukan menolak tamu dari mejanya sendiri.
+    const unanswered = !retryOrder && !isAddonMode ? pendingSubmissionRef.current?.order : undefined;
+    if (unanswered && onRefreshTables) {
+      setIsSubmitting(true);
+      try {
+        freshTable = findSelectedTable(await onRefreshTables());
+        if (freshTable?.status === 'OCCUPIED') {
+          const landed = await onSubmitCustomerOrder(unanswered);
+          rememberSubmittedOrder(landed);
+          setCartItems([]);
+          setOrderNotes('');
+          setSubmittedOrderId(landed.id);
+          setSubmittedOrderSnapshot(landed);
+          setActiveStep('ORDER_SUCCESS');
+          toast('Pesanan Pertama Sudah Masuk', 'Yang tampil adalah pesanan yang diterima kasir. Pakai "Tambah pesanan" bila ada yang kurang.');
+          return;
+        }
+        pendingSubmissionRef.current = null;
+      } catch (error) {
+        if (!isServerRejection(error)) {
+          toast('Internet Belum Stabil', 'Pesanan belum bisa dipastikan. Coba kirim lagi sebentar.');
+          return;
+        }
+        pendingSubmissionRef.current = null;
+      } finally {
+        setIsSubmitting(false);
+      }
+    }
 
     if (!freshTable) {
       toast('Meja Tidak Ditemukan', `Meja ${selectedTable} tidak tersedia. Silakan hubungi kasir.`);
@@ -814,18 +921,10 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     }
     const validAddonTarget = Boolean(
       isAddonMode
-      && deviceSession
+      && deviceSession?.sessionToken
       && freshTable.status === 'OCCUPIED'
       && (!freshTable.activeOrderId || freshTable.activeOrderId === deviceSession.orderId),
     );
-    // Kirim ulang isi yang sama setelah sinyal putus: pakai kiriman yang sama
-    // persis, agar server mengenalinya dan tidak membuat pesanan kedua.
-    const submissionFingerprint = JSON.stringify([
-      currentBranch.id, selectedTable, customerName.trim(), orderNotes.trim(), cartItems,
-    ]);
-    const retryOrder = pendingSubmissionRef.current?.fingerprint === submissionFingerprint
-      ? pendingSubmissionRef.current.order
-      : null;
     if (!retryOrder && !validAddonTarget && freshTable.status !== 'READY') {
       toast('Meja Sudah Terpakai', `Meja ${selectedTable} baru saja digunakan. Tambah pesanan hanya dari HP pemesan awal; tombol Panggil Kasir tersedia di layar status pesanan.`);
       return;
@@ -852,7 +951,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       branchId: currentBranch.id,
       cashierName: `Self Order - ${currentBranch.code || currentBranch.name}`,
       source: 'SELF_ORDER',
-      parentOrderId: freshTable.activeOrderId,
+      parentOrderId: validAddonTarget ? deviceSession?.orderId : undefined,
       ...(validAddonTarget && deviceSession
         ? {
             appendToOrderId: deviceSession.orderId,
@@ -862,30 +961,22 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     };
 
     pendingSubmissionRef.current = { fingerprint: submissionFingerprint, order: draftOrder };
+    writeDraft(currentBranch.id, {
+      cartItems, tableNumber: selectedTable, customerName, orderNotes, isAddon: isAddonMode,
+      pending: pendingSubmissionRef.current, savedAt: Date.now(),
+    });
     setIsSubmitting(true);
     setActiveStep('SENDING');
     const sendingStartedAt = Date.now();
 
     try {
       const savedOrder = await onSubmitCustomerOrder(draftOrder);
-      pendingSubmissionRef.current = null;
+      // Ingat pesanan SEBELUM jeda animasi, supaya muat ulang di detik ini pun aman.
+      rememberSubmittedOrder(savedOrder);
       // Pesanan sudah tersimpan; layar "mengirim" ditahan sebentar agar animasinya terbaca.
       const minSendingMs = reducedMotion() ? 0 : 1500;
       const remaining = minSendingMs - (Date.now() - sendingStartedAt);
       if (remaining > 0) await new Promise((resolve) => window.setTimeout(resolve, remaining));
-      if (savedOrder.selfOrderSessionToken) {
-        const nextSession: SelfOrderDeviceSession = {
-          branchId: currentBranch.id,
-          orderId: savedOrder.id,
-          orderNumber: savedOrder.orderNumber,
-          tableNumber: savedOrder.tableNumber || selectedTable,
-          customerName: savedOrder.customerName || customerName.trim(),
-          sessionToken: savedOrder.selfOrderSessionToken,
-          savedAt: Date.now(),
-        };
-        writeStoredDeviceSession(nextSession);
-        setDeviceSession(nextSession);
-      }
       setIsAddonMode(false);
       setCartItems([]);
       setOrderNotes('');
@@ -902,6 +993,8 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       });
 
       const errorMsg = error instanceof Error ? error.message : 'Silakan coba kirim ulang.';
+      // Ditolak server berarti pasti tidak masuk; kiriman berikutnya benar-benar baru.
+      if (isServerRejection(error)) pendingSubmissionRef.current = null;
       setActiveStep('CART');
       toast('Pesanan Belum Terkirim', errorMsg);
     } finally {
@@ -1112,7 +1205,14 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       </aside>
 
       <div data-sheet-open={Boolean(activeItemForCondiment) || undefined} className="so-app-frame relative mx-auto min-h-[100dvh] w-full max-w-[540px] overflow-hidden bg-[var(--so-canvas)] shadow-[0_0_70px_rgba(15,23,42,.08)]">
-        {activeStep === 'LANDING' && (
+        {activeStep === 'LANDING' && isRestoring && (
+          <main className="so-screen flex min-h-[100dvh] flex-col items-center justify-center gap-4 bg-[var(--so-canvas)] px-6 text-center" role="status">
+            <LoaderCircle className="h-8 w-8 animate-spin text-[var(--so-brand)]" />
+            <p className="text-[15px] font-extrabold">Membuka pesanan kamu…</p>
+          </main>
+        )}
+
+        {activeStep === 'LANDING' && !isRestoring && (
           <main className={`so-home so4-home min-h-[100dvh] pb-10 ${stepMotion}`}>
             <section className="so5-hero">
               <div className="so5-stage so4-rise" style={{ ['--d' as string]: '0ms' }}>
@@ -1157,19 +1257,19 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
             </section>
 
             <section className="so-home-content so4-content">
-              {canAddMoreToActiveBill && deviceSession && (
+              {deviceSession && (
                 <div className="so4-session so4-inview">
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-2.5 py-1 text-[11px] font-extrabold text-white">
-                      <ShieldCheck className="h-3 w-3" /> Meja {deviceSession.tableNumber} aktif
+                      <ShieldCheck className="h-3 w-3" /> Meja {deviceSession.tableNumber}
                     </span>
                     <span className="text-[11px] font-extrabold text-emerald-800">{deviceSession.orderNumber}</span>
                   </div>
-                  <p className="mt-2.5 text-[14px] font-extrabold text-emerald-950">Hai {deviceSession.customerName}, tagihan meja kamu masih terbuka</p>
-                  <p className="mt-1 text-[12px] font-semibold leading-relaxed text-emerald-800/80">Tambah menu ke tagihan yang sama dari HP ini sampai pembayaran selesai di kasir.</p>
-                  <div className="mt-3 grid grid-cols-2 gap-2">
-                    <button type="button" onClick={() => void handleResumeActiveOrderStatus()} className="so4-ghost-btn">Lihat status</button>
-                    <button type="button" onClick={handleStartAddonOrder} className="so4-solid-btn bg-emerald-600">+ Tambah pesanan</button>
+                  <p className="mt-2.5 text-[14px] font-extrabold text-emerald-950">Hai {deviceSession.customerName}, {canAddMoreToActiveBill ? 'tagihan meja kamu masih terbuka' : 'ini pesanan terakhir kamu'}</p>
+                  <p className="mt-1 text-[12px] font-semibold leading-relaxed text-emerald-800/80">{canAddMoreToActiveBill ? 'Tambah menu ke tagihan yang sama dari HP ini sampai pembayaran selesai di kasir.' : 'Status dan struknya masih bisa dibuka dari HP ini.'}</p>
+                  <div className={`mt-3 grid gap-2 ${canAddMoreToActiveBill ? 'grid-cols-2' : ''}`}>
+                    <button type="button" disabled={isResuming} onClick={() => void handleResumeActiveOrderStatus()} className="so4-ghost-btn">{isResuming ? 'Memuat…' : 'Lihat status'}</button>
+                    {canAddMoreToActiveBill && <button type="button" onClick={handleStartAddonOrder} className="so4-solid-btn bg-emerald-600">+ Tambah pesanan</button>}
                   </div>
                 </div>
               )}

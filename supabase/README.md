@@ -179,3 +179,8 @@ di database VPS (`ggsupply-supabase-zaht9r-db-1`); rincian di
 
 - `202612270082_keep_kitchen_progress_on_resave.sql` - aman sebelum/sesudah deploy, tidak mengubah data lama.
 - Status: terpasang di produksi 27 Desember 2026.
+
+## Migration 083 - integritas sebelum dikunci
+
+- `202612280083_audit_integrity.sql` - jalankan **sebelum** deploy server baru; aman untuk server lama, tidak mengubah data lama.
+- Status: belum terpasang di produksi. Rincian: `docs/AUDIT-TOTAL-SEBELUM-KUNCI-2026-12-28.md`.

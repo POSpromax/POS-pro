@@ -1,3 +1,4 @@
+import { jakartaDateKey } from '../../utils/jakartaDate';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   TrendingUp,
@@ -304,7 +305,7 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
   const staffMeals = useMemo(() => {
     const map = new Map<string, { name: string; date: string; food: number; drink: number; value: number; count: number }>();
     staffMealOrders.forEach((o) => {
-      const date = new Date(o.createdAt).toISOString().slice(0, 10);
+      const date = jakartaDateKey(o.createdAt);
       const name = (o.customerName || 'Tanpa Nama').trim() || 'Tanpa Nama';
       const key = `${date}::${name.toLowerCase()}`;
       const bucket = map.get(key) || { name, date, food: 0, drink: 0, value: 0, count: 0 };

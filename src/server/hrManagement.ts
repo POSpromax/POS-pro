@@ -1,3 +1,4 @@
+import { jakartaDateKey } from '../utils/jakartaDate';
 import { SESSION_STALE_MS } from './attendanceSession';
 import { resolveHrBranchId } from './hrHome';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -439,7 +440,7 @@ export async function handleHrRequest(
       user_id: targetUserId,
       amount,
       note: payload.reason.trim(),
-      advance_date: new Date().toISOString().slice(0, 10),
+      advance_date: jakartaDateKey(),
       deduct_month: deductMonth,
       status: 'PENDING',
       created_by: actorId,
@@ -714,8 +715,9 @@ export async function handleHrRequest(
         if (deactivateError) return fail(500, 'Akses karyawan gagal dicabut');
       }
       if (applyAction === 'TERMINATE') {
-        await admin.from('user_profiles')
+        const { error: terminateError } = await admin.from('user_profiles')
           .update({ is_active: false }).eq('user_id', warning.user_id).eq('tenant_id', profile.tenant_id);
+        if (terminateError) return fail(500, 'Profil karyawan gagal dinonaktifkan. Coba lagi.');
         actionNote = 'Pemutusan kerja: akses & profil karyawan dinonaktifkan.';
       } else {
         actionNote = 'Akses karyawan dicabut dari seluruh cabang.';
