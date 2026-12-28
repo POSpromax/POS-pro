@@ -183,4 +183,4 @@ di database VPS (`ggsupply-supabase-zaht9r-db-1`); rincian di
 ## Migration 083 - integritas sebelum dikunci
 
 - `202612280083_audit_integrity.sql` - jalankan **sebelum** deploy server baru; aman untuk server lama, tidak mengubah data lama.
-- Status: belum terpasang di produksi. Rincian: `docs/AUDIT-TOTAL-SEBELUM-KUNCI-2026-12-28.md`.
+- Status: terpasang di produksi 28 Desember 2026. Rincian: `docs/AUDIT-TOTAL-SEBELUM-KUNCI-2026-12-28.md`.

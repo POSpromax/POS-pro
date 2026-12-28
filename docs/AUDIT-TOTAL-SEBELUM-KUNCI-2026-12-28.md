@@ -1,6 +1,6 @@
 # Audit total sebelum dikunci - 28 Desember 2026
 
-Status: selesai di komputer lokal, **belum live**. Membutuhkan migrasi 083.
+Status: **live 28 Desember 2026 pukul 20.39 WIB** (commit `b3175ec`, migrasi 083 terpasang). Backup sebelum rilis: `/root/pos-pro-backup-pre083-20261228.dump`.
 
 ## Urutan rilis
 1. Backup database produksi.
