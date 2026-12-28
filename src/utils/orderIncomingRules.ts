@@ -55,6 +55,29 @@ export const incomingOrderQty = (order: Pick<IncomingOrderSnapshot, 'items'>): n
   (order.items || []).reduce((sum, item) => sum + Math.max(0, Number(item?.quantity) || 0), 0)
 );
 
+interface AcceptanceState {
+  source?: string | null;
+  status?: string | null;
+  paymentStatus?: string | null;
+  isAccepted?: boolean;
+  updatedAt?: string | null;
+}
+
+/** Self-order yang masih ditunggu pelanggan: belum diterima, dimasak, atau dibayar. */
+export const needsStaffAcceptance = (order: AcceptanceState): boolean => (
+  order.source === 'SELF_ORDER' && order.status === 'NEW' && !order.isAccepted && order.paymentStatus !== 'PAID'
+);
+
+/**
+ * Apakah pesanan di daftar "belum diterima" sudah ditangani, dari perangkat mana pun?
+ * Salinan order yang lebih lama dari catatannya diabaikan, supaya tambahan pelanggan
+ * pada pesanan yang dulu sudah diterima tidak langsung hilang dari daftar.
+ */
+export const isIncomingSettled = (entry: { updatedAt?: string }, order: AcceptanceState): boolean => {
+  if (entry.updatedAt && order.updatedAt && order.updatedAt < entry.updatedAt) return false;
+  return order.status !== 'NEW' || Boolean(order.isAccepted) || (order.source === 'SELF_ORDER' && order.paymentStatus === 'PAID');
+};
+
 export interface IncomingObservation<T extends IncomingOrderSnapshot> {
   /** Pesanan pelanggan baru / bertambah yang wajib memicu notifikasi & auto-cetak. */
   customerOrders: T[];

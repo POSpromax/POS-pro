@@ -1,32 +1,36 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronRight, ShoppingBag, Smartphone, X, CheckCheck } from 'lucide-react';
+import { Check, LoaderCircle, ShoppingBag, Smartphone, X } from 'lucide-react';
 
 /**
  * Lonceng "Pesanan masuk" untuk kasir/POS. Berisi pesanan pelanggan (self-order
- * dari HP pelanggan dan merchant online) yang baru masuk dan belum ditangani.
+ * dari HP pelanggan dan merchant online) yang belum DITERIMA petugas. Selama
+ * masih ada di sini, layar pelanggan menampilkan "menunggu kasir menerima".
  * Lonceng HR (izin, kasbon, tukar shift) terpisah dan hanya untuk peninjau HR.
  */
 export interface IncomingOrderEntry {
   id: string;
+  branchId?: string;
   orderNumber: string;
   tableNumber?: string;
   customerName?: string;
   itemCount: number;
+  itemSummary?: string;
   total?: number;
   createdAt: string;
+  updatedAt?: string;
   channelLabel: string;
-  seen: boolean;
+  /** Dibuka tetapi belum diterima: bunyi ditunda sampai waktu ini (epoch ms). */
+  snoozedUntil?: number;
 }
 
 interface Props {
   entries: IncomingOrderEntry[];
   flash: IncomingOrderEntry | null;
   onOpenOrder: (entry: IncomingOrderEntry) => void;
-  onMarkAllSeen: () => void;
+  onAccept: (entry: IncomingOrderEntry) => void;
+  acceptingIds: string[];
   onDismissFlash: () => void;
-  /** Tandai semua sudah dilihat dari popup (menghentikan alarm berulang). */
-  onFlashSeen?: () => void;
   tone?: 'light' | 'dark';
 }
 
@@ -45,9 +49,20 @@ const describe = (entry: IncomingOrderEntry) => {
   return `${table}${who}`;
 };
 
-export const IncomingOrderBell: React.FC<Props> = ({ entries, flash, onOpenOrder, onMarkAllSeen, onDismissFlash, onFlashSeen, tone = 'light' }) => {
+export const IncomingOrderBell: React.FC<Props> = ({ entries, flash, onOpenOrder, onAccept, acceptingIds, onDismissFlash, tone = 'light' }) => {
   const [open, setOpen] = useState(false);
-  const unseen = entries.filter((entry) => !entry.seen).length;
+  const pending = entries.length;
+
+  const acceptButton = (entry: IncomingOrderEntry, className: string) => {
+    const busy = acceptingIds.includes(entry.id);
+    return (
+      <button type="button" disabled={busy} aria-busy={busy} onClick={() => onAccept(entry)}
+        aria-label={`Terima pesanan ${describe(entry)}`}
+        className={`flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 font-extrabold text-white transition hover:bg-emerald-700 active:scale-[.98] disabled:opacity-60 ${className}`}>
+        {busy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4 stroke-[3]" />} Terima
+      </button>
+    );
+  };
 
   const openEntry = (entry: IncomingOrderEntry) => {
     setOpen(false);
@@ -60,41 +75,40 @@ export const IncomingOrderBell: React.FC<Props> = ({ entries, flash, onOpenOrder
       <button
         type="button"
         onClick={() => { setOpen(true); onDismissFlash(); }}
-        aria-label={unseen ? `${unseen} pesanan baru belum dilihat` : 'Pesanan masuk'}
+        aria-label={pending ? `${pending} pesanan belum diterima` : 'Pesanan masuk'}
         className={`relative flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 transition active:scale-95 ${
-          unseen
+          pending
             ? 'incoming-blink border-orange-500 bg-orange-500 text-white shadow-[0_6px_18px_rgba(249,115,22,.35)]'
             : tone === 'dark' ? 'border-white/15 bg-white/10 text-white' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
         }`}
       >
-        <ShoppingBag className={`h-4 w-4 ${unseen ? 'hr-bell-ring' : ''}`} />
-        <span className="text-[12px] font-extrabold">{unseen ? `${unseen} baru` : 'Pesanan'}</span>
+        <ShoppingBag className={`h-4 w-4 ${pending ? 'hr-bell-ring' : ''}`} />
+        <span className="text-[12px] font-extrabold">{pending ? `${pending} baru` : 'Pesanan'}</span>
       </button>
 
-      {unseen > 0 && !open && createPortal(
-        // Bingkai layar berkedip selama ada pesanan yang belum direspon.
+      {pending > 0 && !open && createPortal(
+        // Bingkai layar berkedip selama ada pesanan yang belum diterima.
         <div aria-hidden="true" className="incoming-edge pointer-events-none fixed inset-0 z-[119]" />,
         document.body,
       )}
 
       {flash && !open && createPortal(
         <div role="alert" className="incoming-flash hr-flash fixed inset-x-0 mx-auto top-[max(.75rem,env(safe-area-inset-top))] z-[120] w-[min(94vw,460px)] overflow-hidden rounded-2xl border-2 border-orange-500 bg-white shadow-[0_18px_40px_rgba(15,23,42,.28)]">
-          <button type="button" onClick={() => openEntry(flash)} className="flex w-full items-center gap-3 p-3 text-left">
+          <div className="flex w-full items-center gap-3 p-3 pb-2 text-left">
             <span className="incoming-blink flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-orange-500 text-white"><Smartphone className="h-6 w-6" /></span>
             <span className="min-w-0 flex-1">
               <span className="block text-[12px] font-extrabold uppercase tracking-wide text-orange-600">
-                {unseen > 1 ? `${unseen} pesanan belum direspon` : `Pesanan baru · ${flash.channelLabel}`}
+                {pending > 1 ? `${pending} pesanan belum diterima` : `Pesanan baru · ${flash.channelLabel}`}
               </span>
               <span className="block truncate text-[17px] font-extrabold text-slate-900">{describe(flash)}</span>
-              <span className="block truncate text-[13px] text-slate-500">{flash.orderNumber} · {flash.itemCount} item · {timeLabel(flash.createdAt)}</span>
+              <span className="block text-[13px] text-slate-500">{flash.itemCount} item · {timeLabel(flash.createdAt)}</span>
             </span>
-            <span className="shrink-0 rounded-full bg-orange-500 px-4 py-2 text-[13px] font-extrabold text-white">Buka</span>
-          </button>
-          {onFlashSeen && (
-            <button type="button" onClick={onFlashSeen} className="flex w-full items-center justify-center gap-1.5 border-t border-orange-100 bg-orange-50 py-2 text-[12.5px] font-bold text-orange-700">
-              <CheckCheck className="h-4 w-4" /> Sudah dilihat · hentikan bunyi
-            </button>
-          )}
+          </div>
+          {flash.itemSummary && <p className="line-clamp-2 px-3 text-[13px] font-semibold leading-snug text-slate-700">{flash.itemSummary}</p>}
+          <div className="grid grid-cols-[1fr_2fr] gap-2 p-3">
+            <button type="button" onClick={() => openEntry(flash)} className="min-h-11 rounded-xl border border-slate-200 bg-white text-[14px] font-bold text-slate-700 transition hover:bg-slate-50 active:scale-[.98]">Lihat</button>
+            {acceptButton(flash, 'min-h-11 text-[15px]')}
+          </div>
         </div>,
         document.body,
       )}
@@ -107,11 +121,8 @@ export const IncomingOrderBell: React.FC<Props> = ({ entries, flash, onOpenOrder
             <header className="flex items-center gap-2 border-b border-slate-100 px-4 py-3">
               <div className="min-w-0 flex-1">
                 <h2 className="text-[16px] font-extrabold text-slate-900">Pesanan masuk</h2>
-                <p className="text-[12px] font-medium text-slate-500">{entries.length ? `${entries.length} pesanan pelanggan menunggu` : 'Tidak ada pesanan baru'}</p>
+                <p className="text-[12px] font-medium text-slate-500">{pending ? `${pending} pelanggan menunggu diterima` : 'Tidak ada pesanan baru'}</p>
               </div>
-              {unseen > 0 && (
-                <button type="button" onClick={onMarkAllSeen} className="flex items-center gap-1 rounded-full bg-slate-100 px-3 py-1.5 text-[12px] font-bold text-slate-700"><CheckCheck className="h-3.5 w-3.5" /> Sudah dilihat</button>
-              )}
               <button type="button" onClick={() => setOpen(false)} aria-label="Tutup" className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-700"><X className="h-4 w-4" /></button>
             </header>
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 pb-[max(.75rem,env(safe-area-inset-bottom))]">
@@ -122,18 +133,16 @@ export const IncomingOrderBell: React.FC<Props> = ({ entries, flash, onOpenOrder
                   <p className="text-[12.5px] text-slate-500">Pesanan dari HP pelanggan dan merchant online muncul di sini, disertai bunyi.</p>
                 </div>
               ) : entries.map((entry) => (
-                <button key={entry.id} type="button" onClick={() => openEntry(entry)}
-                  className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left transition hover:bg-slate-50 active:scale-[.99]">
-                  <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${entry.seen ? 'bg-slate-100 text-slate-500' : 'bg-orange-500 text-white'}`}><Smartphone className="h-4 w-4" /></span>
-                  <span className="min-w-0 flex-1">
+                <div key={entry.id} className="flex items-center gap-2 rounded-2xl px-2 py-2">
+                  <button type="button" onClick={() => openEntry(entry)} className="min-w-0 flex-1 rounded-xl px-1 py-1 text-left transition hover:bg-slate-50">
                     <span className="flex items-start justify-between gap-2">
-                      <span className={`truncate text-[14px] leading-snug ${entry.seen ? 'font-semibold text-slate-700' : 'font-extrabold text-slate-900'}`}>{describe(entry)}</span>
-                      <span className="shrink-0 pt-0.5 text-[11px] font-medium text-slate-400">{timeLabel(entry.createdAt)}</span>
+                      <span className="truncate text-[14px] font-extrabold leading-snug text-slate-900">{describe(entry)}</span>
+                      <span className="shrink-0 pt-0.5 text-[11px] font-medium text-slate-500">{timeLabel(entry.createdAt)}</span>
                     </span>
-                    <span className="mt-0.5 block truncate text-[12.5px] text-slate-500">{entry.channelLabel} · {entry.orderNumber} · {entry.itemCount} item</span>
-                  </span>
-                  <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
-                </button>
+                    <span className="mt-0.5 block truncate text-[12.5px] text-slate-500">{entry.itemSummary || `${entry.itemCount} item`}</span>
+                  </button>
+                  {acceptButton(entry, 'min-h-11 shrink-0 px-3 text-[13px]')}
+                </div>
               ))}
             </div>
           </section>

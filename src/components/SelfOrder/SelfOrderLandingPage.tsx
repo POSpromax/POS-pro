@@ -48,6 +48,8 @@ import {
 import {getPublicOrder, getPublicOrderStatus} from '../../services/orderService';
 import {sendTableServiceRequest, type ServiceRequestType} from '../../services/serviceRequestService';
 import {CondimentSelectionModal, minimumChoices} from '../POS/CondimentSelectionModal';
+import {pickLatestOrder, resolveSelfOrderStage, selfOrderPollDelay} from '../../utils/selfOrderProgress';
+import {OrderProgressCard} from './OrderProgressCard';
 import {LandingPromoCarousel} from './LandingPromoCarousel';
 import {HeroSlideshow} from './HeroSlideshow';
 import {bumpCard, flyToCart, reducedMotion, runStepTransition, supportsViewTransition} from './selfOrderMotion';
@@ -332,7 +334,9 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
     }
   }, [tables, currentBranch.id, deviceSession]);
 
-  const liveSubmittedOrder = orders.find((order) => order.id === submittedOrderId) || submittedOrderSnapshot;
+  const liveSubmittedOrder = pickLatestOrder(orders.find((order) => order.id === submittedOrderId), submittedOrderSnapshot);
+  const orderStage = resolveSelfOrderStage(liveSubmittedOrder);
+  const isSubmittedPaid = liveSubmittedOrder?.paymentStatus === 'PAID';
 
   // Begitu pesanan PAID atau CANCELLED, hapus token perangkat seketika.
   useEffect(() => {
@@ -347,8 +351,10 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
   useEffect(() => {
     if (activeStep !== 'ORDER_SUCCESS' || !submittedOrderId || !currentBranch.id) return;
-    if (submittedOrderSnapshot?.paymentStatus === 'PAID' || submittedOrderSnapshot?.status === 'CANCELLED') return;
+    const startedAt = Date.now();
+    if (selfOrderPollDelay(orderStage, isSubmittedPaid, 0) === null) return;
     let active = true;
+    let timer = 0;
     let refreshing = false;
 
     const refreshSubmittedOrder = () => {
@@ -365,6 +371,7 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
             setSubmittedOrderSnapshot((current) => current ? {
               ...current,
               status: order.status,
+              isAccepted: order.isAccepted,
               paymentStatus: order.paymentStatus,
               updatedAt: order.updatedAt,
             } : order);
@@ -374,9 +381,14 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
         .finally(() => { refreshing = false; });
     };
 
+    // Rapat selama menunggu kasir, lalu melonggar; tab yang kembali aktif
+    // langsung menyegarkan status.
+    const schedule = () => {
+      const delay = selfOrderPollDelay(orderStage, isSubmittedPaid, Date.now() - startedAt);
+      if (delay !== null) timer = window.setTimeout(() => { refreshSubmittedOrder(); schedule(); }, delay);
+    };
     refreshSubmittedOrder();
-    // Sinkron tiap 30 detik; tab yang kembali aktif langsung menyegarkan status.
-    const timer = window.setInterval(refreshSubmittedOrder, 30_000);
+    schedule();
     const refreshWhenVisible = () => {
       if (document.visibilityState === 'visible') refreshSubmittedOrder();
     };
@@ -385,11 +397,11 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
     return () => {
       active = false;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       window.removeEventListener('focus', refreshSubmittedOrder);
       document.removeEventListener('visibilitychange', refreshWhenVisible);
     };
-  }, [activeStep, submittedOrderId, currentBranch.id, submittedOrderSnapshot?.paymentStatus, submittedOrderSnapshot?.status]);
+  }, [activeStep, submittedOrderId, currentBranch.id, orderStage, isSubmittedPaid]);
 
   const filteredMenu = useMemo(() => menuItems.filter((item) => {
     if (item.isManualPrice) return false;
@@ -535,9 +547,6 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
   const themeStyle = useMemo(() => landingThemeVars(profile, isDarkTheme), [profile, isDarkTheme]);
   const supportPhone = normalizeWhatsappNumber(currentBranch.phone || profile.phone || '');
   const googleReviewUrl = profile.googleReviewUrl?.trim() || '';
-  const statusIndex = liveSubmittedOrder?.status === 'NEW' ? 0
-    : liveSubmittedOrder?.status === 'COOKING' ? 1
-      : liveSubmittedOrder?.status === 'READY' || liveSubmittedOrder?.status === 'COMPLETED' ? 2 : 0;
 
   const handleStartOrder = () => {
     if (!isShiftActive) {
@@ -1397,11 +1406,11 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
                 <span className="so5-ticket-cut" />
               </div>
             </div>
-            <p className="so5-sending-kicker">Mencetak tiket ke dapur</p>
+            <p className="so5-sending-kicker">Mengirim ke kasir</p>
             <h2 className="mt-2 text-[22px] font-extrabold tracking-[-.04em]">Mengirim pesanan…</h2>
-            <p className="mt-2 max-w-[280px] text-[12.5px] font-medium leading-relaxed text-[var(--so-text-muted)]">Jangan tutup halaman sampai pesanan diterima outlet.</p>
+            <p className="mt-2 max-w-[280px] text-[12.5px] font-medium leading-relaxed text-[var(--so-text-muted)]">Jangan tutup halaman sampai pesanan terkirim.</p>
             <ol className="so5-send-steps" aria-hidden="true">
-              {['Pesanan dikemas', 'Dikirim ke kasir', 'Diterima dapur'].map((label, index) => (
+              {['Pesanan dirapikan', 'Dikirim ke kasir', 'Menunggu kasir menerima'].map((label, index) => (
                 <li key={label} style={{ ['--i' as string]: index }}><span className="so5-send-dot"><Check className="h-3 w-3 stroke-[3.5]" /></span>{label}</li>
               ))}
             </ol>
@@ -1411,21 +1420,17 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
 
         {activeStep === 'ORDER_SUCCESS' && (
           <main className={`so-screen so-success min-h-[100dvh] bg-[var(--so-canvas)] px-[18px] pb-8 pt-5 sm:px-5 ${stepMotion}`}>
-            <section className="so5-card-rise relative overflow-visible rounded-[1.8rem] bg-[var(--so-ink)] p-5 text-white shadow-[0_20px_55px_rgba(28,28,30,.18)]" style={{ ['--d' as string]: '0ms' }}>
-              <div className="flex items-start justify-between gap-4"><span className="so5-check" aria-hidden="true">
-                <span className="so5-check-ring" />
-                <svg viewBox="0 0 52 52"><circle className="so5-check-circle" cx="26" cy="26" r="24" /><path className="so5-check-tick" d="M15 27.5l7.2 7.2L37.5 19" /></svg>
-                <span className="so5-confetti">{Array.from({ length: 14 }, (_, i) => <i key={i} style={{ ['--a' as string]: `${(i * 360) / 14}deg`, ['--c' as string]: ['#ff5a1f', '#34d399', '#fbbf24', '#60a5fa', '#f472b6'][i % 5], ['--r' as string]: `${46 + (i % 3) * 14}px` }} />)}</span>
-              </span><div className="flex items-center gap-2">{renderThemeToggle('hero')}<span className="rounded-full border border-white/15 bg-white/[.10] px-3 py-1.5 text-[11px] font-extrabold text-white/85">{liveSubmittedOrder?.orderNumber}</span></div></div>
-              <p className="mt-5 text-[11px] font-extrabold text-emerald-300">Pesanan diterima</p><h2 className="mt-1 text-[25px] font-extrabold tracking-[-.04em]">Pesanan berhasil!</h2><p className="mt-2 text-[12px] font-medium leading-relaxed text-white/70">Pesanan sudah masuk ke {currentBranch.name}. Silakan tetap di meja dan pantau statusnya.</p>
-              <div className="mt-5 grid grid-cols-2 gap-2"><div className="rounded-2xl border border-white/12 bg-white/[.08] p-3"><p className="text-[10px] font-extrabold text-white/60">Order</p><p className="mt-1 text-[12px] font-extrabold text-[var(--so-brand-weak)]">{liveSubmittedOrder?.orderNumber}</p></div><div className="rounded-2xl border border-white/12 bg-white/[.08] p-3"><p className="text-[10px] font-extrabold text-white/60">Meja</p><p className="mt-1 text-[12px] font-extrabold text-[var(--so-brand-weak)]">{selectedTable}</p></div></div>
-            </section>
-
-            <section className="so-card so5-card-rise mt-4 p-4" style={{ ['--d' as string]: '140ms' }}>
-              <div className="flex items-center justify-between"><div aria-live="polite" aria-atomic="true"><p className="so-meta-label">Status pesanan · Live</p><p className="mt-1 text-[13px] font-extrabold">{statusIndex === 0 ? 'Pesanan diterima' : statusIndex === 1 ? 'Sedang disiapkan' : 'Siap disajikan'}</p></div><span className={`flex h-10 w-10 items-center justify-center rounded-2xl ${statusIndex === 2 ? 'bg-emerald-50 text-emerald-600' : 'bg-[var(--so-brand-soft)] text-[var(--so-brand)]'}`}><ChefHat className="h-5 w-5" /></span></div>
-              <div className="so5-steps relative mt-5 grid grid-cols-3 gap-2"><span aria-hidden="true" className="so5-steps-track"><span style={{ transform: `scaleX(${Math.min(statusIndex, 2) / 2})` }} /></span>{['Diterima', 'Disiapkan', 'Siap'].map((label, index) => <div key={label} className="text-center"><span className={`mx-auto flex h-8 w-8 items-center justify-center rounded-full text-[12px] font-extrabold transition ${index <= statusIndex ? 'bg-[var(--so-brand)] text-white' : 'bg-[var(--so-surface-soft)] text-[var(--so-text-faint)]'}`}>{index < statusIndex ? <Check className="h-3.5 w-3.5" /> : index + 1}</span><p className={`mt-2 text-[11px] font-extrabold ${index <= statusIndex ? 'text-[var(--so-text)]' : 'text-[var(--so-text-faint)]'}`}>{label}</p></div>)}</div>
-              <div className="mt-4 flex items-center gap-2 rounded-xl border border-[var(--so-border)] bg-[var(--so-surface-soft)] px-3 py-2.5 text-[11px] font-bold text-[var(--so-text-soft)]"><Clock3 className="h-3.5 w-3.5 shrink-0" /> Pembayaran dilakukan langsung kepada kasir.</div>
-            </section>
+            <OrderProgressCard
+              stage={orderStage}
+              orderNumber={liveSubmittedOrder?.orderNumber}
+              tableNumber={selectedTable || liveSubmittedOrder?.tableNumber}
+              branchName={currentBranch.name}
+              isPaid={isSubmittedPaid}
+              headerAction={renderThemeToggle('hero')}
+              onCallCashier={() => void handleServiceRequest('CALL_WAITER')}
+              isCalling={serviceSending === 'CALL_WAITER'}
+              callCooldown={serviceCooldown}
+            />
 
             <section className="so-card so5-card-rise mt-4 p-4" style={{ ['--d' as string]: '240ms' }}>
               <div className="flex items-center justify-between border-b border-[var(--so-border)] pb-3"><div className="flex items-center gap-2"><Receipt className="h-4 w-4 text-[var(--so-brand)]" /><p className="text-[12px] font-extrabold">Struk Pesanan</p></div><span className="text-[11px] font-extrabold text-[var(--so-text-muted)]">{submittedItemCount} item</span></div>

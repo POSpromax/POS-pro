@@ -1149,12 +1149,6 @@ button, [role="button"] { -webkit-tap-highlight-color: transparent; }
 }
 .theme-self-order .so-sending > div:first-child { background: color-mix(in srgb, var(--so-brand) 14%, var(--so-surface)); }
 .theme-self-order .so-sending > div:nth-child(2) > span { background: var(--so-ink); }
-.theme-self-order .so-success > section:first-child {
-  border: 1px solid rgb(255 255 255 / 8%);
-  border-radius: 1.65rem;
-  background: var(--so-ink);
-  box-shadow: 0 18px 44px rgb(15 48 36 / 16%);
-}
 .theme-self-order .so-success > section:not(:first-child) {
   border: 1px solid var(--so-border);
   border-radius: 1.35rem;

@@ -2,6 +2,7 @@ import { summarizeTakeAway } from '../../utils/takeAway';
 import React, { useState, useEffect } from 'react';
 import { isGroupApplicable } from '../../utils/condimentUtils';
 import { formatOrderLabel } from '../../utils/orderNumber';
+import { needsStaffAcceptance } from '../../utils/orderIncomingRules';
 import { buildFifoRankMap, formatFifoRank, sortOrdersFifo, sortOrdersNewestFirst } from '../../utils/orderQueue';
 import { optimizeCloudinaryImage } from '../../utils/imageUrl';
 import { consolidateEquivalentOrderItems } from '../../utils/orderItemIdentity';
@@ -216,6 +217,9 @@ interface CashierViewProps {
   // dikosongkan setelah true agar input kasir tidak hilang saat server menolak.
   onSaveHoldOrder: (order: Order) => void | Promise<boolean | void>;
   onVoidOrder?: (orderId: string, reason: string) => void | Promise<void>;
+  /** Terima self-order yang masih ditunggu pelanggan. */
+  onAcceptOrder?: (order: Order) => void;
+  acceptingOrderIds?: string[];
   onPrintPreBill: (order: Order) => void;
   onSelectExistingOrderToEdit: (order: Order) => void;
   onOpenTableModal?: () => void;
@@ -244,6 +248,8 @@ export const CashierView: React.FC<CashierViewProps> = ({
   onOpenCheckoutModal,
   onSaveHoldOrder,
   onVoidOrder,
+  onAcceptOrder,
+  acceptingOrderIds = [],
   onPrintPreBill,
   onSelectExistingOrderToEdit,
   onOpenTableModal,
@@ -788,14 +794,15 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   originShiftId && currentShift.id && originShiftId !== currentShift.id
                   && new Date(order.createdAt).getTime() < new Date(currentShift.startTime).getTime()
                 );
+                const waitingAccept = Boolean(onAcceptOrder) && needsStaffAcceptance(order);
                 // Status pill: SELESAI (hijau tua), LUNAS (abu-abu, menunggu dapur),
                 // atau BELUM BAYAR (masih bisa dibayar/diedit).
                 const statusLabel = closed
                   ? (String(order.status).toUpperCase() === 'CANCELLED' ? 'BATAL' : 'SELESAI')
-                  : kitchenDone ? 'SIAP · TAGIH' : paid ? 'LUNAS · DAPUR' : 'BELUM BAYAR';
+                  : kitchenDone ? 'SIAP · TAGIH' : paid ? 'LUNAS · DAPUR' : waitingAccept ? 'BELUM DITERIMA' : 'BELUM BAYAR';
                 const statusStyle = closed
                   ? { background: '#F1F5F9', color: '#475569', borderColor: '#CBD5E1' }
-                  : kitchenDone
+                  : kitchenDone || waitingAccept
                   ? { background: '#FFF7ED', color: '#C2410C', borderColor: '#FDBA74' }
                   : paid
                   ? { background: '#F1F5F9', color: '#64748B', borderColor: '#CBD5E1' }
@@ -880,6 +887,16 @@ export const CashierView: React.FC<CashierViewProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
+                        {waitingAccept && (
+                          <button
+                            type="button"
+                            disabled={acceptingOrderIds.includes(order.id)}
+                            onClick={(e) => { e.stopPropagation(); onAcceptOrder?.(order); }}
+                            className="min-h-8 rounded-md bg-emerald-600 px-2.5 text-[11px] font-extrabold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
+                          >
+                            Terima
+                          </button>
+                        )}
                         {/* Tombol "Selesai" dihapus: syaratnya `paid && kitchenDone
                             && !closed`, padahal isOrderClosed() = CANCELLED ||
                             isOrderPaid(), sehingga `!closed` tidak pernah true saat
@@ -997,6 +1014,14 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   Topping {isCondimentsEnabled ? 'aktif' : 'nonaktif'}
                 </span>
               </div>
+
+              {currentEditingOrder && onAcceptOrder && needsStaffAcceptance(currentEditingOrder) && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-orange-200 bg-orange-50 py-1.5 pl-3 pr-1.5" role="status">
+                  <span className="text-[11px] font-bold leading-snug text-orange-900">Pelanggan menunggu pesanan diterima</span>
+                  <button type="button" disabled={acceptingOrderIds.includes(currentEditingOrder.id)} onClick={() => onAcceptOrder(currentEditingOrder)}
+                    className="min-h-9 shrink-0 rounded-lg bg-emerald-600 px-3 text-[12px] font-extrabold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60">Terima</button>
+                </div>
+              )}
 
               {isPaidOrder && (
                 <div className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-[10px] font-black uppercase tracking-wide text-slate-600" role="status">

@@ -214,6 +214,8 @@ export interface Order {
   cashPaid?: number;
   change?: number;
   status: OrderStatus;
+  /** Petugas sudah menekan "Terima" (status ACCEPTED di database). Dapur tetap melihatnya sebagai NEW. */
+  isAccepted?: boolean;
   createdAt: string; // ISO String
   updatedAt?: string; // ISO, jam SERVER (kursor sinkron inkremental)
   shiftId: string;

@@ -70,6 +70,8 @@ export const resolveSavedOrderStatus = (
     return asked === 'COMPLETED' && !settled ? 'NEW' : asked;
   }
   if (settled && asked === 'COMPLETED') return 'COMPLETED';
+  // "Diterima kasir" tidak boleh mundur menjadi baru karena bill disimpan ulang.
+  if (existingStatus === 'ACCEPTED') return 'ACCEPTED';
   return ORDER_STATUSES.has(existingStatus) ? existingStatus : asked;
 };
 
@@ -167,6 +169,7 @@ const mapOrder = (row: any, items: any[] = []) => {
   cashPaid: row.paid_amount == null ? metadata.cashPaid ?? undefined : Number(row.paid_amount),
   change: row.change_amount == null ? metadata.change ?? undefined : Number(row.change_amount),
   status: row.status === 'ACCEPTED' ? 'NEW' : row.status,
+  isAccepted: row.status === 'ACCEPTED',
   createdAt: row.created_at,
   // Jam SERVER — dipakai klien sebagai kursor sinkron inkremental agar tidak
   // bergantung jam perangkat (jam tablet yang meleset bisa membuat order terlewat).
@@ -440,6 +443,35 @@ export async function handleOrderRequest(
     }
 
     // ========================================================================
+    // Terima pesanan pelanggan: NEW -> ACCEPTED. Inilah yang ditunggu layar tamu.
+    // Dapur tidak menunggu langkah ini; menekan "Mulai" juga berarti diterima.
+    // ========================================================================
+    if (payload.action === 'ACCEPT') {
+      if (!UUID_PATTERN.test(String(payload.orderId || ''))) return fail(400, 'ID pesanan tidak valid');
+      if (!['KITCHEN', 'SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN', 'KASIR'].includes(actor.role)) {
+        return fail(403, 'Role tidak memiliki izin menerima pesanan');
+      }
+      // Total yang dilihat petugas ikut dicocokkan: bila pelanggan menambah item
+      // tepat sebelum tombol ditekan, tambahannya tidak boleh dianggap diterima.
+      let update = admin.from('orders').update({ status: 'ACCEPTED' })
+        .eq('id', payload.orderId).eq('branch_id', branchId).eq('status', 'NEW')
+        .in('source', ['SELF_ORDER', 'MERCHANT_API']);
+      if (typeof payload.expectedTotal === 'number' && Number.isFinite(payload.expectedTotal)) {
+        update = update.eq('total_amount', Math.round(payload.expectedTotal));
+      }
+      const { error: acceptError } = await update;
+      if (acceptError) return fail(500, 'Pesanan gagal diterima. Coba lagi.');
+      let accepted: ReturnType<typeof mapOrder> | undefined;
+      try { [accepted] = await readOrders(branchId, admin, payload.orderId); } catch { return fail(500, 'Status pesanan gagal dibaca ulang. Coba lagi.'); }
+      if (!accepted) return fail(404, 'Pesanan tidak ditemukan');
+      if (accepted.status === 'CANCELLED') return fail(409, 'Pesanan ini sudah dibatalkan');
+      if (accepted.status === 'NEW' && !accepted.isAccepted && accepted.source !== 'POS') {
+        return fail(409, 'Isi pesanan baru saja berubah. Periksa lagi lalu tekan Terima.');
+      }
+      return { status: 200, data: accepted };
+    }
+
+    // ========================================================================
     // Kitchen Status Updates (COOKING, READY, COMPLETED, CANCELLED)
     // ========================================================================
     if (!UUID_PATTERN.test(String(payload.orderId || '')) || !ORDER_STATUSES.has(payload.status)) {
@@ -500,7 +532,7 @@ export async function handleOrderRequest(
       return fail(409, 'Pesanan yang dibatalkan tidak dapat diubah');
     }
     if (currentOrder.payment_status === 'PAID') {
-      const progressRank: Record<string, number> = { NEW: 0, COOKING: 1, READY: 2, COMPLETED: 3 };
+      const progressRank: Record<string, number> = { NEW: 0, ACCEPTED: 0, COOKING: 1, READY: 2, COMPLETED: 3 };
       if ((progressRank[payload.status] ?? -1) < (progressRank[currentOrder.status] ?? -1)) {
         return fail(409, 'Status pesanan lunas hanya dapat bergerak maju sampai selesai');
       }
@@ -571,14 +603,16 @@ export async function handleOrderRequest(
     const hasStoredId = UUID_PATTERN.test(String(input.id || ''));
     const [{ data: byId }, { data: byRequest }] = await Promise.all([
       hasStoredId
-        ? admin.from('orders').select('id,status,payment_status').eq('id', input.id).eq('branch_id', branchId).maybeSingle()
+        ? admin.from('orders').select('id,status,payment_status,source').eq('id', input.id).eq('branch_id', branchId).maybeSingle()
         : Promise.resolve({ data: null }),
-      admin.from('orders').select('id,status,payment_status').eq('tenant_id', branch.tenant_id).eq('branch_id', branchId).eq('client_request_id', requestKey).maybeSingle(),
+      admin.from('orders').select('id,status,payment_status,source').eq('tenant_id', branch.tenant_id).eq('branch_id', branchId).eq('client_request_id', requestKey).maybeSingle(),
     ]);
     existingOrderId = byId?.id || byRequest?.id || '';
     const existingOrder = byId || byRequest;
     matchedByRequest = !byId && Boolean(byRequest) && UUID_PATTERN.test(String(input.clientRequestId || ''));
     existingStatus = String(existingOrder?.status || '');
+    // Kasir yang menyimpan bill self-order jelas sudah menanganinya.
+    if (source === 'POS' && existingStatus === 'NEW' && existingOrder?.source === 'SELF_ORDER') existingStatus = 'ACCEPTED';
     // Konten order yang sudah lunas merupakan snapshot transaksi. UI kasir
     // menguncinya, dan API juga wajib menolak klien lama/stale yang mencoba
     // mengganti item, meja, diskon, atau catatan melalui checkout_order.

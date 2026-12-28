@@ -58,7 +58,7 @@ import { AttendanceSessionError, listCloudAttendance, saveCloudAttendance } from
 import { deleteCloudMenuItem, deleteCloudRawMaterial, listCloudCatalog, listCloudRawMaterials, saveCloudMenuItem, saveCloudRawMaterial } from './services/catalogService';
 import { deleteCloudCondimentGroup, listCloudCondiments, saveCloudCondimentGroup, updateCloudOptionAvailability } from './services/condimentService';
 import { applyUnavailableOptions, countUnavailableOptions, setOptionsAvailability } from './utils/condimentUtils';
-import { getCloudOrder, getCloudOrdersByIds, listCloudOrders, listCloudOrdersForReport, listCloudOrdersForShiftAudit, listCloudOrdersSince, payCloudOrder, submitCloudOrder, subscribeCloudOrders, updateCloudOrderStatus, RealtimeConnectionState } from './services/orderService';
+import { acceptCloudOrder, getCloudOrder, getCloudOrdersByIds, listCloudOrders, listCloudOrdersForReport, listCloudOrdersForShiftAudit, listCloudOrdersSince, payCloudOrder, submitCloudOrder, subscribeCloudOrders, updateCloudOrderStatus, RealtimeConnectionState } from './services/orderService';
 import { getCloudActiveShift, listCloudShiftHistory, openCloudShift, closeCloudShift, subscribeCloudShift, ShiftServiceError } from './services/shiftService';
 import { subscribeBranchOperations } from './services/operationalRealtimeService';
 import { selectCashierShiftOrders, selectKitchenDisplayOrders } from './utils/orderQueue';
@@ -69,7 +69,7 @@ import { getCloudAttendanceConfig, getCloudTenantBrand, saveCloudTenantBrand } f
 import { listCloudExpenseRecords, saveCloudExpenseRecord } from './services/expenseService';
 import { createCloudBranch, listCloudBranches } from './services/branchService';
 import { formatOrderLabel } from './utils/orderNumber';
-import { createIncomingOrderTracker, observeIncomingOrders, type IncomingOrderTracker } from './utils/orderIncomingRules';
+import { createIncomingOrderTracker, isIncomingSettled, needsStaffAcceptance, observeIncomingOrders, type IncomingOrderTracker } from './utils/orderIncomingRules';
 import { buildBranchSelfOrderUrl } from './utils/selfOrderUrl';
 import { normalizeBranchId } from './utils/branchId';
 import { recoverFromAssetVersionError } from './utils/versionRecovery';
@@ -139,6 +139,23 @@ const saveDevicePrinterConfig = (config: PrinterConfig): void => {
 const CLOUD_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const isCloudUuid = (id?: string | null): boolean => CLOUD_UUID_PATTERN.test(String(id || ''));
 const isCloudOrderId = (id: string): boolean => isCloudUuid(id);
+
+const toIncomingEntry = (order: Order): IncomingOrderEntry => {
+  const merchant = resolveOrderMerchantChannel(order);
+  return {
+    id: order.id,
+    branchId: order.branchId,
+    orderNumber: order.orderNumber,
+    tableNumber: order.tableNumber,
+    customerName: order.customerName,
+    itemCount: order.items.reduce((sum, item) => sum + item.quantity, 0),
+    itemSummary: order.items.map((item) => `${item.quantity}× ${item.menuName}`).join(', '),
+    total: order.total,
+    createdAt: order.createdAt,
+    updatedAt: order.updatedAt,
+    channelLabel: merchant ? ONLINE_MERCHANT_META[merchant].fullLabel : 'Self-order',
+  };
+};
 
 const hasUnsavedOrderChanges = (draft: Partial<Order>, saved: Order): boolean => {
   // condimentsEnabled (saklar Topping) SENGAJA tidak dibandingkan: itu preferensi
@@ -1141,27 +1158,14 @@ export default function App() {
   const incomingReminderCountRef = useRef(0);
   const registerIncomingOrdersRef = useRef<(list: Order[]) => void>(() => undefined);
   registerIncomingOrdersRef.current = (list: Order[]) => {
-    if (!list.length) return;
-    const entries: IncomingOrderEntry[] = list.map((order) => {
-      const merchant = resolveOrderMerchantChannel(order);
-      return {
-        id: order.id,
-        orderNumber: order.orderNumber,
-        tableNumber: order.tableNumber,
-        customerName: order.customerName,
-        itemCount: order.items.reduce((sum, item) => sum + item.quantity, 0),
-        total: order.total,
-        createdAt: order.createdAt,
-        channelLabel: merchant ? ONLINE_MERCHANT_META[merchant].fullLabel : 'Self-order',
-        seen: false,
-      };
-    });
+    const entries = list.filter((order) => order.status === 'NEW' && !order.isAccepted).map(toIncomingEntry);
+    if (!entries.length) return;
     setIncomingOrders((current) => {
       const map = new Map(current.map((entry) => [entry.id, entry] as [string, IncomingOrderEntry]));
       entries.forEach((entry) => map.set(entry.id, entry));
       return [...map.values()].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 30);
     });
-    // Popup tetap tampil sampai kasir merespon (Buka / Sudah dilihat).
+    // Popup tetap tampil sampai pesanan diterima.
     setIncomingFlash(entries[0]);
     if (incomingFlashTimerRef.current) window.clearTimeout(incomingFlashTimerRef.current);
     incomingReminderCountRef.current = 0;
@@ -1228,44 +1232,52 @@ export default function App() {
       });
     }
   };
-  const incomingUnseen = incomingOrders.filter((entry) => !entry.seen).length;
+  const incomingPending = incomingOrders.length;
 
-  // Pengingat: selama ada pesanan baru yang belum direspon, alarm diulang tiap
-  // 20 detik (maks. 30 kali ≈ 10 menit) dan popup dimunculkan lagi, supaya
-  // tidak tertelan ramainya resto. Berhenti begitu kasir membuka pesanan atau
-  // menekan "Sudah dilihat".
+  // Pengingat: selama ada pesanan yang belum DITERIMA, alarm diulang tiap 20
+  // detik (maks. 30 kali ≈ 10 menit) dan popup dimunculkan lagi. Membuka pesanan
+  // hanya menunda bunyinya semenit, karena pelanggan masih menunggu jawaban.
   const incomingOrdersRef = useRef(incomingOrders);
   incomingOrdersRef.current = incomingOrders;
   useEffect(() => {
-    if (!incomingUnseen) { stopNativeOrderAlert(); return undefined; }
+    if (!incomingPending) { incomingReminderCountRef.current = 0; stopNativeOrderAlert(); return undefined; }
     const timer = window.setInterval(() => {
       if (incomingReminderCountRef.current >= 30) return;
       if (profileRef.current.soundNotificationsEnabled === false || activeTabRef.current === 'kds') return;
-      incomingReminderCountRef.current += 1;
-      const pending = incomingOrdersRef.current.filter((entry) => !entry.seen);
-      const first = pending[0];
+      const pending = incomingOrdersRef.current.filter((entry) => !((entry.snoozedUntil || 0) > Date.now()));
+      const first = pending[pending.length - 1];
       if (!first) return;
+      incomingReminderCountRef.current += 1;
       setIncomingFlash(first);
-      const rang = ringNativeOrderAlert(first.id, `${pending.length} pesanan belum direspon`,
+      const rang = ringNativeOrderAlert(first.id, `${pending.length} pesanan belum diterima`,
         `${first.tableNumber && first.tableNumber !== '-' ? `Meja ${first.tableNumber}` : first.channelLabel} · ${first.orderNumber}`);
       // Di APK alarm native sudah nyaring; di browser chime web diputar dua kali.
       try { playSelfOrderAlertSound(profileRef.current.soundCustomerOrder || 'Customer Order', !rang); } catch { /* audio terkunci */ }
     }, 20_000);
     return () => window.clearInterval(timer);
-  }, [incomingUnseen]);
+  }, [incomingPending]);
 
-  // Pesanan yang sudah diproses (bukan NEW lagi) atau lebih dari 3 jam keluar dari daftar.
+  // Daftar mengikuti database: yang sudah diterima/dimasak/dibayar dari perangkat
+  // mana pun keluar, dan self-order yang belum diterima tetap muncul walaupun
+  // layar kasir baru saja dimuat ulang. Lebih dari 3 jam dianggap kedaluwarsa.
   useEffect(() => {
-    if (!incomingOrders.length) return;
-    const statusById = new Map(orders.map((order) => [order.id, order.status] as [string, OrderStatus]));
-    const cutoff = Date.now() - 3 * 60 * 60 * 1000;
-    const next = incomingOrders.filter((entry) => {
-      const status = statusById.get(entry.id);
-      if (status && status !== 'NEW') return false;
-      return new Date(entry.createdAt).getTime() > cutoff;
+    if (!isTerminalUnlocked) return;
+    const fresh = (row: { createdAt: string; updatedAt?: string }) => new Date(row.updatedAt || row.createdAt).getTime() > Date.now() - 3 * 60 * 60 * 1000;
+    const byId = new Map(orders.map((order) => [order.id, order] as [string, Order]));
+    const listed = new Set(incomingOrders.map((entry) => entry.id));
+    const kept = incomingOrders.flatMap((entry) => {
+      const order = byId.get(entry.id);
+      if (!fresh(entry) || (entry.branchId && entry.branchId !== currentBranch.id) || (order && isIncomingSettled(entry, order))) return [];
+      return order?.updatedAt && entry.updatedAt && order.updatedAt > entry.updatedAt
+        ? [{ ...toIncomingEntry(order), snoozedUntil: entry.snoozedUntil }]
+        : [entry];
     });
-    if (next.length !== incomingOrders.length) setIncomingOrders(next);
-  }, [orders, incomingOrders]);
+    const missing = orders.filter((order) => !listed.has(order.id) && order.branchId === currentBranch.id
+      && needsStaffAcceptance(order) && fresh(order)).map(toIncomingEntry);
+    const next = [...kept, ...missing].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 30);
+    // Hanya disimpan bila benar-benar berubah, supaya tidak memicu render berulang.
+    if (next.length !== incomingOrders.length || next.some((entry, index) => entry !== incomingOrders[index])) setIncomingOrders(next);
+  }, [orders, incomingOrders, isTerminalUnlocked, currentBranch.id]);
 
   // Pemantau pesanan pelanggan saat kasir TIDAK di tab POS/Dapur. Dulu seluruh
   // deteksi pesanan hanya hidup di POS/KDS: kasir yang membuka Meja, Shift,
@@ -1286,6 +1298,17 @@ export default function App() {
       });
       const scoped = rows.filter((order) => !order.branchId || order.branchId === branchId);
       if (!scoped.length) return;
+      // Status yang sudah berubah di perangkat lain (mis. diterima kasir sebelah)
+      // ikut diperbarui, agar daftar "belum diterima" tidak memakai salinan lama.
+      setOrders((current) => {
+        const byId = new Map(scoped.map((order) => [order.id, order] as [string, Order]));
+        const newer = (order: Order) => {
+          const row = byId.get(order.id);
+          return row && (row.updatedAt || '') > (order.updatedAt || '') ? row : order;
+        };
+        return current.some((order) => newer(order) !== order) ? current.map(newer) : current;
+      });
+      setIncomingOrders((current) => current.filter((entry) => !scoped.some((order) => order.id === entry.id && isIncomingSettled(entry, order))));
       // Tracker bersama dengan pemantau POS/KDS: order yang sudah diberitahukan
       // di POS tidak berbunyi/tercetak dua kali di sini; order baru saat kasir
       // berada di tab lain (Meja/Shift/Pengaturan) tetap deteksi + auto-cetak.
@@ -2345,6 +2368,40 @@ export default function App() {
     showPushToast('Update Status Dapur', `Status order ${label} diperbarui menjadi ${newStatus}.`);
   };
 
+  // Kasir menerima pesanan pelanggan; layar tamu berubah menjadi "diterima".
+  const [acceptingOrderIds, setAcceptingOrderIds] = useState<string[]>([]);
+  const acceptingOrderIdsRef = useRef(new Set<string>());
+  const handleAcceptOrder = async (orderId: string, shownTotal?: number): Promise<void> => {
+    if (acceptingOrderIdsRef.current.has(orderId)) return;
+    const branchId = currentBranch.id;
+    const apply = (saved: Order) => setOrders((current) => current.map((order) => (order.id === saved.id ? saved : order)));
+    acceptingOrderIdsRef.current.add(orderId);
+    setAcceptingOrderIds([...acceptingOrderIdsRef.current]);
+    try {
+      const local = orders.find((order) => order.id === orderId);
+      if (cloudReadiness.supabase) apply(await acceptCloudOrder(branchId, orderId, shownTotal));
+      else if (local) apply({ ...local, isAccepted: true });
+      const remaining = incomingOrdersRef.current.filter((entry) => entry.id !== orderId);
+      setIncomingOrders((current) => current.filter((entry) => entry.id !== orderId));
+      // Pesanan terlama berikutnya langsung tampil, jadi antrean habis satu per satu.
+      setIncomingFlash(remaining[remaining.length - 1] || null);
+      showPushToast('Pesanan Diterima', local ? `${formatOrderLabel(local, orders)} · pelanggan sudah diberi tahu.` : 'Pelanggan sudah diberi tahu.');
+    } catch (error) {
+      showPushToast('Pesanan Belum Diterima', error instanceof Error ? error.message : 'Periksa internet lalu coba lagi.');
+      if (cloudReadiness.supabase) void getCloudOrder(branchId, orderId).then((latest) => {
+        if (!latest) return;
+        apply(latest);
+        // Tampilkan isi terbarunya supaya ketukan berikutnya memakai total yang benar.
+        setIncomingOrders((current) => current.flatMap((entry) => (
+          entry.id !== orderId ? [entry] : isIncomingSettled(entry, latest) ? [] : [{ ...toIncomingEntry(latest), snoozedUntil: entry.snoozedUntil }]
+        )));
+      }).catch(() => undefined);
+    } finally {
+      acceptingOrderIdsRef.current.delete(orderId);
+      setAcceptingOrderIds([...acceptingOrderIdsRef.current]);
+    }
+  };
+
   // Customer Self-Order Submission from Meja QR Code
   const handleSubmitCustomerOrder = async (newOrder: Order): Promise<Order> => {
     const targetBranchId = newOrder.branchId || currentBranch.id;
@@ -3041,7 +3098,8 @@ export default function App() {
     />
   ) : null;
   const openIncomingOrder = (entry: IncomingOrderEntry) => {
-    setIncomingOrders((current) => current.map((row) => (row.id === entry.id ? { ...row, seen: true } : row)));
+    setIncomingOrders((current) => current.map((row) => (row.id === entry.id ? { ...row, snoozedUntil: Date.now() + 60_000 } : row)));
+    stopNativeOrderAlert();
     setIncomingFlash(null);
     setSystemPortal('KASIR');
     setActiveTab('pos');
@@ -3059,15 +3117,11 @@ export default function App() {
       {!isAttendanceTerminal && (
         <IncomingOrderBell
           entries={incomingOrders}
-          flash={incomingFlash}
+          flash={incomingFlash ? incomingOrders.find((entry) => entry.id === incomingFlash.id) || null : null}
+          acceptingIds={acceptingOrderIds}
+          onAccept={(entry) => void handleAcceptOrder(entry.id, entry.total)}
           onOpenOrder={openIncomingOrder}
-          onMarkAllSeen={() => { setIncomingOrders((current) => current.map((row) => ({ ...row, seen: true }))); setIncomingFlash(null); }}
           onDismissFlash={() => setIncomingFlash(null)}
-          onFlashSeen={() => {
-            setIncomingOrders((current) => current.map((row) => ({ ...row, seen: true })));
-            setIncomingFlash(null);
-            stopNativeOrderAlert();
-          }}
         />
       )}
       {hrBellNode}
@@ -3206,6 +3260,8 @@ export default function App() {
               )).sort((a, b) => a.localeCompare(b, 'id'))}
               onSaveHoldOrder={handleSaveHoldOrder}
               onVoidOrder={handleVoidOrder}
+              onAcceptOrder={(order) => void handleAcceptOrder(order.id, order.total)}
+              acceptingOrderIds={acceptingOrderIds}
               onPrintPreBill={handlePrintPreBill}
               onSelectExistingOrderToEdit={(ord) => {
                 showPushToast('Order Dimuat', `Order ${formatOrderLabel(ord)} dibuka di Kasir.`);

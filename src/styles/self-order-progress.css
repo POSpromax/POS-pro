@@ -1,0 +1,82 @@
+/* Layar menunggu self-order. Semua gerak hanya transform/opacity, pelan, dan
+   tidak ada yang berputar atau berkedip supaya nyaman dilihat lama. */
+.so6-card { overflow: hidden; }
+.so6-stage { position: relative; margin: .25rem auto 0; max-width: 21rem; animation: so6In 600ms cubic-bezier(.16, 1, .3, 1) both; }
+.so6-svg { display: block; width: 100%; height: auto; overflow: visible; }
+.so6-tap { display: block; width: 100%; padding: 0; border: 0; background: none; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.so6-tap:focus-visible { outline: 3px solid var(--so-brand); outline-offset: -4px; border-radius: 1.5rem; }
+
+.so6-floor { fill: var(--so-surface-muted); }
+.so6-brand { fill: var(--so-brand); }
+.so6-brand-deep { fill: var(--so-brand-strong); }
+.so6-ink { fill: #33272a; }
+.so6-paper { fill: #fffaf3; }
+.so6-paper-edge { stroke: #e2d3c2; stroke-width: 1; }
+.so6-gold { fill: #f2b233; }
+.so6-line { fill: none; stroke: #cbb9a8; stroke-width: 3; stroke-linecap: round; }
+.so6-broth { fill: #e9b872; }
+.so6-ball { fill: #a9765a; }
+.so6-ball-shine { fill: #d3a68c; }
+.so6-noodle { fill: none; stroke: #f7dc93; stroke-width: 6; stroke-linecap: round; }
+.so6-leaf { fill: #4e9a51; }
+.so6-handle { fill: none; stroke: var(--so-brand-strong); stroke-width: 7; stroke-linecap: round; }
+.so6-route { fill: none; stroke: var(--so-border-strong); stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 1 9; }
+.so-dark .so6-ink { fill: #55464a; }
+
+/* Tiket meluncur mengikuti lengkung: sumbu X dan Y digerakkan terpisah. */
+.so6-ticket-x { transform: translate(86px, 0); animation: so6TicketX 3.8s cubic-bezier(.5, 0, .4, 1) infinite; }
+.so6-ticket-y { transform: translate(0, 92px); animation: so6TicketY 3.8s linear infinite; }
+@keyframes so6TicketX { 0%, 8% { transform: translate(86px, 0); opacity: 0; } 18% { opacity: 1; } 62% { opacity: 1; } 74%, 100% { transform: translate(248px, 0); opacity: 0; } }
+@keyframes so6TicketY {
+  0%, 8% { transform: translate(0, 92px); animation-timing-function: cubic-bezier(.2, .6, .4, 1); }
+  41% { transform: translate(0, 48px); animation-timing-function: cubic-bezier(.6, 0, .8, .4); }
+  74%, 100% { transform: translate(0, 96px); }
+}
+.so6-bell { transform-box: fill-box; transform-origin: 50% 100%; animation: so6Bell 3.8s ease-in-out infinite; }
+@keyframes so6Bell { 0%, 70%, 100% { transform: rotate(0); } 75% { transform: rotate(-7deg); } 81% { transform: rotate(5deg); } 87% { transform: rotate(-2deg); } }
+
+.so6-steam path { fill: none; stroke: var(--so-text-faint); stroke-width: 5; stroke-linecap: round; opacity: 0; animation: so6Steam 3.6s ease-in-out infinite; }
+.so6-steam path:nth-child(2) { animation-delay: 1.1s; }
+.so6-steam path:nth-child(3) { animation-delay: 2.1s; }
+@keyframes so6Steam { 0% { opacity: 0; transform: translateY(10px); } 45% { opacity: .4; } 100% { opacity: 0; transform: translateY(-12px); } }
+
+.so6-bob { animation: so6Bob 3.4s ease-in-out calc(var(--i) * -.7s) infinite; }
+[data-stage="COOKING"] .so6-bob { animation-duration: 2.2s; }
+@keyframes so6Bob { 0%, 100% { transform: translateY(2px); } 50% { transform: translateY(-4px); } }
+.so6-jump { animation: so6Jump 900ms both; }
+@keyframes so6Jump {
+  0% { transform: translateY(0); animation-timing-function: cubic-bezier(.2, .7, .4, 1); }
+  45% { transform: translateY(-58px); animation-timing-function: cubic-bezier(.6, 0, .8, .4); }
+  85% { transform: translateY(4px); }
+  100% { transform: translateY(0); }
+}
+.so6-flame { fill: #f59a23; transform-box: fill-box; transform-origin: 50% 100%; animation: so6Flame 1.5s ease-in-out calc(var(--i) * -.45s) infinite alternate; }
+@keyframes so6Flame { from { transform: scale(.88, .82); } to { transform: scale(1, 1.08); } }
+.so6-spark { fill: #f2b233; transform-box: fill-box; transform-origin: center; animation: so6Spark 2.8s ease-in-out calc(var(--i) * .7s) infinite; }
+@keyframes so6Spark { 0%, 100% { opacity: .25; transform: scale(.7); } 50% { opacity: 1; transform: scale(1.1); } }
+
+.so6-stamp { position: absolute; right: 14%; top: 8%; display: flex; width: 3rem; height: 3rem; align-items: center; justify-content: center; border-radius: 999px; background: #12805c; color: #fff; animation: so6Stamp 520ms cubic-bezier(.16, 1, .3, 1) 250ms both; }
+@keyframes so6Stamp { from { opacity: 0; transform: scale(1.8); } to { opacity: 1; transform: none; } }
+.so6-count { position: absolute; left: 6%; top: 8%; border-radius: 999px; background: var(--so-surface-soft); padding: .35rem .7rem; color: var(--so-text-soft); font-size: .75rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+.so6-steps { display: grid; grid-template-columns: repeat(4, 1fr); margin: 1.25rem 0 0; padding: 0; list-style: none; }
+.so6-steps li { position: relative; display: grid; justify-items: center; gap: .45rem; color: var(--so-text-muted); font-size: .75rem; font-weight: 700; }
+.so6-steps li + li::before { content: ""; position: absolute; top: .8rem; right: calc(50% + .95rem); left: calc(-50% + .95rem); height: .2rem; border-radius: 999px; background: var(--so-surface-muted); transition: background 600ms ease; }
+.so6-steps li:is([data-state="done"], [data-state="now"])::before { background: var(--so-brand); }
+.so6-steps li:is([data-state="done"], [data-state="now"]) { color: var(--so-text); }
+.so6-dot { display: flex; width: 1.75rem; height: 1.75rem; align-items: center; justify-content: center; border-radius: 999px; background: var(--so-surface-muted); color: #fff; transition: background 400ms ease; }
+[data-state="done"] > .so6-dot { background: var(--so-brand); }
+[data-state="now"] > .so6-dot { background: var(--so-brand-soft); box-shadow: inset 0 0 0 2px var(--so-brand); }
+[data-state="now"] > .so6-dot::after { content: ""; width: .6rem; height: .6rem; border-radius: 999px; background: var(--so-brand); animation: so6Breathe 2.4s ease-in-out infinite; }
+@keyframes so6Breathe { 0%, 100% { transform: scale(.75); } 50% { transform: scale(1.1); } }
+
+.so6-tip { margin: 1.1rem auto 0; min-height: 2.6rem; max-width: 32ch; color: var(--so-text-soft); font-size: .8125rem; font-weight: 600; line-height: 1.55; text-wrap: balance; animation: so6Tip 7s ease both; }
+@keyframes so6Tip { 0% { opacity: 0; transform: translateY(5px); } 8%, 100% { opacity: 1; transform: none; } }
+@keyframes so6In { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .so6-card *, .so6-card *::after { animation: none !important; transition: none !important; }
+  .so6-steam path { opacity: .35; }
+  .so6-ticket-x { transform: translate(161px, 0); }
+  .so6-ticket-y { transform: translate(0, 52px); }
+}

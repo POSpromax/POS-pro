@@ -127,6 +127,10 @@ export const payCloudOrder = (
     }),
   });
 
+/** Kasir menerima pesanan pelanggan. expectedTotal = total yang tampil saat tombol ditekan. */
+export const acceptCloudOrder = (branchId: string, orderId: string, expectedTotal?: number): Promise<Order> =>
+  request<Order>('/api/orders', { method: 'PATCH', body: JSON.stringify({ branchId, orderId, expectedTotal, action: 'ACCEPT' }) });
+
 export const updateCloudOrderStatus = (branchId: string, orderId: string, status: OrderStatus, shiftId?: string, reason?: string): Promise<void> =>
   request<void>('/api/orders', { method: 'PATCH', body: JSON.stringify({ branchId, orderId, status, shiftId, reason }) });
 

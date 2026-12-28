@@ -686,7 +686,6 @@
 .theme-self-order.so4 .so-stepper button:last-child { background: var(--so-brand); color: #fff; }
 .theme-self-order.so4 .so-cart-footer { border-radius: 1.75rem 1.75rem 0 0; box-shadow: 0 -12px 34px rgb(120 60 20 / 10%); border-top: 0; }
 .theme-self-order.so4 .so-cart-footer button { border-radius: 999px; }
-.theme-self-order.so4 .so-success > section:first-of-type { background: var(--so-ink); border-radius: 2rem; }
 .theme-self-order.so4 .so-action-card { border-radius: 1.35rem; box-shadow: var(--so4-shadow-sm); border-color: var(--so-border); }
 .theme-self-order.so4 .so-action-card:active { transform: scale(.96); }
 
@@ -1340,10 +1339,6 @@ html[data-so-dir="backward"]::view-transition-new(root) { animation-name: so5VtI
 }
 .theme-self-order.so4.so-dark .so5-ticket-cut {
   background: radial-gradient(circle at .25rem -.1rem, transparent .3rem, #22222a .32rem) 0 0 / .5rem .35rem repeat-x;
-}
-.theme-self-order.so4.so-dark .so-success > section:first-of-type {
-  background: linear-gradient(160deg, #24242d 0%, #17171d 100%);
-  border: 1px solid var(--so-border-strong);
 }
 .theme-self-order.so-dark .so-sending > div:first-child { background: color-mix(in srgb, var(--so-brand) 14%, var(--so-surface)); }
 @media (min-width: 541px) {
