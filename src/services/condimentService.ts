@@ -2,6 +2,24 @@ import type { CondimentGroup, CondimentLegacyQuickPreset, CondimentQuickPreset }
 import { getSupabase } from '../lib/supabase';
 import { getCloudTenantContext } from './tenantContextService';
 
+/** Pintasan kasir: ubah status habis/tersedia tanpa menulis ulang grup. */
+export async function updateCloudOptionAvailability(params: {
+  branchId: string;
+  optionId?: string;
+  isAvailable?: boolean;
+  action?: 'RESTORE_ALL';
+}): Promise<{ optionIds: string[]; isAvailable: boolean }> {
+  const { data: { session } } = await getSupabase().auth.getSession();
+  const response = await fetch('/api/condiment-availability', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` },
+    body: JSON.stringify(params),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || 'Status topping gagal disimpan');
+  return data as { optionIds: string[]; isAvailable: boolean };
+}
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 type SelfOrderRole = NonNullable<CondimentGroup['selfOrderRole']>;

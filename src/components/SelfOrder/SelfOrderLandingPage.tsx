@@ -47,7 +47,7 @@ import {
 } from '../../types/pos';
 import {getPublicOrder, getPublicOrderStatus} from '../../services/orderService';
 import {sendTableServiceRequest, type ServiceRequestType} from '../../services/serviceRequestService';
-import {CondimentSelectionModal} from '../POS/CondimentSelectionModal';
+import {CondimentSelectionModal, minimumChoices} from '../POS/CondimentSelectionModal';
 import {LandingPromoCarousel} from './LandingPromoCarousel';
 import {HeroSlideshow} from './HeroSlideshow';
 import {bumpCard, flyToCart, reducedMotion, runStepTransition, supportsViewTransition} from './selfOrderMotion';
@@ -176,18 +176,6 @@ const normalizeTableNum = (value: string) => {
 
 const normalizeCondimentLabel = (value: string) =>
   value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-
-const resolveSelfOrderRole = (group: CondimentGroup): 'NONE' | 'BROTH' | 'FILLING' => {
-  if (group.selfOrderRole === 'BROTH' || group.selfOrderRole === 'FILLING') {
-    return group.selfOrderRole;
-  }
-
-  // Canonical groups self-heal even when an older branch config stored NONE.
-  const normalized = normalizeCondimentLabel(group.name);
-  if (normalized.includes('KUAH')) return 'BROTH';
-  if (normalized.includes('ISIAN')) return 'FILLING';
-  return 'NONE';
-};
 
 const SELF_ORDER_STEP_LABELS = ['Data', 'Menu', 'Cek'] as const;
 
@@ -771,22 +759,27 @@ export const SelfOrderLandingPage: React.FC<SelfOrderLandingPageProps> = ({
       );
 
       const selectedGroups = cartItem.selectedCondiments || [];
+      const soldOutOption = applicableGroups
+        .flatMap((group) => {
+          const chosen = selectedGroups.find((selection) => normalizeCondimentLabel(selection.groupName) === normalizeCondimentLabel(group.name))?.options || [];
+          return group.options.filter((option) => option.isAvailable === false && chosen.includes(option.name));
+        })[0];
+      if (soldOutOption) {
+        toast('Pilihan Baru Saja Habis', `${soldOutOption.name} untuk ${cartItem.menuName} sudah habis. Pilih yang lain lalu simpan.`);
+        setEditingCartItemId(cartItem.id);
+        setActiveItemForCondiment(menu);
+        return;
+      }
       const missingGroup = applicableGroups.find((group) => {
         const normalizedGroup = normalizeCondimentLabel(group.name);
-        const role = resolveSelfOrderRole(group);
-        const mustChoose = group.required === true
-          || group.isRequired === true
-          || (group.minSelect || 0) > 0
-          || role === 'BROTH'
-          || role === 'FILLING';
-
-        if (!mustChoose) return false;
+        const minimum = minimumChoices(group, true);
+        if (!minimum) return false;
 
         const selected = selectedGroups.find(
           (selection) => normalizeCondimentLabel(selection.groupName) === normalizedGroup,
         );
         const selectedCount = selected?.options?.filter(Boolean).length || 0;
-        return selectedCount === 0 || selectedCount < Number(group.minSelect || 0);
+        return selectedCount < minimum;
       });
 
       if (missingGroup) {

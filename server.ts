@@ -20,6 +20,7 @@ import { getPublicCatalog } from './src/server/publicCatalog';
 import { getPublicSelfOrderStatus } from './src/server/publicSelfOrderStatus';
 import { handleCloudinarySign } from './src/server/cloudinarySign';
 import { handleTableSessionRequest } from './src/server/tableSession';
+import { handleCondimentAvailabilityRequest } from './src/server/condimentAvailability';
 import { handleBranchRequest } from './src/server/branchManagement';
 import { handleDataResetRequest } from './src/server/dataReset';
 import { handleTransactionPurgeRequest } from './src/server/transactionPurge';
@@ -358,6 +359,17 @@ async function startServer() {
       res.status(result.status).json(result.data);
     } catch {
       res.status(503).json({ error: 'Server token belum dikonfigurasi' });
+    }
+  });
+
+  app.post('/api/condiment-availability', async (req, res) => {
+    try {
+      const authorization = req.header('Authorization') || '';
+      const accessToken = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+      const result = await handleCondimentAvailabilityRequest(req.body || {}, accessToken, getSupabaseAdmin());
+      res.status(result.status).json(result.data);
+    } catch {
+      res.status(503).json({ error: 'Status topping belum dapat disimpan. Coba lagi.' });
     }
   });
 

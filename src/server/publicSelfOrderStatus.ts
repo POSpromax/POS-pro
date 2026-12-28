@@ -57,7 +57,7 @@ export async function getPublicSelfOrderStatus(
     .maybeSingle();
   if (!branch?.is_active) return { status: 404, data: { error: 'Outlet tidak tersedia' } };
 
-  const [{ data: tables }, { data: activeShift }, { data: menus }] = await Promise.all([
+  const [{ data: tables }, { data: activeShift }, { data: menus }, { data: unavailableOptions }] = await Promise.all([
     admin
       .from('restaurant_tables')
       .select('id,number,capacity,status,self_order_enabled,active_order_id')
@@ -75,6 +75,11 @@ export async function getPublicSelfOrderStatus(
       .from('menu_items')
       .select('id,stock_count,is_available')
       .eq('branch_id', resolvedBranchId),
+    admin
+      .from('condiment_options')
+      .select('id,condiment_groups!inner(branch_id)')
+      .eq('condiment_groups.branch_id', resolvedBranchId)
+      .eq('is_available', false),
   ]);
 
   const businessEnabledMenus = (menus || []).filter((menu) => menu.is_available !== false);
@@ -128,6 +133,8 @@ export async function getPublicSelfOrderStatus(
       branchId: resolvedBranchId,
       isShiftActive: Boolean(activeShift?.id),
       availableMenuIds,
+      // undefined bila gagal dibaca: klien mempertahankan status terakhir.
+      unavailableOptionIds: unavailableOptions?.map((option) => String(option.id)),
       tables: (tables || []).map((table) => ({
         id: table.id,
         number: table.number,

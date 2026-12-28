@@ -107,15 +107,26 @@ export const isGroupRequired = (
   return configuredRequired || role === 'BROTH' || role === 'FILLING';
 };
 
+/**
+ * Jumlah pilihan minimum yang masih mungkin dipenuhi. Grup wajib yang semua
+ * opsinya habis tidak boleh mengunci pelanggan dari memesan menunya.
+ */
+export const minimumChoices = (group: CondimentGroup, isSelfOrder: boolean): number =>
+  isGroupRequired(group, isSelfOrder)
+    ? Math.min(Math.max(1, Number(group.minSelect || 1)), availableOptions(group).length)
+    : 0;
+
 const isSingleGroup = (group: CondimentGroup): boolean =>
   group.mode === 'PAKET' || Number(group.maxSelect || 0) === 1;
 
 const visibleOptions = (group: CondimentGroup) =>
   group.options.filter(
     (option) =>
-      option.isAvailable !== false &&
       !(resolveSelfOrderRole(group) === 'FILLING' && isLegacyPresetOption(option.name)),
   );
+
+const availableOptions = (group: CondimentGroup) =>
+  visibleOptions(group).filter((option) => option.isAvailable !== false);
 
 const limitPreset = (group: CondimentGroup, names: string[]) => {
   if (isSingleGroup(group)) return names.slice(0, 1);
@@ -211,6 +222,7 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
   const [missingGroupId, setMissingGroupId] = useState<string | null>(null);
   const [showMini, setShowMini] = useState(false);
   const sheetScrollRef = useRef<HTMLDivElement>(null);
+  const sessionRef = useRef<{ itemId: string; initial: SelectedCondimentGroup[] } | null>(null);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -222,10 +234,24 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
   }, [isOpen]);
 
   useEffect(() => {
+    if (!isOpen || !menuItem) {
+      sessionRef.current = null;
+      return;
+    }
+    // Daftar topping bisa berubah saat lembar terbuka (ada yang baru habis).
+    // Buang hanya pilihan yang habis; pilihan lain dan catatan tidak direset.
+    if (sessionRef.current?.itemId === menuItem.id && sessionRef.current.initial === initialSelectedCondiments) {
+      setSelections((current) => Object.fromEntries(applicableGroups.map((group) => {
+        const available = new Set(availableOptions(group).map((option) => option.name));
+        return [group.id, (current[group.id] || []).filter((name) => available.has(name))];
+      })));
+      return;
+    }
+    sessionRef.current = { itemId: menuItem.id, initial: initialSelectedCondiments };
     const initial: Record<string, string[]> = {};
 
     applicableGroups.forEach((group) => {
-      const available = visibleOptions(group);
+      const available = availableOptions(group);
       const valid = new Set(available.map((option) => normalizeChoice(option.name)));
       const existing = initialSelectedCondiments.find(
         (selection) =>
@@ -263,7 +289,7 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
     setQuantity(1);
     setMissingGroupId(null);
     setShowMini(false);
-  }, [applicableGroups, initialNotes, initialSelectedCondiments, isSelfOrder]);
+  }, [applicableGroups, initialNotes, initialSelectedCondiments, isOpen, isSelfOrder, menuItem]);
 
   if (!isOpen || !menuItem) return null;
 
@@ -315,8 +341,8 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
     const names = preset === 'BAKSO_ONLY' ? baksoOnlyPreset : campurPreset;
     if (!names.length) {
       onShowToast?.(
-        'Preset Belum Dikonfigurasi',
-        `Atur preset ${preset === 'BAKSO_ONLY' ? 'Bakso Saja' : 'Campur'} di Pengaturan → Daftar Isian / Topping.`,
+        'Racikan Tidak Tersedia',
+        `Isi ${preset === 'BAKSO_ONLY' ? 'Bakso Saja' : 'Campur'} sedang habis atau belum diatur. Pilih isian satu per satu.`,
       );
       return;
     }
@@ -347,8 +373,7 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
   const handleSave = () => {
     for (const group of applicableGroups) {
       const selected = selections[group.id] || [];
-      const required = isGroupRequired(group, isSelfOrder);
-      const min = required ? Math.max(1, Number(group.minSelect || 1)) : 0;
+      const min = minimumChoices(group, isSelfOrder);
       const max = isSingleGroup(group) ? 1 : Number(group.maxSelect || 0);
 
       if (selected.length < min) {
@@ -393,11 +418,12 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
 
   const renderGroup = (group: CondimentGroup) => {
     const selected = selections[group.id] || [];
-    const required = isGroupRequired(group, isSelfOrder);
+    const minimum = minimumChoices(group, isSelfOrder);
+    const required = minimum > 0;
     const single = isSingleGroup(group);
     const options = visibleOptions(group);
     const role = resolveSelfOrderRole(group);
-    const satisfied = !required || selected.length >= Math.max(1, Number(group.minSelect || 1));
+    const satisfied = selected.length >= minimum;
     const rule = single ? 'Pilih 1' : group.maxSelect ? `Pilih hingga ${group.maxSelect}` : 'Boleh pilih lebih dari satu';
 
     return (
@@ -420,14 +446,16 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
           {options.map((option) => {
             const active = selected.includes(option.name);
             const price = Number(option.price || 0);
+            const soldOut = option.isAvailable === false;
             return (
-              <button key={option.id} type="button" data-active={active} aria-pressed={active} onClick={() => toggleOption(group, option.name)} className="so-option">
+              <button key={option.id} type="button" disabled={soldOut} data-active={active} aria-pressed={active} onClick={() => toggleOption(group, option.name)} className={`so-option ${soldOut ? 'cursor-not-allowed opacity-55' : ''}`}>
                 <span className={`so-option-mark ${single ? 'rounded-full' : 'rounded-md'}`}>
                   {active && (single ? <span className="h-2 w-2 rounded-full bg-white" /> : <Check className="h-3 w-3 stroke-[3.2]" />)}
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="line-clamp-2 text-[13px] font-semibold leading-snug">{displayOption(option.name)}</span>
-                  {price > 0 && <span data-price className="mt-0.5 block text-[12px] font-bold text-[var(--so-brand-strong)]">+{price.toLocaleString('id-ID')}</span>}
+                  {soldOut && <span className="mt-0.5 block text-[12px] font-bold">Habis</span>}
+                  {!soldOut && price > 0 && <span data-price className="mt-0.5 block text-[12px] font-bold text-[var(--so-brand-strong)]">+{price.toLocaleString('id-ID')}</span>}
                 </span>
               </button>
             );
@@ -448,8 +476,8 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
       </div>
       <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-3">
         {([
-          {key: 'BAKSO_ONLY' as const, title: 'Bakso Saja', detail: baksoOnlyPreset.map(displayOption).join(' + ') || 'Atur preset di Pengaturan', active: sameSelection(selections[fillingGroup.id] || [], baksoOnlyPreset)},
-          {key: 'CAMPUR' as const, title: 'Campur', detail: campurPreset.length ? `${campurPreset.length} isian` : 'Atur preset di Pengaturan', active: sameSelection(selections[fillingGroup.id] || [], campurPreset)},
+          {key: 'BAKSO_ONLY' as const, title: 'Bakso Saja', detail: baksoOnlyPreset.map(displayOption).join(' + ') || 'Tidak tersedia', active: sameSelection(selections[fillingGroup.id] || [], baksoOnlyPreset)},
+          {key: 'CAMPUR' as const, title: 'Campur', detail: campurPreset.length ? `${campurPreset.length} isian` : 'Tidak tersedia', active: sameSelection(selections[fillingGroup.id] || [], campurPreset)},
         ]).map((preset) => (
           <button key={preset.key} type="button" onClick={() => applyInstantPreset(preset.key)} className={`min-h-[68px] rounded-[1.05rem] border p-3 text-left transition active:scale-[.985] ${preset.active ? 'border-[var(--so-brand)] bg-[var(--so-brand-soft)] text-[var(--so-text)] shadow-[0_8px_20px_rgba(15,23,42,.04)]' : 'border-[var(--so-border)] bg-[var(--so-surface-soft)] text-[var(--so-text)]'}`}>
             <span className="flex items-center justify-between gap-2">
@@ -540,8 +568,8 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
     );
   }
 
-  const requiredGroups = applicableGroups.filter((group) => isGroupRequired(group, isSelfOrder));
-  const doneRequired = requiredGroups.filter((group) => (selections[group.id] || []).length >= Math.max(1, Number(group.minSelect || 1))).length;
+  const requiredGroups = applicableGroups.filter((group) => minimumChoices(group, isSelfOrder) > 0);
+  const doneRequired = requiredGroups.filter((group) => (selections[group.id] || []).length >= minimumChoices(group, isSelfOrder)).length;
   const lineTotal = finalUnitPrice * (allowQuantity ? quantity : 1);
 
   return (
@@ -578,7 +606,7 @@ export const CondimentSelectionModal: React.FC<CondimentSelectionModalProps> = (
             {requiredGroups.length > 1 && (
               <div className="mt-3 flex flex-wrap gap-1.5">
                 {requiredGroups.map((group) => {
-                  const ok = (selections[group.id] || []).length >= Math.max(1, Number(group.minSelect || 1));
+                  const ok = (selections[group.id] || []).length >= minimumChoices(group, isSelfOrder);
                   return (
                     <button key={group.id} type="button" onClick={() => document.getElementById(`so-group-${group.id}`)?.scrollIntoView({behavior: 'smooth', block: 'center'})}
                       className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11.5px] font-bold transition ${ok ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-[var(--so-border)] bg-[var(--so-surface)] text-[var(--so-text-soft)]'}`}>

@@ -56,7 +56,8 @@ import {
 } from './services/staffService';
 import { AttendanceSessionError, listCloudAttendance, saveCloudAttendance } from './services/attendanceService';
 import { deleteCloudMenuItem, deleteCloudRawMaterial, listCloudCatalog, listCloudRawMaterials, saveCloudMenuItem, saveCloudRawMaterial } from './services/catalogService';
-import { deleteCloudCondimentGroup, listCloudCondiments, saveCloudCondimentGroup } from './services/condimentService';
+import { deleteCloudCondimentGroup, listCloudCondiments, saveCloudCondimentGroup, updateCloudOptionAvailability } from './services/condimentService';
+import { applyUnavailableOptions, countUnavailableOptions, setOptionsAvailability } from './utils/condimentUtils';
 import { getCloudOrder, getCloudOrdersByIds, listCloudOrders, listCloudOrdersForReport, listCloudOrdersForShiftAudit, listCloudOrdersSince, payCloudOrder, submitCloudOrder, subscribeCloudOrders, updateCloudOrderStatus, RealtimeConnectionState } from './services/orderService';
 import { getCloudActiveShift, listCloudShiftHistory, openCloudShift, closeCloudShift, subscribeCloudShift, ShiftServiceError } from './services/shiftService';
 import { subscribeBranchOperations } from './services/operationalRealtimeService';
@@ -640,6 +641,7 @@ export default function App() {
           const availableIds = new Set(status.availableMenuIds || []);
           setTables(status.tables);
           setPublicSelfOrderShiftActive(status.isShiftActive === true);
+          setCondimentGroups((groups) => applyUnavailableOptions(groups, status.unavailableOptionIds));
           setMenuItems((items) => items.map((item) => ({ ...item, isAvailable: availableIds.has(item.id) })));
         })
         .catch(() => undefined)
@@ -2364,6 +2366,7 @@ export default function App() {
             const availableIds = new Set(status.availableMenuIds || []);
             setTables(status.tables);
             setPublicSelfOrderShiftActive(status.isShiftActive === true);
+            setCondimentGroups((groups) => applyUnavailableOptions(groups, status.unavailableOptionIds));
             setMenuItems((items) => items.map((item) => ({ ...item, isAvailable: availableIds.has(item.id) })));
           }).catch(() => undefined);
         } else {
@@ -2379,6 +2382,7 @@ export default function App() {
           void getPublicCatalogContext(targetBranchId).then((ctx) => {
             setTables(ctx.tables);
             setMenuItems(ctx.menuItems);
+            setCondimentGroups(ctx.condimentGroups);
             setPublicSelfOrderShiftActive(ctx.isShiftActive === true);
           }).catch(() => undefined);
         } else {
@@ -2486,10 +2490,35 @@ export default function App() {
     if (group) handleSaveCondimentGroup({ ...group, isActive });
   };
 
-  const handleToggleOptionAvailable = (groupId: string, optionId: string, isAvailable: boolean) => {
-    const group = condimentGroups.find((item) => item.id === groupId);
-    if (group) handleSaveCondimentGroup({ ...group, options: group.options.map((option) => option.id === optionId ? { ...option, isAvailable } : option) });
+  // Pintasan topping habis dari halaman kasir. Mode cloud hanya mengirim satu
+  // status; menyimpan ulang seluruh grup bisa menimpa perubahan perangkat lain.
+  const updateOptionAvailability = async (optionIds: string[], isAvailable: boolean, restoreAll = false): Promise<void> => {
+    const branchId = currentBranch.id;
+    if (!cloudReadiness.supabase) {
+      setOptionsAvailability(condimentGroups, optionIds, isAvailable)
+        .filter((group) => !condimentGroups.includes(group))
+        .forEach((group) => DBStorage.saveCondimentGroup(group));
+      setCondimentGroups(DBStorage.getCondimentGroups());
+      return;
+    }
+    try {
+      const result = await updateCloudOptionAvailability(restoreAll
+        ? { branchId, action: 'RESTORE_ALL' }
+        : { branchId, optionId: optionIds[0], isAvailable });
+      setCondimentGroups((groups) => setOptionsAvailability(groups, result.optionIds, result.isAvailable));
+    } catch (error) {
+      showPushToast('Topping Gagal Diperbarui', error instanceof Error ? error.message : 'Status topping gagal disimpan.');
+    }
   };
+
+  const handleToggleOptionAvailable = (_groupId: string, optionId: string, isAvailable: boolean) =>
+    updateOptionAvailability([optionId], isAvailable);
+
+  const handleRestoreAllOptions = () => updateOptionAvailability(
+    condimentGroups.flatMap((group) => group.options.filter((option) => option.isAvailable === false).map((option) => option.id)),
+    true,
+    true,
+  );
 
   // Bulk Table Control for Customer Order Modal
   const handleToggleTableById = async (tableId: string, enabled: boolean): Promise<void> => {
@@ -2837,6 +2866,7 @@ export default function App() {
                 const status = await getPublicSelfOrderStatus(selfOrderBranch.id);
                 setTables(status.tables);
                 setPublicSelfOrderShiftActive(status.isShiftActive === true);
+                setCondimentGroups((groups) => applyUnavailableOptions(groups, status.unavailableOptionIds));
                 return status.tables;
               } : undefined}
             />
@@ -3106,6 +3136,7 @@ export default function App() {
               setIsSelfOrderModalOpen(true);
             }}
             onOpenTableManagement={() => setIsTableManagementOpen(true)}
+            unavailableToppingCount={countUnavailableOptions(condimentGroups)}
             onOpenTableModal={() => setIsQuickTableModalOpen(true)}
             tables={branchTables}
             orders={branchOrders}
@@ -3141,6 +3172,7 @@ export default function App() {
                     setIsSelfOrderModalOpen(true);
                   }}
                   onOpenTableManagement={() => setIsTableManagementOpen(true)}
+                  unavailableToppingCount={countUnavailableOptions(condimentGroups)}
                   onOpenTableModal={() => setIsQuickTableModalOpen(true)}
                   tables={branchTables}
                   orders={branchOrders}
@@ -3714,6 +3746,9 @@ export default function App() {
         onEnsureTables={canManageTableInventory ? handleEnsureCustomerOrderTables : undefined}
         onToggleTableSelfOrder={handleToggleTableById}
         onToggleAllTables={handleToggleAllTables}
+        condimentGroups={condimentGroups}
+        onToggleOptionAvailable={handleToggleOptionAvailable}
+        onRestoreAllOptions={handleRestoreAllOptions}
       />
 
       <QuickTableModal

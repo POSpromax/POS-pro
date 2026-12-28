@@ -21,6 +21,48 @@ export const isGroupApplicable = (group: CondimentGroup, menuItem: MenuItem): bo
   return matchesId || matchesName || matchesCategory;
 };
 
+/** Jumlah opsi bertanda habis pada grup yang aktif. */
+export const countUnavailableOptions = (groups: CondimentGroup[]): number =>
+  groups.reduce((total, group) => total + (group.isActive === false
+    ? 0
+    : group.options.filter((option) => option.isAvailable === false).length), 0);
+
+const mapOptionAvailability = (
+  groups: CondimentGroup[],
+  resolve: (optionId: string, current: boolean) => boolean,
+): CondimentGroup[] => {
+  let changed = false;
+  const next = groups.map((group) => {
+    let groupChanged = false;
+    const options = group.options.map((option) => {
+      const current = option.isAvailable !== false;
+      const isAvailable = resolve(option.id, current);
+      if (isAvailable === current) return option;
+      groupChanged = true;
+      return { ...option, isAvailable };
+    });
+    if (!groupChanged) return group;
+    changed = true;
+    return { ...group, options };
+  });
+  // Referensi lama dipertahankan bila tidak ada yang berubah, agar polling
+  // berkala tidak merender ulang lembar pilihan yang sedang dibuka.
+  return changed ? next : groups;
+};
+
+/** Ubah status sebagian opsi (hasil ketukan kasir). */
+export const setOptionsAvailability = (groups: CondimentGroup[], optionIds: string[], isAvailable: boolean) => {
+  const ids = new Set(optionIds);
+  return mapOptionAvailability(groups, (id, current) => (ids.has(id) ? isAvailable : current));
+};
+
+/** Samakan seluruh status dengan daftar opsi habis dari server (halaman pelanggan). */
+export const applyUnavailableOptions = (groups: CondimentGroup[], unavailableIds?: string[]) => {
+  if (!unavailableIds) return groups;
+  const ids = new Set(unavailableIds);
+  return mapOptionAvailability(groups, (id) => !ids.has(id));
+};
+
 const normalizeName = (value: string) =>
   String(value || '').trim().toLocaleUpperCase('id-ID').replace(/\s+/g, ' ');
 

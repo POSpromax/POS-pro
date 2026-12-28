@@ -14,6 +14,8 @@ export interface PublicSelfOrderStatus {
   branchId: string;
   isShiftActive: boolean;
   availableMenuIds: string[];
+  /** Topping/condiment yang ditandai habis; tidak ada bila server gagal membacanya. */
+  unavailableOptionIds?: string[];
   tables: RestaurantTable[];
   serverTime: string;
 }

@@ -729,7 +729,7 @@ export async function handleOrderRequest(
   ]);
   const groupIds = (groups || []).map((group) => group.id);
   const { data: options } = groupIds.length
-    ? await admin.from('condiment_options').select('group_id,name,price').in('group_id', groupIds).eq('is_available', true)
+    ? await admin.from('condiment_options').select('group_id,name,price,is_available').in('group_id', groupIds)
     : { data: [] };
   const menuMap = new Map((menus || []).map((menu) => [menu.id, menu]));
   const { data: ingredientStockRows } = menuIds.length
@@ -753,7 +753,22 @@ export async function handleOrderRequest(
   const requiredRawStock = new Map<string, number>();
   const requestedMenuQuantities = new Map<string, { name: string; stockCount: number | null; qty: number }>();
   const groupMap = new Map((groups || []).map((group) => [String(group.name).trim().toLocaleLowerCase('id-ID'), group]));
-  const optionPrice = new Map((options || []).map((option) => [`${option.group_id}:${String(option.name).trim().toLocaleLowerCase('id-ID')}`, Number(option.price || 0)]));
+  // Topping yang baru ditandai habis tetap dikenali untuk POS: bill yang sudah
+  // memuatnya harus bisa disimpan dan dibayar. Self Order menolaknya.
+  const optionPrice = new Map<string, number>();
+  const unavailableOptions = new Set<string>();
+  const availableOptionCount = new Map<string, number>();
+  for (const option of options || []) {
+    const key = `${option.group_id}:${String(option.name).trim().toLocaleLowerCase('id-ID')}`;
+    if (option.is_available !== false) {
+      optionPrice.set(key, Number(option.price || 0));
+      unavailableOptions.delete(key);
+      availableOptionCount.set(option.group_id, (availableOptionCount.get(option.group_id) || 0) + 1);
+    } else if (!optionPrice.has(key)) {
+      optionPrice.set(key, Number(option.price || 0));
+      unavailableOptions.add(key);
+    }
+  }
   const scopes = (branchOrderConfig?.condiment_scopes || (config?.kds_config as any)?.condimentScopes || {}) as Record<string, {
     targetProductIds?: string[];
     targetProductNames?: string[];
@@ -825,13 +840,16 @@ export async function handleOrderRequest(
       if (names.length > Number(group.max_select || 1)) return fail(400, `Pilihan ${group.name} melebihi batas`);
       // Minimum pilihan hanya ditegakkan untuk Self Order (QR). Di POS kasir,
       // topping selalu opsional agar pembayaran tidak terblokir.
-      if (source === 'SELF_ORDER' && names.length < Number(group.min_select || 0)) {
+      if (source === 'SELF_ORDER' && names.length < Math.min(Number(group.min_select || 0), availableOptionCount.get(group.id) || 0)) {
         return fail(400, `${group.name} belum memenuhi jumlah pilihan minimum`);
       }
       if (names.length > 0) selectedGroupIds.add(group.id);
       for (const name of names) {
         const key = `${group.id}:${String(name).trim().toLocaleLowerCase('id-ID')}`;
         if (!optionPrice.has(key)) return fail(400, `Pilihan ${name} tidak tersedia`);
+        if (source === 'SELF_ORDER' && unavailableOptions.has(key)) {
+          return fail(409, `${name} baru saja habis. Ubah pilihan ${menu.name} lalu kirim lagi.`);
+        }
         extras += optionPrice.get(key) || 0;
       }
     }
@@ -853,7 +871,7 @@ export async function handleOrderRequest(
             ? 'FILLING'
             : 'NONE';
       const requiredForSelfOrder = source === 'SELF_ORDER' && (selfOrderRole === 'BROTH' || selfOrderRole === 'FILLING');
-      if (source === 'SELF_ORDER' && condimentsEnabled && applicable && (group.required || Number(group.min_select || 0) > 0 || requiredForSelfOrder) && !selectedGroupIds.has(group.id)) {
+      if (source === 'SELF_ORDER' && condimentsEnabled && applicable && (group.required || Number(group.min_select || 0) > 0 || requiredForSelfOrder) && availableOptionCount.get(group.id) && !selectedGroupIds.has(group.id)) {
         return fail(400, `${group.name} wajib dipilih untuk ${menu.name}`);
       }
     }
