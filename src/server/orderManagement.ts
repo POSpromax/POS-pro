@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor } from './requestAuthorization';
 import { INCREMENTAL_ORDER_SYNC_LIMIT } from '../shared/orderSync';
+import { parsePaymentPortions } from '../shared/paymentPortions';
 import { loadServerUnpaidReservations } from './stockReservation';
 import {
   createSelfOrderSessionToken,
@@ -27,7 +28,7 @@ const normalizeMerchantChannel = (value: unknown): 'GRABFOOD' | 'SHOPEEFOOD' | '
 // ke model klien; select('*') ikut mengirim tenant_id, terminal_id,
 // client_request_id, version, inventory_deducted_at, dan kolom internal lain
 // pada setiap snapshot/fallback tanpa pernah dipakai browser.
-const ORDER_READ_FIELDS = 'id,order_number,daily_number,customer_name,table_id,order_type,subtotal_amount,discount_amount,tax_amount,total_amount,payment_method,payment_status,paid_amount,change_amount,status,created_at,updated_at,shift_id,created_shift_id,paid_shift_id,completed_shift_id,branch_id,cashier_name,source,notes,restaurant_tables!orders_table_id_fkey(number)';
+const ORDER_READ_FIELDS = 'id,order_number,daily_number,customer_name,table_id,order_type,subtotal_amount,discount_amount,tax_amount,total_amount,payment_method,payment_status,paid_amount,change_amount,status,created_at,updated_at,shift_id,created_shift_id,paid_shift_id,completed_shift_id,branch_id,cashier_name,source,notes,split_table_id,restaurant_tables!orders_table_id_fkey(number)';
 const ORDER_ITEM_READ_FIELDS = 'id,order_id,menu_item_id,item_name,unit_price,quantity,notes,modifiers,kitchen_status,created_at';
 
 export interface OrderRequestResult { status: number; data: unknown }
@@ -127,6 +128,7 @@ const mapOrder = (row: any, items: any[] = []) => {
   const merchantOrderCode = typeof metadata.merchantOrderCode === 'string' && metadata.merchantOrderCode.trim()
     ? metadata.merchantOrderCode.trim()
     : undefined;
+  const payments = row.payment_status === 'PAID' && !merchantChannel ? parsePaymentPortions(metadata) : [];
   const merchantGrossTotal = typeof metadata.merchantGrossTotal === 'number' && metadata.merchantGrossTotal > 0
     ? metadata.merchantGrossTotal
     : undefined;
@@ -165,6 +167,8 @@ const mapOrder = (row: any, items: any[] = []) => {
   discountType,
   total: Number(row.total_amount || 0),
   paymentMethod: merchantChannel || row.payment_method || metadata.paymentMethod || undefined,
+  ...(payments.length ? { payments } : {}),
+  ...(row.split_table_id ? { isSplitBill: true } : {}),
   paymentStatus: row.payment_status === 'PAID' ? 'PAID' : 'UNPAID',
   cashPaid: row.paid_amount == null ? metadata.cashPaid ?? undefined : Number(row.paid_amount),
   change: row.change_amount == null ? metadata.change ?? undefined : Number(row.change_amount),
@@ -291,6 +295,101 @@ async function readOrders(
     rows = [...unique.values()].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
   }
   return rows.map((row) => mapOrder(row, summary ? [] : (row.order_items || [])));
+}
+
+const isWholeAmount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+
+async function settleOrders(admin: SupabaseClient, branchId: string, actorId: string, payload: any): Promise<OrderRequestResult> {
+  const bills: any[] = Array.isArray(payload.orders) ? payload.orders : [];
+  const tenders: any[] = Array.isArray(payload.tenders) ? payload.tenders : [];
+  const ids = bills.map((bill) => String(bill?.id || ''));
+  if (!UUID_PATTERN.test(String(payload.shiftId || ''))) return fail(400, 'ID shift pembayaran tidak valid');
+  if (!bills.length || bills.length > 20 || ids.some((id) => !UUID_PATTERN.test(id)) || new Set(ids).size !== ids.length
+    || bills.some((bill) => !isWholeAmount(bill.expectedTotal))) return fail(400, 'Daftar tagihan tidak valid');
+  if (!tenders.length || tenders.length > 10
+    || tenders.some((tender) => !PAYMENT_METHODS.has(tender?.method) || !isWholeAmount(tender.amount) || !isWholeAmount(tender.paid))) {
+    return fail(400, 'Rincian pembayaran tidak valid');
+  }
+
+  // Pesanan online dicatat sebagai penghasilan merchant, bukan uang kasir.
+  const { data: rows, error: readError } = await admin.from('orders').select('id,notes').eq('branch_id', branchId).in('id', ids);
+  if (readError) return fail(500, 'Tagihan gagal dibaca. Coba lagi.');
+  for (const row of rows || []) {
+    let channel: unknown;
+    try { channel = JSON.parse(row.notes || '{}')?.merchantChannel; } catch { channel = undefined; }
+    if (normalizeMerchantChannel(channel)) return fail(400, 'Pesanan online merchant dibayar sendiri, tidak bisa digabung atau dibagi.');
+  }
+
+  const { error } = await admin.rpc('settle_orders', {
+    p_branch_id: branchId,
+    p_shift_id: payload.shiftId,
+    p_request_id: payload.requestId,
+    p_orders: bills.map((bill) => ({ id: bill.id, expected_total: bill.expectedTotal })),
+    p_tenders: tenders.map(({ method, amount, paid }) => ({ method, amount, paid })),
+    p_cashier_user_id: actorId,
+  });
+  if (error) {
+    const message = String(error.message || '');
+    if (message.includes('ORDER_CHANGED')) return fail(409, 'Isi tagihan baru saja berubah. Periksa totalnya lalu bayar lagi.');
+    if (message.includes('ORDER_LOCKED')) return fail(409, 'Salah satu tagihan sudah lunas atau dibatalkan. Belum ada yang diproses.');
+    if (message.includes('ORDER_NOT_FOUND')) return fail(404, 'Salah satu tagihan tidak ditemukan. Belum ada yang diproses.');
+    if (message.includes('SHIFT_CLOSED')) return fail(409, 'Shift sudah berganti. Shift dimuat ulang, silakan coba lagi.');
+    if (message.includes('TENDER_') || message.includes('SETTLE_INVALID')) return fail(400, 'Jumlah pembayaran tidak sama dengan total tagihan.');
+    return fail(500, 'Pembayaran gagal diproses. Belum ada tagihan yang dilunasi.');
+  }
+  try {
+    const saved = await readOrders(branchId, admin, undefined, false, undefined, undefined, undefined, ids);
+    return { status: 200, data: saved };
+  } catch {
+    return fail(500, 'Pembayaran SUDAH tersimpan, tetapi datanya gagal dibaca ulang. Jangan tagih ulang, cek Riwayat.');
+  }
+}
+
+async function splitOrder(
+  admin: SupabaseClient,
+  branchId: string,
+  actor: { id: string; name: string },
+  payload: any,
+): Promise<OrderRequestResult> {
+  const orderId = String(payload.orderId || '');
+  const items: any[] = Array.isArray(payload.items) ? payload.items : [];
+  const seen: string[] = Array.isArray(payload.expectedItemIds) ? payload.expectedItemIds.map(String) : [];
+  if (!UUID_PATTERN.test(orderId)) return fail(400, 'ID pesanan tidak valid');
+  if (!items.length || items.length > 200 || seen.length > 200 || seen.some((id) => !UUID_PATTERN.test(id))
+    || items.some((item) => !UUID_PATTERN.test(String(item?.id || '')) || !isWholeAmount(item.quantity) || item.quantity < 1)) {
+    return fail(400, 'Pilih porsi yang akan dipisah');
+  }
+  const { data: source, error: readError } = await admin.from('orders').select('notes').eq('id', orderId).eq('branch_id', branchId).maybeSingle();
+  if (readError) return fail(500, 'Tagihan gagal dibaca. Coba lagi.');
+  let channel: unknown;
+  try { channel = JSON.parse(source?.notes || '{}')?.merchantChannel; } catch { channel = undefined; }
+  if (normalizeMerchantChannel(channel)) return fail(400, 'Pesanan online merchant tidak bisa dipisah.');
+
+  const { data: newId, error } = await admin.rpc('split_order', {
+    p_order_id: orderId,
+    p_branch_id: branchId,
+    p_request_id: payload.requestId,
+    p_order_number: `POS-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+    p_items: items.map(({ id, quantity }) => ({ id, quantity })),
+    p_expected_item_ids: seen,
+    p_customer_name: String(payload.customerName || '').trim().slice(0, 100) || null,
+    p_actor_user_id: actor.id,
+    p_cashier_name: actor.name,
+  });
+  if (error || !newId) {
+    const message = String(error?.message || '');
+    if (message.includes('ORDER_CHANGED')) return fail(409, 'Isi pesanan baru saja berubah. Periksa lalu pisahkan lagi.');
+    if (message.includes('ORDER_LOCKED')) return fail(409, 'Pesanan ini sudah lunas atau dibatalkan.');
+    if (message.includes('ORDER_NOT_FOUND')) return fail(404, 'Pesanan tidak ditemukan');
+    if (message.includes('SPLIT_INVALID')) return fail(400, 'Sisakan minimal satu porsi di tagihan asal.');
+    return fail(500, 'Tagihan gagal dipisah. Tidak ada yang berubah.');
+  }
+  try {
+    const orders = await readOrders(branchId, admin, undefined, false, undefined, undefined, undefined, [orderId, String(newId)]);
+    return { status: 200, data: { original: orders.find((order) => order.id === orderId), split: orders.find((order) => order.id === newId) } };
+  } catch {
+    return fail(500, 'Tagihan sudah dipisah, tetapi gagal dibaca ulang. Buka dari antrean.');
+  }
 }
 
 export async function handleOrderRequest(
@@ -478,6 +577,20 @@ export async function handleOrderRequest(
     }
 
     // ========================================================================
+    // SETTLE: bagi metode dan/atau gabung beberapa tagihan, semua atau tidak sama sekali.
+    // SPLIT : pindahkan sebagian porsi ke tagihan baru.
+    // ========================================================================
+    if (payload.action === 'SETTLE' || payload.action === 'SPLIT') {
+      if (!['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN', 'KASIR'].includes(actor.role)) {
+        return fail(403, 'Role tidak memiliki izin untuk memproses pembayaran');
+      }
+      if (!UUID_PATTERN.test(String(payload.requestId || ''))) return fail(400, 'Permintaan tidak valid. Muat ulang lalu coba lagi.');
+      return payload.action === 'SETTLE'
+        ? settleOrders(admin, branchId, actor.id, payload)
+        : splitOrder(admin, branchId, actor, payload);
+    }
+
+    // ========================================================================
     // Terima pesanan pelanggan: NEW -> ACCEPTED. Inilah yang ditunggu layar tamu.
     // Dapur tidak menunggu langkah ini; menekan "Mulai" juga berarti diterima.
     // ========================================================================
@@ -602,18 +715,20 @@ export async function handleOrderRequest(
   let existingOrderId = '';
   let existingStatus = '';
   let matchedByRequest = false;
+  let splitTableId = '';
   if (requestKey) {
     const hasStoredId = UUID_PATTERN.test(String(input.id || ''));
     const [{ data: byId }, { data: byRequest }] = await Promise.all([
       hasStoredId
-        ? admin.from('orders').select('id,status,payment_status,source').eq('id', input.id).eq('branch_id', branchId).maybeSingle()
+        ? admin.from('orders').select('id,status,payment_status,source,split_table_id').eq('id', input.id).eq('branch_id', branchId).maybeSingle()
         : Promise.resolve({ data: null }),
-      admin.from('orders').select('id,status,payment_status,source').eq('tenant_id', branch.tenant_id).eq('branch_id', branchId).eq('client_request_id', requestKey).maybeSingle(),
+      admin.from('orders').select('id,status,payment_status,source,split_table_id').eq('tenant_id', branch.tenant_id).eq('branch_id', branchId).eq('client_request_id', requestKey).maybeSingle(),
     ]);
     existingOrderId = byId?.id || byRequest?.id || '';
     const existingOrder = byId || byRequest;
     matchedByRequest = !byId && Boolean(byRequest) && UUID_PATTERN.test(String(input.clientRequestId || ''));
     existingStatus = String(existingOrder?.status || '');
+    splitTableId = String(existingOrder?.split_table_id || '');
     // Kasir yang menyimpan bill self-order jelas sudah menanganinya.
     if (source === 'POS' && existingStatus === 'NEW' && existingOrder?.source === 'SELF_ORDER') existingStatus = 'ACCEPTED';
     // Konten order yang sudah lunas merupakan snapshot transaksi. UI kasir
@@ -765,13 +880,22 @@ export async function handleOrderRequest(
   // dihitung dua kali. Untuk Tambah Pesanan Self-Order (appendToOrderId),
   // input.items hanya berisi item TAMBAHAN baru, jadi item lama tetap dihitung!
   const reservationExcludeId = source === 'POS' && existingOrderId ? existingOrderId : undefined;
-  const [{ data: menus }, { data: groups }, { data: config }, { data: branchOrderConfig }, unpaidReservation] = await Promise.all([
+  const [{ data: menus }, { data: groups }, { data: config }, { data: branchOrderConfig }, unpaidReservation, { data: previousItems }] = await Promise.all([
     menuIds.length ? admin.from('menu_items').select('id,name,category,price,is_available,stock_count').eq('branch_id', branchId).in('id', menuIds) : Promise.resolve({ data: [] }),
     admin.from('condiment_groups').select('id,name,required,min_select,max_select,target_categories').eq('branch_id', branchId).eq('is_active', true),
     admin.from('tenant_config').select('kds_config').eq('tenant_id', branch.tenant_id).maybeSingle(),
     admin.from('branch_operational_config').select('condiment_scopes').eq('branch_id', branchId).maybeSingle(),
     loadServerUnpaidReservations(admin, branchId, reservationExcludeId),
+    reservationExcludeId
+      ? admin.from('order_items').select('menu_item_id,quantity').eq('order_id', reservationExcludeId)
+      : Promise.resolve({ data: [] }),
   ]);
+  // Porsi yang sudah dipesan sebelum menunya habis tetap boleh disimpan dan
+  // dibayar; hanya porsi TAMBAHAN yang ditolak.
+  const previousQty = new Map<string, number>();
+  for (const row of previousItems || []) {
+    if (row.menu_item_id) previousQty.set(row.menu_item_id, (previousQty.get(row.menu_item_id) || 0) + Number(row.quantity || 0));
+  }
   const groupIds = (groups || []).map((group) => group.id);
   const { data: options } = groupIds.length
     ? await admin.from('condiment_options').select('group_id,name,price,is_available').in('group_id', groupIds)
@@ -796,6 +920,14 @@ export async function handleOrderRequest(
     }
   }
   const requiredRawStock = new Map<string, number>();
+  const previousRawStock = new Map<string, number>();
+  for (const [menuId, quantity] of previousQty) {
+    for (const ingredient of ingredientsByMenu.get(menuId) || []) {
+      if (!ingredient.raw_material_id) continue;
+      previousRawStock.set(ingredient.raw_material_id, (previousRawStock.get(ingredient.raw_material_id) || 0) + Number(ingredient.amount_needed || 0) * quantity);
+    }
+  }
+  const askedQty = new Map<string, number>();
   const requestedMenuQuantities = new Map<string, { name: string; stockCount: number | null; qty: number }>();
   const groupMap = new Map((groups || []).map((group) => [String(group.name).trim().toLocaleLowerCase('id-ID'), group]));
   // Topping yang baru ditandai habis tetap dikenali untuk POS: bill yang sudah
@@ -837,16 +969,22 @@ export async function handleOrderRequest(
       price: Number(item.price || 0),
       is_available: true
     };
-    if (!menu?.is_available) return fail(400, `Menu ${item.menuName || ''} tidak tersedia`);
     const isManual = /^(menu tambahan )?lain(ya|nya)$/i.test(String(menu.name).trim());
     if (isManual && source === 'SELF_ORDER') return fail(403, 'Item manual hanya tersedia di terminal kasir');
     const quantity = Math.max(1, Math.min(99, Math.floor(Number(item.quantity) || 1)));
+    askedQty.set(menu.id, (askedQty.get(menu.id) || 0) + quantity);
+    const isAdded = askedQty.get(menu.id)! > (previousQty.get(menu.id) || 0);
+    if (menu.is_available === false && isAdded) {
+      return fail(409, source === 'SELF_ORDER'
+        ? `${menu.name} baru saja habis. Hapus dari keranjang lalu kirim lagi.`
+        : `${menu.name} sedang ditandai habis. Hapus tambahannya, atau aktifkan lagi lewat ikon meja, tab Menu.`);
+    }
     if (!recipeLinkedMenuIds.has(menu.id) && menu.stock_count !== null && menu.stock_count !== undefined) {
       const prevReq = requestedMenuQuantities.get(menu.id)?.qty || 0;
       const nextReq = prevReq + quantity;
       const reservedQty = unpaidReservation.reservedByMenuId.get(menu.id) || 0;
       const effectiveMenuStock = Math.max(0, Number(menu.stock_count) - reservedQty);
-      if (effectiveMenuStock < nextReq) {
+      if (effectiveMenuStock < nextReq && isAdded) {
         return fail(409, `Stok menu ${menu.name} tidak mencukupi (tersisa ${effectiveMenuStock} porsi, sebagian sedang dipesan meja lain)`);
       }
       requestedMenuQuantities.set(menu.id, { name: menu.name, stockCount: Number(menu.stock_count), qty: nextReq });
@@ -938,7 +1076,7 @@ export async function handleOrderRequest(
     const available = rawStock.get(rawMaterialId);
     const reservedRaw = unpaidReservation.reservedByRawId.get(rawMaterialId) || 0;
     const effectiveRawAvailable = Math.max(0, (available?.quantity || 0) - reservedRaw);
-    if (!available || effectiveRawAvailable < required) {
+    if ((!available || effectiveRawAvailable < required) && required > (previousRawStock.get(rawMaterialId) || 0)) {
       return fail(409, `Stok ${available?.name || 'bahan baku'} tidak mencukupi untuk pesanan ini (sebagian sedang terpesan pada tagihan aktif)`);
     }
   }
@@ -1002,7 +1140,10 @@ export async function handleOrderRequest(
   // Kembalian dihitung ulang di server; angka dari browser tidak dipercaya.
   const change = !merchantChannel && cashPaid !== null && cashPaid >= total ? cashPaid - total : 0;
 
-  const effectiveTable = merchantChannel ? null : table;
+  // Tagihan pisahan menunggu di meja yang masih dipegang tagihan asalnya. Nomor
+  // mejanya tetap tampil, tetapi mejanya tidak direbut saat bill disimpan ulang.
+  const staysOnSplitTable = Boolean(splitTableId) && !merchantChannel && table?.id === splitTableId;
+  const effectiveTable = merchantChannel || staysOnSplitTable ? null : table;
   const tableNumStr = !merchantChannel && input.tableNumber && input.tableNumber !== '-' ? String(input.tableNumber).trim() : null;
 
   const orderPayload = {
@@ -1116,6 +1257,12 @@ export async function handleOrderRequest(
       return fail(409, `Stok ${materialOrMenu} baru saja habis dipesan meja lain.`);
     }
     return fail(500, 'Pesanan gagal disimpan');
+  }
+
+  // Pindah meja: jangan lagi menunggu giliran memegang meja lama.
+  if (splitTableId && !staysOnSplitTable) {
+    const { error: detachError } = await admin.from('orders').update({ split_table_id: null }).eq('id', savedOrderId).eq('branch_id', branchId);
+    if (detachError) return fail(500, 'Pesanan tersimpan, tetapi status meja belum tersinkron. Muat ulang lalu coba lagi.');
   }
 
   if (effectiveTable?.id && source !== 'SELF_ORDER') {

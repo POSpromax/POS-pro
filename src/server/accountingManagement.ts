@@ -1,3 +1,4 @@
+import { parsePaymentPortions } from '../shared/paymentPortions';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor } from './requestAuthorization';
 
@@ -333,7 +334,12 @@ async function buildRecommendations(
     }
     const method = String(row.payment_method || 'CASH').toUpperCase();
     const bucket = byDay.get(dateKey) || { cash: 0, nonCash: 0 };
-    if (method === 'CASH' || method === '') bucket.cash += total;
+    const portions = parsePaymentPortions(row.notes);
+    if (portions.length) {
+      const cash = Math.min(total, portions.find((portion) => portion.method === 'CASH')?.amount || 0);
+      bucket.cash += cash;
+      bucket.nonCash += total - cash;
+    } else if (method === 'CASH' || method === '') bucket.cash += total;
     else bucket.nonCash += total;
     byDay.set(dateKey, bucket);
   });

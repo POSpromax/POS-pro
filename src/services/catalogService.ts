@@ -108,6 +108,18 @@ export async function saveCloudMenuItem(item: MenuItem, branchId: string): Promi
   if (error) throw new Error(error.message);
 }
 
+/** Pintasan kasir: tandai menu habis/tersedia tanpa menulis ulang harga, resep, atau stoknya. */
+export async function updateCloudMenuAvailability(params: { branchId: string; menuId: string; isAvailable: boolean }): Promise<void> {
+  const { data: { session } } = await getSupabase().auth.getSession();
+  const response = await fetch('/api/menu-availability', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` },
+    body: JSON.stringify(params),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || 'Status menu gagal disimpan');
+}
+
 export async function deleteCloudMenuItem(id: string, branchId: string): Promise<void> {
   const { error } = await getSupabase().rpc('delete_menu_item_secure', {
     p_menu_item_id: id,

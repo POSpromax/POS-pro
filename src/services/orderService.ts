@@ -1,3 +1,4 @@
+import type { Tender } from '../utils/billSettlement';
 import type { OnlineMerchantChannel, Order, OrderStatus, PaymentMethod } from '../types/pos';
 import { ensureRealtimeAuth, getSupabase, isSupabaseConfigured } from '../lib/supabase';
 
@@ -130,6 +131,24 @@ export const payCloudOrder = (
       action: 'PAY', // Distinguish from status updates (COOKING, READY, COMPLETED, CANCELLED)
     }),
   });
+
+/** Bagi metode dan/atau gabung tagihan. requestId tetap sama saat dicoba ulang supaya tidak menagih dua kali. */
+export const settleCloudOrders = (params: {
+  branchId: string;
+  shiftId: string;
+  requestId: string;
+  orders: Array<{ id: string; expectedTotal: number }>;
+  tenders: Tender[];
+}): Promise<Order[]> => request<Order[]>('/api/orders', { method: 'PATCH', body: JSON.stringify({ ...params, action: 'SETTLE' }) });
+
+export const splitCloudOrder = (params: {
+  branchId: string;
+  orderId: string;
+  requestId: string;
+  items: Array<{ id: string; quantity: number }>;
+  expectedItemIds: string[];
+  customerName?: string;
+}): Promise<{ original: Order; split: Order }> => request('/api/orders', { method: 'PATCH', body: JSON.stringify({ ...params, action: 'SPLIT' }) });
 
 /** Kasir menerima pesanan pelanggan. expectedTotal = total yang tampil saat tombol ditekan. */
 export const acceptCloudOrder = (branchId: string, orderId: string, expectedTotal?: number): Promise<Order> =>

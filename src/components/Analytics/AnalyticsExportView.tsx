@@ -30,8 +30,8 @@ import { listStockMovements, STOCK_MOVEMENT_LABELS, type StockMovement } from '.
 import { ReportPeriod, REPORT_PERIODS, formatPeriodRange, getPeriodRange, isWithinPeriod } from '../../utils/reportPeriod';
 import { getDiscountTypeLabel, isStaffEatingOrder, resolveDiscountType } from '../../utils/discountType';
 import {
-  formatPaymentMethodLabel,
-  isCashOrder,
+  formatOrderPayment,
+  paidByMethod,
   isOnlineMerchantOrder,
   ONLINE_MERCHANT_CHANNELS,
   ONLINE_MERCHANT_META,
@@ -335,9 +335,9 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
   ), [paidOrders]);
   const unpaidNominal = useMemo(() => unpaidOrders.reduce((total, order) => total + Number(order.total || 0), 0), [unpaidOrders]);
 
-  const cashTotal = useMemo(() => paidOrders.filter((o) => isCashOrder(o)).reduce((acc, o) => acc + o.total, 0), [paidOrders]);
-  const qrisTotal = useMemo(() => paidOrders.filter((o) => o.paymentMethod === 'QRIS').reduce((acc, o) => acc + o.total, 0), [paidOrders]);
-  const debitTotal = useMemo(() => paidOrders.filter((o) => o.paymentMethod === 'DEBIT').reduce((acc, o) => acc + o.total, 0), [paidOrders]);
+  const cashTotal = useMemo(() => paidOrders.reduce((acc, o) => acc + paidByMethod(o, 'CASH'), 0), [paidOrders]);
+  const qrisTotal = useMemo(() => paidOrders.reduce((acc, o) => acc + paidByMethod(o, 'QRIS'), 0), [paidOrders]);
+  const debitTotal = useMemo(() => paidOrders.reduce((acc, o) => acc + paidByMethod(o, 'DEBIT'), 0), [paidOrders]);
   const merchantByChannel = useMemo(() => {
     const totals = { GRABFOOD: 0, SHOPEEFOOD: 0, GOFOOD: 0 };
     paidOrders.forEach((o) => {
@@ -606,11 +606,9 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
       const shiftRecords = expenseRecordsByShift.get(shift.id) || [];
       const hasPaidOrders = paidShiftOrders.length > 0;
       const qrisSales = paidShiftOrders
-        .filter((order) => !isOnlineMerchantOrder(order) && order.paymentMethod === 'QRIS')
-        .reduce((total, order) => total + order.total, 0);
+        .reduce((total, order) => total + paidByMethod(order, 'QRIS'), 0);
       const debitSales = paidShiftOrders
-        .filter((order) => !isOnlineMerchantOrder(order) && order.paymentMethod === 'DEBIT')
-        .reduce((total, order) => total + order.total, 0);
+        .reduce((total, order) => total + paidByMethod(order, 'DEBIT'), 0);
       const merchantSales = hasPaidOrders
         ? paidShiftOrders
           .filter((order) => isOnlineMerchantOrder(order))
@@ -618,8 +616,7 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
         : (shift.merchantOmset || 0);
       const cashSales = hasPaidOrders
         ? paidShiftOrders
-          .filter((order) => isCashOrder(order))
-          .reduce((total, order) => total + order.total, 0)
+          .reduce((total, order) => total + paidByMethod(order, 'CASH'), 0)
         : shift.cashSales;
       const totalExpense = shift.totalExpense > 0
         ? shift.totalExpense
@@ -791,7 +788,7 @@ export const AnalyticsExportView: React.FC<AnalyticsExportViewProps> = ({
 
     scopedOrders.forEach((o) => {
       const discountLabel = getDiscountTypeLabel(o).toUpperCase();
-      const methodLabel = formatPaymentMethodLabel(o.paymentMethod, o.merchantChannel);
+      const methodLabel = formatOrderPayment(o);
       const row = `"${o.orderNumber}","${new Date(o.createdAt).toLocaleString('id-ID')}","${o.customerName}","${o.tableNumber}","${o.type}","${methodLabel}",${o.subtotal || 0},${o.discount || 0},"${discountLabel}",${o.tax || 0},${o.total},"${o.status}"`;
       csvContent += row + '\n';
     });

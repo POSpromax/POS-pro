@@ -9,9 +9,11 @@ import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { Sidebar } from './components/Navigation/Sidebar';
 import { HeaderBar } from './components/Navigation/HeaderBar';
 import { PinAuthModal } from './components/Auth/PinAuthModal';
-import { PaymentModal, type MerchantPaymentDetails } from './components/POS/PaymentModal';
+import { PaymentModal, type MerchantPaymentDetails, type SettlementRequest } from './components/POS/PaymentModal';
 import { ThermalReceiptModal } from './components/Printer/ThermalReceiptModal';
-import { CustomerTableManagementModal } from './components/SelfOrder/CustomerTableManagementModal';
+import { buildJointReceipt, tenderChange } from './utils/billSettlement';
+import type { SplitBillRequest } from './components/POS/SplitBillModal';
+import { CustomerTableManagementModal, type AvailabilityTab } from './components/SelfOrder/CustomerTableManagementModal';
 import { QuickTableModal } from './components/Tables/QuickTableModal';
 import { QrLabelPrintModal } from './components/Tables/QrLabelPrintModal';
 import { playNewOrderSound, playSelfOrderAlertSound, announceCustomerOrder, isAudioReady, subscribeAudioReady, unlockAudioNow, setNotificationVolume } from './utils/audioNotification';
@@ -55,10 +57,10 @@ import {
   updateCloudStaffPermissions,
 } from './services/staffService';
 import { AttendanceSessionError, listCloudAttendance, saveCloudAttendance } from './services/attendanceService';
-import { deleteCloudMenuItem, deleteCloudRawMaterial, listCloudCatalog, listCloudRawMaterials, saveCloudMenuItem, saveCloudRawMaterial } from './services/catalogService';
+import { deleteCloudMenuItem, deleteCloudRawMaterial, listCloudCatalog, listCloudRawMaterials, saveCloudMenuItem, saveCloudRawMaterial, updateCloudMenuAvailability } from './services/catalogService';
 import { deleteCloudCondimentGroup, listCloudCondiments, saveCloudCondimentGroup, updateCloudOptionAvailability } from './services/condimentService';
 import { applyUnavailableOptions, countUnavailableOptions, setOptionsAvailability } from './utils/condimentUtils';
-import { acceptCloudOrder, getCloudOrder, getCloudOrdersByIds, listCloudOrders, listCloudOrdersForReport, listCloudOrdersForShiftAudit, listCloudOrdersSince, payCloudOrder, submitCloudOrder, subscribeCloudOrders, updateCloudOrderStatus, RealtimeConnectionState } from './services/orderService';
+import { acceptCloudOrder, getCloudOrder, getCloudOrdersByIds, listCloudOrders, listCloudOrdersForReport, listCloudOrdersForShiftAudit, listCloudOrdersSince, payCloudOrder, settleCloudOrders, splitCloudOrder, submitCloudOrder, subscribeCloudOrders, updateCloudOrderStatus, RealtimeConnectionState } from './services/orderService';
 import { getCloudActiveShift, listCloudShiftHistory, openCloudShift, closeCloudShift, subscribeCloudShift, ShiftServiceError } from './services/shiftService';
 import { subscribeBranchOperations } from './services/operationalRealtimeService';
 import { selectCashierShiftOrders, selectKitchenDisplayOrders } from './utils/orderQueue';
@@ -75,11 +77,12 @@ import { normalizeBranchId } from './utils/branchId';
 import { recoverFromAssetVersionError } from './utils/versionRecovery';
 import { BranchRuntimeGuard } from './utils/branchRuntime';
 import { applyKitchenProgress, applyOrderSnapshot, hasUnsavedOrderChanges, isFailureNotice, itemIdsOf, sameItemContent, sameItemIds, upsertOrder } from './utils/orderSync';
-import { withEffectiveMenuStock } from './utils/menuStock';
+import { keepMenuMasterStock, withEffectiveMenuStock } from './utils/menuStock';
 import {
+  formatOrderPayment,
   formatPaymentMethodLabel,
-  isCashOrder,
-  isNonCashOrder,
+  paidByMethod,
+  paidNonCash,
   isOnlineMerchantOrder,
   normalizeOnlineMerchantChannel,
   ONLINE_MERCHANT_META,
@@ -166,9 +169,9 @@ const buildZReportData = (shift: Shift, orders: Order[]): ZReportData => {
   const hasLoadedOrders = paidOrders.length > 0;
   const sum = (predicate: (order: Order) => boolean, value: (order: Order) => number) =>
     paidOrders.filter(predicate).reduce((total, order) => total + value(order), 0);
-  const cashSales = hasLoadedOrders ? sum((order) => isCashOrder(order), (order) => order.total) : shift.cashSales;
-  const qrisSales = hasLoadedOrders ? sum((order) => order.paymentMethod === 'QRIS', (order) => order.total) : 0;
-  const debitSales = hasLoadedOrders ? sum((order) => order.paymentMethod === 'DEBIT', (order) => order.total) : 0;
+  const cashSales = hasLoadedOrders ? sum(() => true, (order) => paidByMethod(order, 'CASH')) : shift.cashSales;
+  const qrisSales = hasLoadedOrders ? sum(() => true, (order) => paidByMethod(order, 'QRIS')) : 0;
+  const debitSales = hasLoadedOrders ? sum(() => true, (order) => paidByMethod(order, 'DEBIT')) : 0;
   const merchantBreakdown = hasLoadedOrders
     ? {
         GRABFOOD: sum((order) => resolveOrderMerchantChannel(order) === 'GRABFOOD', (order) => order.total),
@@ -1979,6 +1982,16 @@ export default function App() {
 
   const [isSelfOrderModalOpen, setIsSelfOrderModalOpen] = useState<boolean>(false);
   const [isTableManagementOpen, setIsTableManagementOpen] = useState<boolean>(false);
+  const [tableManagementTab, setTableManagementTab] = useState<AvailabilityTab>('TABLES');
+  const openTableManagement = (tab: AvailabilityTab) => {
+    setTableManagementTab(tab);
+    setIsTableManagementOpen(true);
+  };
+  const soldOutCount = countUnavailableOptions(condimentGroups) + menuItems.filter((item) => item.isAvailable === false).length;
+  const outOfStockMenuIds = useMemo(
+    () => new Set(effectiveMenuItems.filter((item) => item.isAvailable === false).map((item) => item.id)),
+    [effectiveMenuItems],
+  );
   const [isQuickTableModalOpen, setIsQuickTableModalOpen] = useState<boolean>(false);
   const [isQrPrintOpen, setIsQrPrintOpen] = useState<boolean>(false);
   const [selectedSelfOrderTable, setSelectedSelfOrderTable] = useState<string>('1');
@@ -2151,6 +2164,16 @@ export default function App() {
     return true;
   };
 
+  // Tagihan aktif lain di cabang ini yang boleh dibayar bersama.
+  const joinableOrders = isPaymentModalOpen ? orders.filter((order) =>
+    order.branchId === currentBranch.id
+    && order.id !== activeCheckoutOrder?.id
+    && order.paymentStatus !== 'PAID'
+    && order.status !== 'CANCELLED'
+    && order.total > 0
+    && isCloudOrderId(order.id)
+    && !isOnlineMerchantOrder(order)) : [];
+
   const handleOpenCheckoutModal = (draftOrder: Partial<Order>) => {
     if (!ensureOpenShift('membuka pembayaran')) return;
     const persistedOrder = orders.find((order) => order.id === draftOrder.id);
@@ -2197,6 +2220,111 @@ export default function App() {
       await processPayment(...args);
     } finally {
       isProcessingPaymentRef.current = false;
+    }
+  };
+
+  const refreshAfterPayment = async (branchId: string) => {
+    await Promise.all([
+      // Best-effort: pembayaran SUDAH tercatat di server. Tanpa .catch, jaringan goyang
+      // saat baca data meja menampilkan "Pembayaran Gagal" untuk transaksi yang lunas —
+      // kasir lalu meninju ulang dan pelanggan terkena dua kali.
+      refreshBranchTables(branchId).catch(() => undefined),
+      refreshBranchRawMaterials(branchId, currentBranch.name).catch(() => undefined),
+    ]);
+    try {
+      const refreshedShift = await getCloudActiveShift(currentBranch.id);
+      if (refreshedShift?.id === currentShift.id) setCurrentShift(refreshedShift);
+    } catch (shiftError) {
+      showPushToast(
+        'Pembayaran Tersimpan',
+        shiftError instanceof Error
+          ? `Ringkasan shift akan disinkronkan ulang: ${shiftError.message}`
+          : 'Ringkasan shift akan disinkronkan ulang.',
+      );
+    }
+  };
+
+  /** Bagi metode dan/atau gabung tagihan. Semua tagihan lunas bersama, atau tidak satu pun. */
+  const handleProcessSettlement = async (request: SettlementRequest, shouldPrint: boolean) => {
+    if (isProcessingPaymentRef.current || !activeCheckoutOrder) return;
+    if (!ensureOpenShift('memproses pembayaran')) return;
+    if (!isOnline) {
+      showPushToast('Pembayaran Belum Diproses', 'Terminal offline. Sambungkan internet lalu coba kembali.');
+      return;
+    }
+    isProcessingPaymentRef.current = true;
+    const draft = activeCheckoutOrder as Order;
+    let billId = draft.id;
+    try {
+      const stored = isCloudOrderId(draft.id) ? orders.find((order) => order.id === draft.id) : undefined;
+      let bill = stored;
+      if (!bill || hasUnsavedOrderChanges(draft, bill)) {
+        const synced = await submitCloudOrder({ ...draft, paymentStatus: 'UNPAID' });
+        bill = synced;
+        billId = synced.id;
+        // Bila pembayarannya gagal, percobaan berikutnya berangkat dari tagihan ini.
+        setOrders((current) => upsertOrder(current, synced));
+        setActiveCheckoutOrder((current) => current && current.id === draft.id
+          ? { ...current, id: synced.id, orderNumber: synced.orderNumber, total: synced.total, expectedItemIds: itemIdsOf(synced.items) }
+          : current);
+      }
+      const due = bill.total + request.joined.reduce((sum, item) => sum + item.expectedTotal, 0);
+      if (request.joined.some((item) => item.id === billId) || due !== request.tenders.reduce((sum, tender) => sum + tender.amount, 0)) {
+        showPushToast('Pembayaran Belum Diproses', 'Total tagihan berubah. Periksa jumlahnya lalu bayar lagi.');
+        return;
+      }
+      const settled = await settleCloudOrders({
+        branchId: currentBranch.id,
+        shiftId: currentShift.id,
+        requestId: request.requestId,
+        orders: [{ id: billId, expectedTotal: bill.total }, ...request.joined],
+        tenders: request.tenders,
+      });
+      setOrders((current) => settled.reduce(upsertOrder, current));
+      await refreshAfterPayment(currentBranch.id);
+      setIsPaymentModalOpen(false);
+      setActiveCheckoutOrder(null);
+      setPaymentSuccessSignal({ orderId: billId, requestId: Date.now() });
+      const change = tenderChange(request.tenders);
+      // Tagihan yang sedang dibuka kasir tampil pertama di struk.
+      const receipt = buildJointReceipt([...settled].sort((a, b) => Number(b.id === billId) - Number(a.id === billId)));
+      showPushToast(
+        change > 0 ? `Lunas · Kembalian Rp ${change.toLocaleString('id-ID')}` : 'Pembayaran Lunas!',
+        `${settled.length > 1 ? `${settled.length} tagihan` : formatOrderLabel(receipt)} · Rp ${due.toLocaleString('id-ID')} · ${formatOrderPayment(receipt)}`,
+        change > 0 ? 12000 : undefined,
+      );
+      if (profile.soundNotificationsEnabled !== false) playNewOrderSound(profile.soundPembayaranSukses || 'Success Chime');
+      if (shouldPrint) void printOrder(receipt);
+    } catch (error) {
+      if (isStaleRejection(error)) {
+        await Promise.allSettled([refreshActiveShift(), refreshBranchTables(), ...[billId, ...request.joined.map((item) => item.id)].map((id) => refreshOrder(id))]);
+        setIsPaymentModalOpen(false);
+        setActiveCheckoutOrder(null);
+      }
+      showPushToast('Pembayaran Gagal', error instanceof Error ? error.message : 'Cloud belum mengakui pembayaran. Silakan coba kembali.');
+    } finally {
+      isProcessingPaymentRef.current = false;
+    }
+  };
+
+  const handleSplitOrder = async ({ order, requestId, items, customerName }: SplitBillRequest): Promise<Order | null> => {
+    if (!ensureOpenShift('memisah tagihan')) return null;
+    try {
+      const { original, split } = await splitCloudOrder({
+        branchId: currentBranch.id,
+        orderId: order.id,
+        requestId,
+        items,
+        expectedItemIds: itemIdsOf(order.items),
+        customerName,
+      });
+      setOrders((current) => [original, split].reduce(upsertOrder, current));
+      showPushToast('Tagihan Dipisah', `${formatOrderLabel(split)} Rp ${split.total.toLocaleString('id-ID')} dibuka. Sisa di ${formatOrderLabel(original)} Rp ${original.total.toLocaleString('id-ID')}.`);
+      return split;
+    } catch (error) {
+      if (isStaleRejection(error)) await recoverFromStale(order.id);
+      showPushToast('Pisah Tagihan Gagal', error instanceof Error ? error.message : 'Tagihan belum dipisah. Coba lagi.');
+      return null;
     }
   };
 
@@ -2279,25 +2407,7 @@ export default function App() {
           saved = await submitCloudOrder(fullOrder);
         }
         setOrders((current) => [saved, ...current.filter((order) => order.id !== fullOrder.id && order.id !== saved.id)]);
-        await Promise.all([
-          // Best-effort: pembayaran SUDAH tercatat di server. Tanpa .catch, jaringan goyang
-          // saat baca data meja menampilkan "Pembayaran Gagal" untuk transaksi yang lunas —
-          // kasir lalu meninju ulang dan pelanggan terkena dua kali. Saudaranya di bawah
-          // sudah memakai .catch; baris ini terlewat.
-          refreshBranchTables(saved.branchId).catch(() => undefined),
-          refreshBranchRawMaterials(saved.branchId, currentBranch.name).catch(() => undefined),
-        ]);
-        try {
-          const refreshedShift = await getCloudActiveShift(currentBranch.id);
-          if (refreshedShift?.id === currentShift.id) setCurrentShift(refreshedShift);
-        } catch (shiftError) {
-          showPushToast(
-            'Pembayaran Tersimpan',
-            shiftError instanceof Error
-              ? `Ringkasan shift akan disinkronkan ulang: ${shiftError.message}`
-              : 'Ringkasan shift akan disinkronkan ulang.',
-          );
-        }
+        await refreshAfterPayment(saved.branchId);
       } catch (error) {
         if (isStaleRejection(error)) {
           await recoverFromStale(fullOrder.id);
@@ -2623,6 +2733,23 @@ export default function App() {
       setCondimentGroups((groups) => setOptionsAvailability(groups, result.optionIds, result.isAvailable));
     } catch (error) {
       showPushToast('Topping Gagal Diperbarui', error instanceof Error ? error.message : 'Status topping gagal disimpan.');
+    }
+  };
+
+  // Tanda habis manual: berlaku walau stok otomatis dari resep masih tercatat.
+  const handleToggleMenuAvailable = async (menuId: string, isAvailable: boolean): Promise<void> => {
+    const apply = () => setMenuItems((items) => items.map((item) => (item.id === menuId ? { ...item, isAvailable } : item)));
+    if (!cloudReadiness.supabase) {
+      const target = menuItems.find((item) => item.id === menuId);
+      if (target) DBStorage.saveMenuItem({ ...target, isAvailable });
+      apply();
+      return;
+    }
+    try {
+      await updateCloudMenuAvailability({ branchId: currentBranch.id, menuId, isAvailable });
+      apply();
+    } catch (error) {
+      showPushToast('Menu Gagal Diperbarui', error instanceof Error ? error.message : 'Status menu gagal disimpan.');
     }
   };
 
@@ -3251,8 +3378,8 @@ export default function App() {
               setSelectedSelfOrderTable('');
               setIsSelfOrderModalOpen(true);
             }}
-            onOpenTableManagement={() => setIsTableManagementOpen(true)}
-            unavailableToppingCount={countUnavailableOptions(condimentGroups)}
+            onOpenTableManagement={() => openTableManagement('TABLES')}
+            soldOutCount={soldOutCount}
             onOpenTableModal={() => setIsQuickTableModalOpen(true)}
             tables={branchTables}
             orders={branchOrders}
@@ -3287,8 +3414,8 @@ export default function App() {
                     setSelectedSelfOrderTable('');
                     setIsSelfOrderModalOpen(true);
                   }}
-                  onOpenTableManagement={() => setIsTableManagementOpen(true)}
-                  unavailableToppingCount={countUnavailableOptions(condimentGroups)}
+                  onOpenTableManagement={() => openTableManagement('TABLES')}
+                  soldOutCount={soldOutCount}
                   onOpenTableModal={() => setIsQuickTableModalOpen(true)}
                   tables={branchTables}
                   orders={branchOrders}
@@ -3324,11 +3451,13 @@ export default function App() {
               onVoidOrder={handleVoidOrder}
               onAcceptOrder={(order) => void handleAcceptOrder(order.id, order.total)}
               acceptingOrderIds={acceptingOrderIds}
+              onSplitOrder={cloudReadiness.supabase ? handleSplitOrder : undefined}
               onPrintPreBill={handlePrintPreBill}
               onSelectExistingOrderToEdit={(ord) => {
                 showPushToast('Order Dimuat', `Order ${formatOrderLabel(ord)} dibuka di Kasir.`);
               }}
               onOpenTableModal={() => setIsQuickTableModalOpen(true)}
+              onOpenMenuAvailability={() => openTableManagement('MENU')}
               onOpenShiftTab={() => handleTabChange('shift')}
               confirmBeforeSaveOrder={profile.confirmBeforeSaveOrder === true}
               confirmBeforePayment={profile.confirmBeforePayment === true}
@@ -3519,8 +3648,8 @@ export default function App() {
                   const posTotal = ordersForShift.filter((o) => !isOnlineMerchantOrder(o)).reduce((s, o) => s + o.total, 0);
                   shiftBeingClosed.grossOmset = posTotal + merchantTotal;
                   shiftBeingClosed.posOmset = posTotal;
-                  shiftBeingClosed.cashSales = ordersForShift.filter((o) => isCashOrder(o)).reduce((s, o) => s + o.total, 0);
-                  shiftBeingClosed.nonCashSales = ordersForShift.filter((o) => !isOnlineMerchantOrder(o) && isNonCashOrder(o)).reduce((s, o) => s + o.total, 0);
+                  shiftBeingClosed.cashSales = ordersForShift.reduce((s, o) => s + paidByMethod(o, 'CASH'), 0);
+                  shiftBeingClosed.nonCashSales = ordersForShift.reduce((s, o) => s + paidNonCash(o), 0);
                   shiftBeingClosed.merchantOmset = merchantTotal;
                   shiftBeingClosed.merchantBreakdown = { GRABFOOD: grab, SHOPEEFOOD: shopee, GOFOOD: gofood };
                 }
@@ -3715,7 +3844,8 @@ export default function App() {
                   showPushToast('Bahan Baku Dihapus', 'Bahan baku berhasil dihapus dari sistem.');
                 }
               }}
-              onSaveMenuItem={(menu) => {
+              onSaveMenuItem={(edited) => {
+                const menu = keepMenuMasterStock(edited, menuItems);
                 if (cloudReadiness.supabase) {
                   void saveCloudMenuItem(menu, currentBranch.id).then(() => refreshCloudCatalog(currentBranch.id, currentBranch.name)).then(() => showPushToast('Produk Menu Disimpan', `Produk menu ${menu.name} tersimpan ke cloud.`)).catch((error) => showPushToast('Menu Gagal Disimpan', error instanceof Error ? error.message : 'Produk gagal disimpan.'));
                 } else {
@@ -3844,6 +3974,8 @@ export default function App() {
         order={activeCheckoutOrder}
         profile={profile}
         onProcessPayment={handleProcessPayment}
+        joinableOrders={joinableOrders}
+        onProcessSettlement={cloudReadiness.supabase ? handleProcessSettlement : undefined}
       />
 
       {isSelfOrderModalOpen && (
@@ -3877,6 +4009,10 @@ export default function App() {
         condimentGroups={condimentGroups}
         onToggleOptionAvailable={handleToggleOptionAvailable}
         onRestoreAllOptions={handleRestoreAllOptions}
+        menuItems={menuItems}
+        outOfStockMenuIds={outOfStockMenuIds}
+        onToggleMenuAvailable={handleToggleMenuAvailable}
+        initialTab={tableManagementTab}
       />
 
       <QuickTableModal

@@ -184,3 +184,8 @@ di database VPS (`ggsupply-supabase-zaht9r-db-1`); rincian di
 
 - `202612280083_audit_integrity.sql` - jalankan **sebelum** deploy server baru; aman untuk server lama, tidak mengubah data lama.
 - Status: terpasang di produksi 28 Desember 2026. Rincian: `docs/AUDIT-TOTAL-SEBELUM-KUNCI-2026-12-28.md`.
+
+## Migration 084 - pisah tagihan, bagi metode, gabung bayar
+
+- `202612290084_split_and_joint_payment.sql` - backup dulu, lalu jalankan **sebelum** deploy server baru (server baru membaca `orders.split_table_id`). Aman untuk server lama, tidak mengubah data lama.
+- Status: **belum terpasang** di produksi. Rincian: `docs/PISAH-GABUNG-BAYAR-DAN-MENU-HABIS-2026-12-29.md`.

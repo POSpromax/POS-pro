@@ -1,3 +1,5 @@
+import type { PaymentPortion } from '../shared/paymentPortions';
+
 /**
  * Nusantara POS & Resto Types
  */
@@ -212,6 +214,10 @@ export interface Order {
   discountType?: DiscountType;
   total: number;
   paymentMethod?: PaymentMethod;
+  /** Terisi hanya bila dibayar dengan lebih dari satu metode; jumlahnya = total. */
+  payments?: PaymentPortion[];
+  /** Tagihan pisahan yang menunggu di meja milik tagihan asalnya. */
+  isSplitBill?: boolean;
   paymentStatus: 'UNPAID' | 'PAID';
   cashPaid?: number;
   change?: number;

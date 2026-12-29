@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { RefreshCw, X } from 'lucide-react';
-import { CondimentGroup, Order, RestaurantTable } from '../../types/pos';
+import { CondimentGroup, MenuItem, Order, RestaurantTable } from '../../types/pos';
 import { countUnavailableOptions } from '../../utils/condimentUtils';
+import { MenuAvailabilityGrid } from '../POS/MenuAvailabilityGrid';
 import { ToppingAvailabilityGrid } from '../POS/ToppingAvailabilityGrid';
 import { TableToggleGrid } from '../Tables/TableToggleGrid';
 
@@ -18,7 +19,14 @@ interface CustomerTableManagementModalProps {
   condimentGroups?: CondimentGroup[];
   onToggleOptionAvailable?: (groupId: string, optionId: string, isAvailable: boolean) => Promise<void> | void;
   onRestoreAllOptions?: () => Promise<void> | void;
+  menuItems?: MenuItem[];
+  outOfStockMenuIds?: ReadonlySet<string>;
+  onToggleMenuAvailable?: (menuId: string, isAvailable: boolean) => Promise<void> | void;
+  initialTab?: AvailabilityTab;
 }
+
+export type AvailabilityTab = 'TABLES' | 'MENU' | 'TOPPINGS';
+const NO_IDS: ReadonlySet<string> = new Set();
 
 const normalizeTableNumber = (value: string) =>
   String(value || '').trim().replace(/^0+(?=\d)/, '');
@@ -47,8 +55,13 @@ export const CustomerTableManagementModal: React.FC<CustomerTableManagementModal
   condimentGroups = [],
   onToggleOptionAvailable,
   onRestoreAllOptions,
+  menuItems = [],
+  outOfStockMenuIds = NO_IDS,
+  onToggleMenuAvailable,
+  initialTab = 'TABLES',
 }) => {
-  const [tab, setTab] = useState<'TABLES' | 'TOPPINGS'>('TABLES');
+  const [tab, setTab] = useState<AvailabilityTab>(initialTab);
+  useEffect(() => { if (isOpen) setTab(initialTab); }, [isOpen, initialTab]);
   if (!isOpen) return null;
 
   const sortedTables = [...tables].sort((a, b) =>
@@ -61,7 +74,11 @@ export const CustomerTableManagementModal: React.FC<CustomerTableManagementModal
     : normalizeTableNumbers(sortedTables.map((table) => table.number));
   const missingTargetNumbers = effectiveTargetNumbers.filter((number) => !actualNumberSet.has(number));
 
-  const unavailableCount = countUnavailableOptions(condimentGroups);
+  const tabs: Array<{ key: AvailabilityTab; label: string; soldOut: number }> = [
+    { key: 'TABLES', label: 'Meja', soldOut: 0 },
+    ...(onToggleMenuAvailable ? [{ key: 'MENU' as const, label: 'Menu', soldOut: menuItems.filter((item) => item.isAvailable === false).length }] : []),
+    ...(onToggleOptionAvailable && onRestoreAllOptions ? [{ key: 'TOPPINGS' as const, label: 'Topping', soldOut: countUnavailableOptions(condimentGroups) }] : []),
+  ];
 
   const requestReconcile = () => {
     if (!onEnsureTables || !effectiveTargetNumbers.length) return;
@@ -72,29 +89,26 @@ export const CustomerTableManagementModal: React.FC<CustomerTableManagementModal
     <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/25 p-4 backdrop-blur-[2px]">
       <div className="flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-white/80 bg-white shadow-[0_28px_90px_rgba(15,23,42,.28)] animate-in fade-in zoom-in-95 duration-200 font-sans sm:max-w-lg">
         <div className="flex shrink-0 items-center justify-between gap-3 px-5 pb-3 pt-5">
-          {!onToggleOptionAvailable || !onRestoreAllOptions ? <h2 className="text-lg font-bold text-slate-900">Meja</h2> : <div role="tablist" aria-label="Meja dan topping" className="grid flex-1 grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
-            {([['TABLES', 'Meja'], ['TOPPINGS', 'Topping']] as const).map(([key, label]) => (
+          {tabs.length === 1 ? <h2 className="text-lg font-bold text-slate-900">Meja</h2> : <div role="tablist" aria-label="Meja, menu, dan topping" className="flex min-w-0 flex-1 gap-1 rounded-xl bg-slate-100 p-1">
+            {tabs.map(({ key, label, soldOut }) => (
               <button
                 key={key}
                 type="button"
                 role="tab"
                 aria-selected={tab === key}
                 onClick={() => setTab(key)}
-                className={`flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-sm font-bold ${tab === key ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+                className={`flex min-h-11 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-sm font-bold ${tab === key ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
               >
                 {label}
-                {key === 'TOPPINGS' && unavailableCount > 0 && (
-                  <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[11px] font-bold text-amber-950">{unavailableCount} habis</span>
+                {soldOut > 0 && (
+                  <span aria-label={`${soldOut} habis`} className="rounded-full bg-amber-200 px-2 py-0.5 text-[11px] font-bold text-amber-950">{soldOut}</span>
                 )}
               </button>
             ))}
           </div>}
           <button
             type="button"
-            onClick={() => {
-              setTab('TABLES');
-              onClose();
-            }}
+            onClick={onClose}
             aria-label="Tutup"
             className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200"
           >
@@ -103,6 +117,10 @@ export const CustomerTableManagementModal: React.FC<CustomerTableManagementModal
         </div>
 
         <div className="space-y-4 overflow-y-auto px-5 pb-5">
+          {tab === 'MENU' && onToggleMenuAvailable && (
+            <MenuAvailabilityGrid menuItems={menuItems} outOfStockIds={outOfStockMenuIds} onToggle={onToggleMenuAvailable} />
+          )}
+
           {tab === 'TOPPINGS' && onToggleOptionAvailable && onRestoreAllOptions && (
             <ToppingAvailabilityGrid groups={condimentGroups} onToggle={onToggleOptionAvailable} onRestoreAll={onRestoreAllOptions} />
           )}

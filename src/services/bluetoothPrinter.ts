@@ -1,6 +1,6 @@
 import { isTakeAwayNote, summarizeTakeAway } from '../utils/takeAway';
 import { Order, RestaurantProfile, PrinterConfig, Shift, CondimentGroup, MenuItem } from '../types/pos';
-import { formatPaymentMethodLabel, ONLINE_MERCHANT_META, resolveOrderMerchantChannel } from '../utils/merchantChannel';
+import { formatOrderPayment, formatPaymentMethodLabel, ONLINE_MERCHANT_META, resolveOrderMerchantChannel } from '../utils/merchantChannel';
 import {
   connectAndroidPrinter,
   disconnectAndroidPrinter,
@@ -477,8 +477,17 @@ export class BluetoothPrinterService {
     if (order.discount > 0) text += justifyText('DISKON', `-Rp ${order.discount.toLocaleString('id-ID')}`);
     text += separator;
     text += justifyText(ordMerchant ? 'KOTOR MERCHANT' : 'TOTAL', `Rp ${order.total.toLocaleString('id-ID')}`);
-    if (!isUnpaid) text += justifyText('METODE', formatPaymentMethodLabel(order.paymentMethod, order.merchantChannel));
-    if (!isUnpaid && !ordMerchant && order.paymentMethod === 'CASH' && order.cashPaid) {
+    if (!isUnpaid) text += justifyText('METODE', formatOrderPayment(order));
+    if (!isUnpaid && order.payments?.length) {
+      order.payments.forEach((part) => {
+        text += justifyText(`  ${formatPaymentMethodLabel(part.method)}`, `Rp ${part.amount.toLocaleString('id-ID')}`);
+      });
+      if (order.change) {
+        const cash = order.payments.find((part) => part.method === 'CASH')?.amount || 0;
+        text += justifyText('UANG TUNAI', `Rp ${(cash + order.change).toLocaleString('id-ID')}`);
+        text += justifyText('KEMBALI', `Rp ${order.change.toLocaleString('id-ID')}`);
+      }
+    } else if (!isUnpaid && !ordMerchant && order.paymentMethod === 'CASH' && order.cashPaid) {
       text += justifyText('BAYAR (CASH)', `Rp ${order.cashPaid.toLocaleString('id-ID')}`);
       text += justifyText('KEMBALI', `Rp ${(order.change || 0).toLocaleString('id-ID')}`);
     }

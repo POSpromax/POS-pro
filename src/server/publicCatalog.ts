@@ -31,7 +31,7 @@ export async function getPublicCatalog(branchId: string, admin: SupabaseClient, 
   if (branchError) throw branchError;
   if (!branch?.is_active) return { status: 404, data: { error: 'Outlet tidak tersedia' } };
   const results = await Promise.all([
-    admin.from('menu_items').select('id,name,category,price,image_url,description,stock_count,sort_order').eq('branch_id', branch.id).eq('is_available', true).order('sort_order'),
+    admin.from('menu_items').select('id,name,category,price,image_url,description,stock_count,sort_order,is_available').eq('branch_id', branch.id).order('sort_order'),
     admin.from('restaurant_tables').select('id,number,capacity,status,self_order_enabled,active_order_id').eq('branch_id', branch.id).order('number'),
     admin.from('condiment_groups').select('*, condiment_options(*)').eq('branch_id', branch.id).eq('is_active', true).order('sort_order'),
     admin.from('tenant_config').select('*').eq('tenant_id', branch.tenant_id).maybeSingle(),
@@ -102,7 +102,8 @@ export async function getPublicCatalog(branchId: string, admin: SupabaseClient, 
       row.stock_count === null || row.stock_count === undefined
         ? null
         : Math.max(0, Number(row.stock_count) - reservedMenuQty);
-    return (
+    // Menu yang ditandai habis tetap tampil dengan label "Habis", bukan hilang.
+    return row.is_available !== false && (
       (recipeLinkedMenuIds.has(row.id) || effectiveMenuStock === null || effectiveMenuStock > 0)
       && !unavailableByInventory.has(row.id)
     );

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CreditCard, QrCode, Banknote, Printer, X, Check, Bike, Hash } from 'lucide-react';
 import { Order, OnlineMerchantChannel, PaymentMethod, RestaurantProfile } from '../../types/pos';
 import {
@@ -8,6 +8,19 @@ import {
   ONLINE_MERCHANT_META,
   resolveOrderMerchantChannel,
 } from '../../utils/merchantChannel';
+
+import { tenderProblem, type Tender } from '../../utils/billSettlement';
+import { formatOrderLabel } from '../../utils/orderNumber';
+import { createRequestId } from '../../utils/requestId';
+import { TenderEditor } from './TenderEditor';
+
+/** Bagi metode dan/atau gabung tagihan; dipakai bila satu metode untuk satu tagihan tidak cukup. */
+export interface SettlementRequest {
+  requestId: string;
+  /** Tagihan lain yang ikut dibayar, dengan total yang tampil di layar. */
+  joined: Array<{ id: string; expectedTotal: number }>;
+  tenders: Tender[];
+}
 
 export interface MerchantPaymentDetails {
   merchantChannel?: OnlineMerchantChannel;
@@ -26,6 +39,10 @@ interface PaymentModalProps {
     shouldPrint: boolean,
     merchantDetails?: MerchantPaymentDetails,
   ) => void | Promise<void>;
+  /** Tagihan aktif lain yang boleh digabung. */
+  joinableOrders?: Order[];
+  /** Tidak diisi = bagi metode dan gabung tagihan disembunyikan. */
+  onProcessSettlement?: (request: SettlementRequest, shouldPrint: boolean) => void | Promise<void>;
 }
 
 export const PaymentModal: React.FC<PaymentModalProps> = ({
@@ -33,7 +50,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   onClose,
   order,
   profile,
-  onProcessPayment
+  onProcessPayment,
+  joinableOrders = [],
+  onProcessSettlement,
 }) => {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH');
   const [cashPaid, setCashPaid] = useState<number>(order?.total || 0);
@@ -42,6 +61,19 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   // Mencegah klik ganda / double-submit selama pembayaran diproses async,
   // yang sebelumnya bisa membuat order terbayar dua kali (duplicate order).
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [tenders, setTenders] = useState<Tender[] | null>(null);
+  const [joinedIds, setJoinedIds] = useState<string[]>([]);
+  const [isJoinOpen, setIsJoinOpen] = useState(false);
+  // Satu kunci per pembukaan layar: percobaan ulang tidak menagih dua kali.
+  const settlementIdRef = useRef('');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setTenders(null);
+    setJoinedIds([]);
+    setIsJoinOpen(false);
+    settlementIdRef.current = createRequestId();
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -59,19 +91,48 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const activeMerchant = normalizeOnlineMerchantChannel(paymentMethod);
   const menuCalcTotal = Math.max(0, (order.subtotal || 0) - (order.discount || 0) + (order.tax || 0));
   const parsedMerchantGross = activeMerchant ? Math.floor(Number(merchantGrossInput) || 0) : 0;
+  const joinedOrders = activeMerchant ? [] : joinableOrders.filter((bill) => joinedIds.includes(bill.id));
+  const joinedTotal = joinedOrders.reduce((sum, bill) => sum + bill.total, 0);
   const totalAmount = activeMerchant
     ? (parsedMerchantGross > 0 ? parsedMerchantGross : (order.total || menuCalcTotal))
-    : (order.total || 0);
+    : (order.total || 0) + joinedTotal;
+  const isSplitPay = tenders !== null && !activeMerchant;
+  const canSettle = Boolean(onProcessSettlement) && !activeMerchant;
+  // Tagihan di meja yang sama paling mungkin digabung, jadi tampil lebih dulu.
+  const sortedJoinable = [...joinableOrders].sort((a, b) =>
+    Number(b.tableNumber === order.tableNumber && Boolean(order.tableNumber)) - Number(a.tableNumber === order.tableNumber && Boolean(order.tableNumber)));
+
+  const toggleJoined = (bill: Order) => {
+    const isJoined = joinedIds.includes(bill.id);
+    const nextTotal = totalAmount + (isJoined ? -bill.total : bill.total);
+    setJoinedIds(isJoined ? joinedIds.filter((id) => id !== bill.id) : [...joinedIds, bill.id]);
+    setCashPaid(nextTotal);
+    // Dua baris: baris kedua tetap menjadi sisanya setelah total berubah.
+    if (tenders?.length === 2) {
+      const rest = Math.max(0, nextTotal - tenders[0].amount);
+      setTenders([tenders[0], { ...tenders[1], amount: rest, paid: rest }]);
+    }
+  };
   const changeAmount = Math.max(0, cashPaid - totalAmount);
   // Salah ketik nol berlebih (atau barcode terpindai ke kolom ini) tidak boleh tersimpan.
   const isCashUnreasonable = paymentMethod === 'CASH' && changeAmount > 1_000_000;
-  const canProcessPayment = (paymentMethod !== 'CASH' || (cashPaid >= totalAmount && !isCashUnreasonable)) && !isSubmitting;
+  const canProcessPayment = !isSubmitting && (isSplitPay
+    ? !tenderProblem(tenders, totalAmount)
+    : paymentMethod !== 'CASH' || (cashPaid >= totalAmount && !isCashUnreasonable));
 
   const handlePay = async (shouldPrint: boolean) => {
     if (isSubmitting || !canProcessPayment) return;
     setIsSubmitting(true);
     try {
       const effectivePaid = paymentMethod === 'CASH' ? cashPaid : totalAmount;
+      if (onProcessSettlement && !activeMerchant && totalAmount > 0 && (isSplitPay || joinedOrders.length > 0)) {
+        await onProcessSettlement({
+          requestId: settlementIdRef.current,
+          joined: joinedOrders.map((bill) => ({ id: bill.id, expectedTotal: bill.total })),
+          tenders: isSplitPay ? tenders : [{ method: paymentMethod as Tender['method'], amount: totalAmount, paid: effectivePaid }],
+        }, shouldPrint);
+        return;
+      }
       await onProcessPayment(
         paymentMethod,
         effectivePaid,
@@ -118,7 +179,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             Rp {totalAmount.toLocaleString('id-ID')}
           </p>
           <p className="text-xs text-[var(--brand-300)] font-bold">
-            {order.items?.reduce((a, b) => a + b.quantity, 0) || 1} item • {order.customerName || 'Guest'} • {activeMerchant ? `Online ${ONLINE_MERCHANT_META[activeMerchant].shortLabel}${merchantOrderCode.trim() ? ` #${merchantOrderCode.trim()}` : ''}` : `Meja ${order.tableNumber || '-'}`}
+            {joinedOrders.length > 0 ? `${joinedOrders.length + 1} tagihan digabung • ` : ''}{order.items?.reduce((a, b) => a + b.quantity, 0) || 1} item • {order.customerName || 'Guest'} • {activeMerchant ? `Online ${ONLINE_MERCHANT_META[activeMerchant].shortLabel}${merchantOrderCode.trim() ? ` #${merchantOrderCode.trim()}` : ''}` : `Meja ${order.tableNumber || '-'}`}
           </p>
 
           <button
@@ -137,9 +198,28 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           <div className="space-y-4 md:col-span-3">
             {/* Payment Method Tabs */}
             <div>
-              <label className="text-xs font-bold text-[var(--text-secondary)] uppercase tracking-wider block mb-2">
-                METODE PEMBAYARAN
-              </label>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[var(--text-secondary)] uppercase tracking-wider">
+                  METODE PEMBAYARAN
+                </span>
+                {canSettle && totalAmount > 0 && (
+                  <button
+                    type="button"
+                    aria-pressed={isSplitPay}
+                    onClick={() => {
+                      setCashPaid(totalAmount);
+                      setTenders(isSplitPay ? null : [
+                        { method: 'CASH', amount: 0, paid: 0 },
+                        { method: 'QRIS', amount: totalAmount, paid: totalAmount },
+                      ]);
+                    }}
+                    className="min-h-11 cursor-pointer rounded-xl border border-emerald-700 px-3 text-xs font-bold text-emerald-800 hover:bg-emerald-50"
+                  >
+                    {isSplitPay ? 'Kembali ke satu metode' : 'Bagi pembayaran'}
+                  </button>
+                )}
+              </div>
+              {isSplitPay ? <TenderEditor total={totalAmount} tenders={tenders} onChange={setTenders} /> : <>
               <div className="grid grid-cols-3 gap-3">
                 <button
                   onClick={() => {
@@ -221,10 +301,43 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   );
                 })}
               </div>
+              </>}
             </div>
 
+            {canSettle && joinableOrders.length > 0 && (
+              <div className="rounded-2xl border border-[var(--panel-border)]">
+                <button
+                  type="button"
+                  aria-expanded={isJoinOpen}
+                  onClick={() => setIsJoinOpen(!isJoinOpen)}
+                  className="flex min-h-12 w-full cursor-pointer items-center justify-between gap-2 px-4 text-left text-xs font-bold"
+                >
+                  <span>Gabung tagihan lain</span>
+                  <span className="text-[var(--text-secondary)]">
+                    {joinedOrders.length ? `${joinedOrders.length} digabung, +Rp ${joinedTotal.toLocaleString('id-ID')}` : isJoinOpen ? 'Tutup' : 'Pilih'}
+                  </span>
+                </button>
+                {isJoinOpen && (
+                  <ul className="max-h-56 divide-y divide-[var(--panel-border-light)] overflow-y-auto border-t border-[var(--panel-border)]">
+                    {sortedJoinable.map((bill) => (
+                      <li key={bill.id}>
+                        <label className="flex min-h-12 cursor-pointer items-center gap-3 px-4 py-2 text-xs hover:bg-[var(--surface-secondary)]">
+                          <input type="checkbox" checked={joinedIds.includes(bill.id)} onChange={() => toggleJoined(bill)} className="h-5 w-5 shrink-0 accent-emerald-700" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-bold">{formatOrderLabel(bill)} · {bill.customerName || 'Guest'}</span>
+                            <span className="block text-[var(--text-secondary)]">{bill.type === 'TAKE_AWAY' ? 'Take away' : `Meja ${bill.tableNumber || '-'}`}</span>
+                          </span>
+                          <span className="font-mono font-bold">Rp {bill.total.toLocaleString('id-ID')}</span>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
             {/* Cash Paid Input & Quick Nominals */}
-            {paymentMethod === 'CASH' && (
+            {!isSplitPay && paymentMethod === 'CASH' && (
               <div className="space-y-3">
                 <div>
                   <label className="text-[11px] font-bold text-[var(--text-secondary)] uppercase tracking-wider block mb-1">
@@ -284,7 +397,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               </div>
             )}
 
-            {paymentMethod === 'QRIS' && (
+            {!isSplitPay && paymentMethod === 'QRIS' && (
               <div className="bg-[var(--surface-secondary)] p-6 rounded-2xl border border-[var(--panel-border)] text-center space-y-2">
                 <QrCode className="w-12 h-12 text-[var(--primary-text)] mx-auto" />
                 <p className="font-bold text-[13px] text-[var(--text-primary)]">Pelanggan memindai QRIS outlet di meja kasir</p>
@@ -292,7 +405,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               </div>
             )}
 
-            {paymentMethod === 'DEBIT' && (
+            {!isSplitPay && paymentMethod === 'DEBIT' && (
               <div className="bg-[var(--surface-secondary)] p-6 rounded-2xl border border-[var(--panel-border)] text-center space-y-2">
                 <CreditCard className="w-12 h-12 text-[var(--primary-text)] mx-auto" />
                 <p className="font-bold text-xs text-[var(--text-primary)]">Gesek atau Tap Kartu Debit/Kredit pada Mesin EDC</p>
@@ -395,6 +508,12 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   <span>SUBTOTAL</span>
                   <span>{order.subtotal?.toLocaleString('id-ID')}</span>
                 </div>
+                {joinedOrders.map((bill) => (
+                  <div key={bill.id} className="flex justify-between gap-2 text-[var(--text-secondary)]">
+                    <span className="truncate">+ {formatOrderLabel(bill)} {bill.customerName || 'Guest'}</span>
+                    <span>{bill.total.toLocaleString('id-ID')}</span>
+                  </div>
+                ))}
                 {activeMerchant && (
                   <div className="flex justify-between text-[var(--text-secondary)]">
                     <span>MERCHANT</span>
@@ -424,21 +543,21 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             <X className="w-4 h-4" /> Tutup
           </button>
 
-          <div className="flex items-center gap-3">
+          <div className="flex w-full items-center gap-2 sm:w-auto sm:gap-3">
             <button
               onClick={() => void handlePay(false)}
               disabled={!canProcessPayment}
-              className="ui-button ui-button-secondary px-5 py-3 text-xs flex items-center gap-1.5"
+              className="ui-button ui-button-secondary min-w-0 flex-1 px-2 py-3 text-xs flex items-center gap-1.5 sm:flex-none sm:px-5"
             >
-              <Check className="w-4 h-4 text-[var(--text-secondary)]" /> {isSubmitting ? 'Memproses...' : 'Bayar Tanpa Cetak'}
+              <Check className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" /> {isSubmitting ? 'Memproses...' : 'Bayar Tanpa Cetak'}
             </button>
 
             <button
               onClick={() => void handlePay(true)}
               disabled={!canProcessPayment}
-              className="ui-button ui-button-primary px-6 py-3 text-xs flex items-center gap-1.5"
+              className="ui-button ui-button-primary min-w-0 flex-1 px-2 py-3 text-xs flex items-center gap-1.5 sm:flex-none sm:px-6"
             >
-              <Printer className="w-4 h-4" /> {isSubmitting ? 'Memproses...' : 'Bayar & Cetak Struk'}
+              <Printer className="h-4 w-4 shrink-0" /> {isSubmitting ? 'Memproses...' : 'Bayar & Cetak Struk'}
             </button>
           </div>
         </div>

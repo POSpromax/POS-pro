@@ -41,6 +41,7 @@ import {
   MessageSquare,
   Smartphone,
   Ban,
+  Scissors,
   Bike
 } from 'lucide-react';
 import {
@@ -57,21 +58,12 @@ import {
   Shift,
   DiscountType
 } from '../../types/pos';
+import { createRequestId } from '../../utils/requestId';
 import { CondimentSelectionModal } from './CondimentSelectionModal';
+import { SplitBillModal, type SplitBillRequest } from './SplitBillModal';
 
 // Variant-safe cart consolidation. Only truly identical portions are merged.
 const consolidateCartItems = consolidateEquivalentOrderItems;
-
-// Kunci idempotensi harus berbentuk UUID yang sah: server memvalidasinya dengan
-// pola UUID sebelum memakainya, dan kolom orders.client_request_id bertipe uuid.
-const createRequestId = (): string => {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-  // Cadangan untuk WebView Android lama yang belum punya crypto.randomUUID.
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0;
-    return (c === 'x' ? r : ((r & 0x3) | 0x8)).toString(16);
-  });
-};
 
 // Ultra-Compact & Zoomed Emerald Green POS Menu Item Card Component
 const POSMenuItemCard: React.FC<{
@@ -81,6 +73,8 @@ const POSMenuItemCard: React.FC<{
   onOpenCondiments?: (item: MenuItem) => void;
   hasCondiments?: boolean;
   isPaidOrder?: boolean;
+  /** Menu habis diketuk: buka daftar menu habis. */
+  onSoldOut?: () => void;
 }> = ({
   item,
   isSelectedInCart = false,
@@ -88,7 +82,9 @@ const POSMenuItemCard: React.FC<{
   onOpenCondiments,
   hasCondiments = false,
   isPaidOrder = false,
+  onSoldOut,
 }) => {
+  const isSoldOut = item.isAvailable === false && !item.isManualPrice;
   const [imgError, setImgError] = useState(false);
 
   const getCategoryTheme = (category: string) => {
@@ -118,6 +114,10 @@ const POSMenuItemCard: React.FC<{
   const handleClick = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (isPaidOrder) return;
+    if (isSoldOut) {
+      onSoldOut?.();
+      return;
+    }
     if (shouldTriggerCondiments && onOpenCondiments) {
       onOpenCondiments(item);
     } else {
@@ -128,8 +128,8 @@ const POSMenuItemCard: React.FC<{
   return (
     <div
       onClick={handleClick}
-      aria-disabled={isPaidOrder}
-      title={isPaidOrder ? 'Pesanan lunas terkunci. Buat order baru untuk menambah menu.' : undefined}
+      aria-disabled={isPaidOrder || isSoldOut}
+      title={isPaidOrder ? 'Pesanan lunas terkunci. Buat order baru untuk menambah menu.' : isSoldOut ? 'Menu habis. Ketuk untuk mengatur.' : undefined}
       className={`group relative flex flex-col overflow-hidden rounded-2xl border p-2.5 transition-all duration-200 select-none ${
         isPaidOrder
           ? 'cursor-not-allowed border-slate-200 bg-slate-100 opacity-55 grayscale'
@@ -163,6 +163,11 @@ const POSMenuItemCard: React.FC<{
             <span className="mt-0.5 text-[9px] font-bold uppercase tracking-widest opacity-80 line-clamp-1">{item.category}</span>
           </div>
         )}
+        {isSoldOut && (
+          <span className="absolute inset-0 flex items-center justify-center bg-white/70">
+            <span className="rounded-full bg-amber-300 px-3 py-1 text-xs font-extrabold text-amber-950">Habis</span>
+          </span>
+        )}
       </div>
 
       {/* Product Details — Tight Gaps, Clean Spacing */}
@@ -193,7 +198,7 @@ const POSMenuItemCard: React.FC<{
                 ? { background: '#047857', color: '#ffffff' }
                 : { background: '#F0FDF4', color: '#047857' }
             }
-            title={isPaidOrder ? 'Pesanan lunas terkunci' : shouldTriggerCondiments ? 'Pilih Isian & Topping' : 'Tambah ke Keranjang'}
+            title={isPaidOrder ? 'Pesanan lunas terkunci' : isSoldOut ? 'Menu habis' : shouldTriggerCondiments ? 'Pilih Isian & Topping' : 'Tambah ke Keranjang'}
           >
             <Plus className="h-3.5 w-3.5 stroke-[3]" style={{ color: isSelectedInCart ? '#ffffff' : '#047857' }} />
           </button>
@@ -250,9 +255,13 @@ interface CashierViewProps {
   /** Terima self-order yang masih ditunggu pelanggan. */
   onAcceptOrder?: (order: Order) => void;
   acceptingOrderIds?: string[];
+  /** Pisahkan sebagian porsi; mengembalikan tagihan barunya, atau null bila gagal. */
+  onSplitOrder?: (request: SplitBillRequest) => Promise<Order | null>;
   onPrintPreBill: (order: Order) => void;
   onSelectExistingOrderToEdit: (order: Order) => void;
   onOpenTableModal?: () => void;
+  /** Buka daftar menu habis (tab Menu di ikon meja). */
+  onOpenMenuAvailability?: () => void;
   currentBranch: Branch;
   currentShift: Shift;
   isShiftStatusLoading?: boolean;
@@ -280,9 +289,11 @@ export const CashierView: React.FC<CashierViewProps> = ({
   onVoidOrder,
   onAcceptOrder,
   acceptingOrderIds = [],
+  onSplitOrder,
   onPrintPreBill,
   onSelectExistingOrderToEdit,
   onOpenTableModal,
+  onOpenMenuAvailability,
   currentBranch,
   currentShift,
   isShiftStatusLoading = false,
@@ -341,6 +352,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   const [currentEditingOrderId, setCurrentEditingOrderId] = useState<string | null>(parked?.editingOrderId ?? null);
   // Versi server yang menjadi dasar keranjang ini; lihat resolveBillSync.
   const baseOrderRef = useRef<Order | null>(parked?.baseOrder ?? null);
+  const [splitTarget, setSplitTarget] = useState<Order | null>(null);
   const [billNotice, setBillNotice] = useState<{ text: string; conflict: boolean } | null>(null);
   const [leavePrompt, setLeavePrompt] = useState<{ proceed: () => void } | null>(null);
   const [isVoiding, setIsVoiding] = useState(false);
@@ -789,7 +801,9 @@ export const CashierView: React.FC<CashierViewProps> = ({
 
   const typedTable = !merchantChannel && orderType === 'DINE_IN' && selectedTable !== '-' ? normalizeTable(selectedTable) : '';
   const otherBillOnTable = typedTable && !isPaidOrder
-    ? activeHoldOrders.find((order) => order.id !== currentEditingOrderId && normalizeTable(order.tableNumber) === typedTable)
+    ? activeHoldOrders.find((order) => order.id !== currentEditingOrderId && normalizeTable(order.tableNumber) === typedTable
+      // Tagihan yang dipisah memang semeja dengan asalnya.
+      && !(currentEditingOrder && (currentEditingOrder.isSplitBill || order.isSplitBill)))
     : undefined;
   const tableWarning = !typedTable || isPaidOrder ? ''
     : tables.length > 0 && !tables.some((table) => normalizeTable(table.number) === typedTable) ? `Meja ${selectedTable} tidak terdaftar`
@@ -1086,6 +1100,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
                       onOpenCondiments={item.isManualPrice ? undefined : handleOpenCondimentModal}
                       hasCondiments={!item.isManualPrice && hasCondiments}
                       isPaidOrder={isPaidOrder}
+                      onSoldOut={onOpenMenuAvailability}
                     />
                   );
                 })
@@ -1507,6 +1522,24 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 >
                   <Printer className="w-4 h-4" />
                 </button>
+                {onSplitOrder && currentEditingOrder && !isLoadedClosed && !isPaidOrder && !merchantChannel && cartQuantity > 1 && (
+                  <button
+                    type="button"
+                    disabled={!isShiftActiveForCurrentContext || billNotice?.conflict}
+                    onClick={() => {
+                      if (hasUnsavedOrderChanges(buildCurrentOrderDraft(), baseOrderRef.current || currentEditingOrder)) {
+                        setBillNotice({ conflict: false, text: 'Simpan ubahan pesanan dulu, lalu buka lagi untuk memisah tagihan.' });
+                        return;
+                      }
+                      setSplitTarget(currentEditingOrder);
+                    }}
+                    className="flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    title="Pisah tagihan"
+                    aria-label="Pisah tagihan"
+                  >
+                    <Scissors className="h-4 w-4" /> Pisah
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -1576,6 +1609,19 @@ export const CashierView: React.FC<CashierViewProps> = ({
         <span className="flex items-center gap-2 text-[13px] font-extrabold"><ShoppingBag className="h-4 w-4" /> {cartQuantity > 0 ? `${cartQuantity} item` : 'Keranjang kosong'}</span>
         <span className="font-mono text-[15px] font-extrabold">Rp {total.toLocaleString('id-ID')}</span>
       </button>
+
+      {splitTarget && onSplitOrder && (
+        <SplitBillModal
+          order={splitTarget}
+          onClose={() => setSplitTarget(null)}
+          onConfirm={async (request) => {
+            const created = await onSplitOrder(request);
+            // Buka tagihan barunya supaya kasir bisa langsung menekan Bayar.
+            if (created) handleLoadExistingOrder(created, true);
+            return Boolean(created);
+          }}
+        />
+      )}
 
       {leavePrompt && (
         <div role="dialog" aria-modal="true" aria-label="Pesanan belum disimpan" className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/40 p-4">

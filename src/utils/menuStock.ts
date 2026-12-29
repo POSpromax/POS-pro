@@ -149,6 +149,17 @@ export function getEffectiveMenuStock(
 }
 
 /**
+ * Layar Inventori menampilkan stok & status TURUNAN (sudah dikurangi pesanan
+ * berjalan). Menyimpan formulirnya apa adanya dulu ikut menulis "tidak tersedia"
+ * ke master saat bahannya sedang 0, dan menu itu tetap mati walau stok kembali.
+ * Ketersediaan hanya diubah lewat tanda habis di kasir.
+ */
+export function keepMenuMasterStock(edited: MenuItem, masterItems: readonly MenuItem[]): MenuItem {
+  const master = masterItems.find((item) => item.id === edited.id);
+  return master ? { ...edited, isAvailable: master.isAvailable, stockCount: master.stockCount } : edited;
+}
+
+/**
  * Maps catalog items for operational screens (Cashier POS, Self-Order, KDS)
  * taking into account both physical ledger balances AND active UNPAID reservations.
  * Never writes derived values back to menu_items.

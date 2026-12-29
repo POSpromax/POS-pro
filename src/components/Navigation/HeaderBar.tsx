@@ -14,8 +14,8 @@ interface HeaderBarProps {
   onToggleAutoPrintKitchen?: () => void;
   onOpenCustomerSelfOrder?: () => void;
   onOpenTableManagement?: () => void;
-  /** Jumlah topping bertanda habis, tampil sebagai penanda di ikon meja & topping. */
-  unavailableToppingCount?: number;
+  /** Jumlah menu dan topping bertanda habis, tampil sebagai penanda di ikon meja. */
+  soldOutCount?: number;
   onOpenTableModal?: () => void;
   tables?: RestaurantTable[];
   orders?: Order[];
@@ -49,7 +49,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onToggleAutoPrintKitchen,
   onOpenCustomerSelfOrder,
   onOpenTableManagement,
-  unavailableToppingCount = 0,
+  soldOutCount = 0,
   onOpenTableModal,
   tables = [],
   orders = [],
@@ -241,11 +241,11 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               onClick={onOpenTableManagement}
               className="relative flex h-8 w-8 items-center justify-center bg-white border border-slate-200 hover:bg-slate-50 text-[#111827] rounded-full transition-all cursor-pointer shrink-0"
               title="Atur meja dan topping habis"
-              aria-label={`Atur meja dan topping habis${unavailableToppingCount ? `, ${unavailableToppingCount} topping habis` : ''}`}
+              aria-label={`Atur meja, menu, dan topping habis${soldOutCount ? `, ${soldOutCount} habis` : ''}`}
             >
               <Grid2X2 className="h-4 w-4" />
-              {unavailableToppingCount > 0 && (
-                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full border border-white bg-amber-300 px-1 text-[10px] font-bold leading-none text-amber-950">{unavailableToppingCount}</span>
+              {soldOutCount > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full border border-white bg-amber-300 px-1 text-[10px] font-bold leading-none text-amber-950">{soldOutCount}</span>
               )}
             </button>
           )}

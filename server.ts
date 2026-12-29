@@ -21,6 +21,7 @@ import { getPublicSelfOrderStatus } from './src/server/publicSelfOrderStatus';
 import { handleCloudinarySign } from './src/server/cloudinarySign';
 import { handleTableSessionRequest } from './src/server/tableSession';
 import { handleCondimentAvailabilityRequest } from './src/server/condimentAvailability';
+import { handleMenuAvailabilityRequest } from './src/server/menuAvailability';
 import { handleBranchRequest } from './src/server/branchManagement';
 import { handleDataResetRequest } from './src/server/dataReset';
 import { handleTransactionPurgeRequest } from './src/server/transactionPurge';
@@ -370,6 +371,17 @@ async function startServer() {
       res.status(result.status).json(result.data);
     } catch {
       res.status(503).json({ error: 'Status topping belum dapat disimpan. Coba lagi.' });
+    }
+  });
+
+  app.post('/api/menu-availability', async (req, res) => {
+    try {
+      const authorization = req.header('Authorization') || '';
+      const accessToken = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+      const result = await handleMenuAvailabilityRequest(req.body || {}, accessToken, getSupabaseAdmin());
+      res.status(result.status).json(result.data);
+    } catch {
+      res.status(503).json({ error: 'Status menu belum dapat disimpan. Coba lagi.' });
     }
   });
 

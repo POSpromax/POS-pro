@@ -21,8 +21,8 @@ import {
 import { Shift, ExpenseIncomeRecord, Order, UserAccount } from '../../types/pos';
 import { getShiftIssues, type ShiftIssue } from '../../utils/shiftIssues';
 import {
-  formatPaymentMethodLabel,
-  isCashOrder,
+  formatOrderPayment,
+  paidByMethod,
   isOnlineMerchantOrder,
   ONLINE_MERCHANT_META,
   resolveOrderMerchantChannel,
@@ -224,8 +224,8 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
   const posOrders     = activeOrders.filter((o) => !isOnlineMerchantOrder(o));
   const merchantOrders = activeOrders.filter((o) => isOnlineMerchantOrder(o));
 
-  const qrisSales     = posOrders.filter((o) => o.paymentMethod === 'QRIS').reduce((sum, o) => sum + o.total, 0);
-  const debitSales    = posOrders.filter((o) => o.paymentMethod === 'DEBIT').reduce((sum, o) => sum + o.total, 0);
+  const qrisSales     = posOrders.reduce((sum, o) => sum + paidByMethod(o, 'QRIS'), 0);
+  const debitSales    = posOrders.reduce((sum, o) => sum + paidByMethod(o, 'DEBIT'), 0);
   const grabSales     = merchantOrders.filter((o) => resolveOrderMerchantChannel(o) === 'GRABFOOD').reduce((sum, o) => sum + o.total, 0);
   const shopeeSales   = merchantOrders.filter((o) => resolveOrderMerchantChannel(o) === 'SHOPEEFOOD').reduce((sum, o) => sum + o.total, 0);
   const gofoodSales   = merchantOrders.filter((o) => resolveOrderMerchantChannel(o) === 'GOFOOD').reduce((sum, o) => sum + o.total, 0);
@@ -243,7 +243,7 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
     : currentShift.grossOmset;
 
   const tunaiSales = hasLoadedOrders
-    ? posOrders.filter((o) => isCashOrder(o)).reduce((sum, o) => sum + o.total, 0)
+    ? posOrders.reduce((sum, o) => sum + paidByMethod(o, 'CASH'), 0)
     : currentShift.cashSales;
 
   // Non-Tunai POS khusus QRIS & EDC outlet (tidak dicampur Merchant Online).
@@ -489,7 +489,7 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
                       <p className="font-bold text-[11px] text-[var(--text-primary)]">{ord.customerName || 'Pelanggan'} #{ord.orderNumber}</p>
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-[11px] bg-[var(--panel-border-strong)] text-[var(--text-primary)] font-bold px-2 py-0.5 rounded-lg uppercase font-mono">
-                          {formatPaymentMethodLabel(ord.paymentMethod, ord.merchantChannel)}
+                          {formatOrderPayment(ord)}
                         </span>
                         <span className="text-[11px] bg-[var(--primary-soft)] text-[var(--primary-text)] border border-[var(--primary-border)] font-bold px-2 py-0.5 rounded-lg uppercase">
                           {(() => {
@@ -1251,7 +1251,7 @@ export const ShiftMonitorView: React.FC<ShiftMonitorViewProps> = ({
                                           <div className="min-w-0">
                                             <p className="truncate text-[11px] font-bold" style={{ color: 'var(--text-primary)' }}>{order.customerName || 'Pelanggan'} <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>#{order.orderNumber}</span></p>
                                             <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                                              <span className="rounded px-1.5 py-0.5 text-[9px] font-bold" style={{ background: 'var(--surface-secondary)', color: 'var(--text-secondary)' }}>{order.paymentMethod ? formatPaymentMethodLabel(order.paymentMethod, order.merchantChannel) : 'BELUM BAYAR'}</span>
+                                              <span className="rounded px-1.5 py-0.5 text-[9px] font-bold" style={{ background: 'var(--surface-secondary)', color: 'var(--text-secondary)' }}>{order.paymentMethod ? formatOrderPayment(order) : 'BELUM BAYAR'}</span>
                                               {order.status === 'CANCELLED' && <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[9px] font-bold text-rose-700">VOID</span>}
                                               {potentialDuplicate && <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-900">POTENSI DUPLIKAT</span>}
                                             </div>
