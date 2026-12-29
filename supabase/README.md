@@ -188,4 +188,4 @@ di database VPS (`ggsupply-supabase-zaht9r-db-1`); rincian di
 ## Migration 084 - pisah tagihan, bagi metode, gabung bayar
 
 - `202612290084_split_and_joint_payment.sql` - backup dulu, lalu jalankan **sebelum** deploy server baru (server baru membaca `orders.split_table_id`). Aman untuk server lama, tidak mengubah data lama.
-- Status: **belum terpasang** di produksi. Rincian: `docs/PISAH-GABUNG-BAYAR-DAN-MENU-HABIS-2026-12-29.md`.
+- Status: terpasang di produksi 29 Desember 2026. Rincian: `docs/PISAH-GABUNG-BAYAR-DAN-MENU-HABIS-2026-12-29.md`.
