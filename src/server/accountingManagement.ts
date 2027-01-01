@@ -63,6 +63,9 @@ interface AccountingPayload {
   // (hanya untuk BACA; pembuatan/edit jurnal tetap per cabang agar aman).
   scope?: string;
   period?: string;
+  /** Rentang tanggal kalender kustom (YYYY-MM-DD), opsional — dapat melintasi bulan. */
+  from?: string;
+  to?: string;
   entryDate?: string;
   description?: string;
   reference?: string;
@@ -198,6 +201,43 @@ const periodBounds = (period: string) => {
   return { start: fmt(start), end: fmt(end), openingTo: fmt(openingTo) };
 };
 
+// Selesaikan rentang tanggal efektif dari payload: dahulukan `from`..`to` (lintas bulan didukung),
+// bila tidak ada jatuh ke satu bulan penuh `period` (YYYY-MM).
+const resolveAccountingRange = (payload: Pick<AccountingPayload, 'period' | 'from' | 'to'>) => {
+  const rawFrom = String(payload.from || '').trim();
+  const rawTo = String(payload.to || '').trim();
+  if (DATE_PATTERN.test(rawFrom) && DATE_PATTERN.test(rawTo)) {
+    const start = rawFrom <= rawTo ? rawFrom : rawTo;
+    const end = rawFrom <= rawTo ? rawTo : rawFrom;
+    return {
+      period: start.slice(0, 7),
+      start,
+      end,
+      openingTo: addDays(start, -1),
+      isCustomRange: true,
+    };
+  }
+  const period = payload.period && PERIOD_PATTERN.test(payload.period) ? payload.period : currentPeriod();
+  const bounds = periodBounds(period);
+  return { period, ...bounds, isCustomRange: false };
+};
+
+// Daftar kode bulan "YYYY-MM" yang tercakup oleh rentang start..end (untuk snapshot payroll).
+const monthsBetween = (start: string, end: string): string[] => {
+  const [sy, sm] = start.slice(0, 7).split('-').map(Number);
+  const [ey, em] = end.slice(0, 7).split('-').map(Number);
+  const months: string[] = [];
+  let y = sy;
+  let m = sm;
+  while (y < ey || (y === ey && m <= em)) {
+    months.push(`${y}-${String(m).padStart(2, '0')}`);
+    m += 1;
+    if (m > 12) { m = 1; y += 1; }
+    if (months.length >= 36) break;
+  }
+  return months;
+};
+
 async function resolveActor(payload: AccountingPayload, accessToken: string, admin: SupabaseClient, cacheTtlMs: number) {
   const branchId = String(payload.branchId || '');
   const actor = await resolveBranchActor(admin, accessToken, branchId, cacheTtlMs);
@@ -254,18 +294,19 @@ async function fetchAllRecommendationRows<T>(
   return rows;
 }
 
-// Menyusun rekomendasi jurnal dari transaksi yang BELUM dijurnal pada periode:
-// penjualan (agregat per hari), biaya/pemasukan (per catatan), gaji (per periode).
+// Menyusun rekomendasi jurnal dari transaksi yang BELUM dijurnal pada rentang start..end:
+// penjualan (agregat per hari), biaya/pemasukan (per catatan), gaji (per bulan).
 async function buildRecommendations(
   branchId: string,
-  period: string,
+  start: string,
+  end: string,
   timeZone: string,
   admin: SupabaseClient,
   branch?: { id: string; name: string },
 ): Promise<{ recommendations: JournalRecommendation[]; diagnostics: Record<string, number> }> {
-  const { start, end } = periodBounds(period);
   const rangeFrom = `${addDays(start, -1)}T00:00:00.000Z`;
   const rangeTo = `${addDays(end, 1)}T23:59:59.999Z`;
+  const coveredMonths = monthsBetween(start, end);
 
   const [postedRows, ordersRows, expenseRows, payrollRows] = await Promise.all([
     fetchAllRecommendationRows<any>((from, to) => admin
@@ -292,7 +333,7 @@ async function buildRecommendations(
       .order('created_at', { ascending: true })
       .order('id', { ascending: true })
       .range(from, to)),
-    admin.from('payroll_snapshots').select('net_salary,staff_name').eq('branch_id', branchId).eq('period', period),
+    admin.from('payroll_snapshots').select('net_salary,staff_name,period').eq('branch_id', branchId).in('period', coveredMonths),
   ]);
   const payrollData = (payrollRows as any)?.data || [];
 
@@ -320,7 +361,7 @@ async function buildRecommendations(
   const byMerchantDay = new Map<string, { dateKey: string; channel: OnlineMerchantCode; gross: number; count: number }>();
   (ordersRows).forEach((row: any) => {
     const dateKey = localDateKey(row.created_at, timeZone);
-    if (dateKey.slice(0, 7) !== period) return;
+    if (dateKey < start || dateKey > end) return;
     const total = Number(row.total_amount || 0);
     if (total <= 0) return;
     const merchantChannel = extractOrderMerchantChannel(row);
@@ -390,7 +431,7 @@ async function buildRecommendations(
   // 2) Biaya & pemasukan operasional (per catatan).
   (expenseRows).forEach((row: any) => {
     const dateKey = localDateKey(row.created_at, timeZone);
-    if (dateKey.slice(0, 7) !== period) return;
+    if (dateKey < start || dateKey > end) return;
     const amount = Number(row.amount || 0);
     if (amount <= 0) return;
     if (row.record_type === 'EXPENSE') {
@@ -418,24 +459,29 @@ async function buildRecommendations(
   // sehingga biayanya SUDAH tercermin otomatis pada penurunan nilai persediaan.
   // Menjurnalnya lagi berarti menghitung biaya yang sama dua kali.
 
-  // 3) Gaji: agregat snapshot payroll periode ini (kredit Kas).
-  const snaps = payrollData;
-  if (snaps.length > 0) {
-    const sourceId = `PAYROLL:${period}`;
-    if (!posted.has(sourceId)) {
-      const totalNet = snaps.reduce((sum: number, s: any) => sum + Number(s.net_salary || 0), 0);
-      if (totalNet > 0) {
-        const [yr, mo] = period.split('-').map(Number);
-        const payDate = new Date(Date.UTC(yr, mo, 0)).toISOString().slice(0, 10);
-        recommendations.push({
-          id: sourceId, kind: 'PAYROLL', source: 'PAYROLL', sourceId, date: payDate,
-          title: `Gaji ${new Date(yr, mo - 1, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })} (${snaps.length} staff)`,
-          amount: totalNet,
-          lines: [{ code: '6-1000', debit: totalNet, credit: 0 }, { code: '1-1000', debit: 0, credit: totalNet }],
-        });
-      }
-    }
-  }
+  // 3) Gaji: agregat snapshot payroll per bulan yang tercakup rentang (kredit Kas).
+  const payrollByPeriod = new Map<string, any[]>();
+  payrollData.forEach((row: any) => {
+    const p = String(row.period || start.slice(0, 7));
+    const list = payrollByPeriod.get(p) || [];
+    list.push(row);
+    payrollByPeriod.set(p, list);
+  });
+  payrollByPeriod.forEach((snaps, payPeriod) => {
+    const sourceId = `PAYROLL:${payPeriod}`;
+    if (posted.has(sourceId)) return;
+    const totalNet = snaps.reduce((sum: number, s: any) => sum + Number(s.net_salary || 0), 0);
+    if (totalNet <= 0) return;
+    const [yr, mo] = payPeriod.split('-').map(Number);
+    const payDate = new Date(Date.UTC(yr, mo, 0)).toISOString().slice(0, 10);
+    if (payDate < start || payDate > end) return;
+    recommendations.push({
+      id: sourceId, kind: 'PAYROLL', source: 'PAYROLL', sourceId, date: payDate,
+      title: `Gaji ${new Date(yr, mo - 1, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })} (${snaps.length} staff)`,
+      amount: totalNet,
+      lines: [{ code: '6-1000', debit: totalNet, credit: 0 }, { code: '1-1000', debit: 0, credit: totalNet }],
+    });
+  });
 
   // Persediaan bahan baku SENGAJA tidak ditawarkan sebagai rekomendasi: nilainya
   // disinkronkan langsung dari stok nyata dapur (lihat inventoryAssetValue), jadi
@@ -527,7 +573,8 @@ export async function handleAccountingRequest(
   const branchId = payload.branchId;
 
   if (method === 'GET') {
-    const period = payload.period && PERIOD_PATTERN.test(payload.period) ? payload.period : currentPeriod();
+    const resolvedRange = resolveAccountingRange(payload);
+    const { period, start, end, openingTo } = resolvedRange;
 
     if (payload.view === 'recommendations') {
       try {
@@ -550,7 +597,7 @@ export async function handleAccountingRequest(
         }
         const branchNames = new Map(branchList.map((row) => [row.id, row.name]));
         const built = await Promise.all(
-          branchList.map((branch) => buildRecommendations(branch.id, period, actor.timeZone, admin, branch)),
+          branchList.map((branch) => buildRecommendations(branch.id, start, end, actor.timeZone, admin, branch)),
         );
         const recommendations = built
           .flatMap((entry) => entry.recommendations)
@@ -599,6 +646,8 @@ export async function handleAccountingRequest(
           status: 200,
           data: {
             period,
+            from: start,
+            to: end,
             scope: consolidated ? 'ALL' : 'BRANCH',
             recommendations,
             diagnostics,
@@ -621,7 +670,6 @@ export async function handleAccountingRequest(
       }
     }
 
-    const { start, end, openingTo } = periodBounds(period);
     // KONSOLIDASI: scope=ALL membaca seluruh cabang yang dikelola aktor.
     // Hanya untuk BACA; pembuatan/edit jurnal tetap terikat satu cabang.
     const consolidated = String(payload.scope || '').toUpperCase() === 'ALL';
@@ -634,14 +682,16 @@ export async function handleAccountingRequest(
 
     const [coaResult, entriesResult, openingResult] = await Promise.all([
       admin.from('chart_of_accounts').select('*').in('branch_id', branchIds).order('sort_order'),
-      admin.from('journal_entries')
+      fetchAllRecommendationRows<any>((from, to) => admin.from('journal_entries')
         .select('id,branch_id,entry_date,reference,description,source,source_id,status,created_at,journal_lines(id,account_code,debit,credit,memo)')
         .in('branch_id', branchIds)
         .gte('entry_date', start)
         .lte('entry_date', end)
         .order('entry_date', { ascending: false })
         .order('created_at', { ascending: false })
-        .limit(1000),
+        .range(from, to))
+        .then((rows) => ({ data: rows, error: null as any }))
+        .catch((error) => ({ data: null as any, error })),
       Promise.all(branchIds.map((id) => admin.rpc('journal_account_balances', { p_branch_id: id, p_to: openingTo })))
         .then((results) => ({
           data: results.flatMap((r: any) => r.data || []),
@@ -719,7 +769,7 @@ export async function handleAccountingRequest(
       sum + Number(row.stock_quantity || 0) * Number(row.cost_per_unit || 0)
     ), 0));
 
-    return { status: 200, data: { canManage: true, period, coa, entries, openingBalances, consolidated, branches: branchList, inventoryAsset } };
+    return { status: 200, data: { canManage: true, period, from: start, to: end, coa, entries, openingBalances, consolidated, branches: branchList, inventoryAsset } };
   }
 
   // POST

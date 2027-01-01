@@ -2,7 +2,7 @@ import { jakartaDateKey } from '../../utils/jakartaDate';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen, Plus, Trash2, Scale, TrendingUp, Wallet, Layers, Loader2, CalendarDays,
-  CheckCircle2, AlertTriangle, RotateCcw, FileText, Sparkles, Pencil, X,
+  CheckCircle2, AlertTriangle, RotateCcw, FileText, Sparkles, Pencil, X, ArrowUpDown,
 } from 'lucide-react';
 import {
   loadAccounting, seedChartOfAccounts, createJournalEntry, updateJournalEntry, deleteJournalEntry,
@@ -14,7 +14,7 @@ import {
   type DismissedRecommendation,
   type RecommendationDiagnostics,
   computeBalances, buildIncomeStatement, buildBalanceSheet, buildTrialBalance,
-  type BalanceRange,
+  type BalanceRange, type BalanceCalcMode,
   type AccountingData, type Account, type AccountType, type JournalRecommendation, type JournalEntry,
 } from '../../services/accountingService';
 
@@ -36,6 +36,19 @@ interface DraftLine {
 const rp = (n: number) => `Rp ${Math.round(n).toLocaleString('id-ID')}`;
 const todayKey = () => jakartaDateKey();
 const currentMonth = () => jakartaDateKey().slice(0, 7);
+const monthRangeBounds = (ym: string): BalanceRange => {
+  const [y, m] = ym.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return {
+    from: `${y}-${String(m).padStart(2, '0')}-01`,
+    to: `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,
+  };
+};
+const shiftDays = (dateKey: string, delta: number) => {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  return dt.toISOString().slice(0, 10);
+};
 const emptyLine = (): DraftLine => ({ code: '', debit: 0, credit: 0, memo: '' });
 
 const TYPE_LABEL: Record<Account['type'], string> = {
@@ -49,7 +62,23 @@ const TYPE_LABEL: Record<Account['type'], string> = {
 export function AccountingJournalView({ currentBranch, activeUser, onShowToast }: Props) {
   const canManage = ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(activeUser.role);
   const [tab, setTab] = useState<Tab>('JOURNAL');
-  const [period, setPeriod] = useState(currentMonth());
+  const [filterMode, setFilterMode] = useState<'MONTH' | 'CUSTOM'>('MONTH');
+  const [period, setPeriod] = useState(currentMonth);
+  const [customFrom, setCustomFrom] = useState(() => monthRangeBounds(currentMonth()).from);
+  const [customTo, setCustomTo] = useState(() => todayKey());
+  // Mode hitung saldo: PERIOD = khusus menghitung bulan/rentang terpilih saja (default),
+  // CUMULATIVE = membawa saldo awal bulan-bulan sebelumnya s/d tanggal akhir.
+  const [calcMode, setCalcMode] = useState<BalanceCalcMode>('PERIOD');
+  const [sortOrder, setSortOrder] = useState<'DESC' | 'ASC'>('DESC');
+
+  const activeRange = useMemo<BalanceRange>(() => {
+    if (filterMode === 'MONTH') return monthRangeBounds(period);
+    const from = customFrom || todayKey();
+    const to = customTo || from;
+    return from <= to ? { from, to } : { from: to, to: from };
+  }, [filterMode, period, customFrom, customTo]);
+  const apiRange = filterMode === 'CUSTOM' ? activeRange : undefined;
+
   // KONSOLIDASI: lihat seluruh cabang (baca saja). Membuat/mengedit jurnal tetap
   // pada cabang aktif agar pencatatan tidak salah tempat.
   const [scopeAll, setScopeAll] = useState(false);
@@ -83,7 +112,7 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
     if (!currentBranch.id) return;
     setRecLoading(true);
     try {
-      const result = await loadRecommendations(currentBranch.id, period, scopeAll ? 'ALL' : undefined);
+      const result = await loadRecommendations(currentBranch.id, period, scopeAll ? 'ALL' : undefined, apiRange);
       setRecs(result.recommendations);
       setDismissedHistory(result.dismissed || []);
       setRecDiagnostics(result.diagnostics || null);
@@ -123,12 +152,13 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
     }
   };
 
-  // Pulihkan semua HANYA untuk periode yang sedang dibuka dan item yang tidak
+  // Pulihkan semua HANYA untuk rentang periode yang sedang dibuka dan item yang tidak
   // diarsipkan. Tanpa filter ini, satu klik memunculkan kembali rekomendasi
   // bulan-bulan lama yang sudah sengaja ditolak.
   const restorableDismissals = dismissedHistory.filter((item) => {
     if (item.archived) return false;
-    return Boolean(item.date?.startsWith(period) || item.sourceId.includes(period));
+    if (item.date) return item.date >= activeRange.from && item.date <= activeRange.to;
+    return Boolean(item.sourceId.includes(period));
   });
 
   /** Pulihkan semua riwayat pengabaian pada periode ini (tanpa arsip). */
@@ -183,7 +213,7 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
     setLoading(true);
     setError('');
     try {
-      const result = await loadAccounting(currentBranch.id, period, scopeAll ? 'ALL' : undefined);
+      const result = await loadAccounting(currentBranch.id, period, scopeAll ? 'ALL' : undefined, apiRange);
       setData(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Data akuntansi gagal dimuat');
@@ -195,35 +225,55 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
   useEffect(() => {
     void refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentBranch.id, period, scopeAll]);
+  }, [currentBranch.id, period, scopeAll, filterMode, activeRange.from, activeRange.to]);
 
   useEffect(() => {
     if (tab === 'RECOMMEND' && data && data.coa.length > 0) void loadRecs();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, currentBranch.id, period, scopeAll, data?.coa.length]);
+  }, [tab, currentBranch.id, period, scopeAll, filterMode, activeRange.from, activeRange.to, data?.coa.length]);
 
   const activeAccounts = useMemo(
     () => (data?.coa || []).filter((a) => a.isActive).sort((a, b) => a.code.localeCompare(b.code)),
     [data],
   );
-  // Rentang tanggal BERSAMA untuk semua tab. Bekerja pada data bulan yang sudah
-  // dimuat, jadi berganti rentang tidak menembak jaringan sama sekali.
-  const [range, setRange] = useState<'MONTH' | 'WEEK' | 'DAY'>('MONTH');
-  const [pickedDate, setPickedDate] = useState(todayKey);
-  const dateRange = useMemo<BalanceRange | undefined>(() => {
-    if (range === 'MONTH') return undefined;
-    if (range === 'DAY') return { from: pickedDate, to: pickedDate };
-    // Tujuh hari mundur dari tanggal yang dipilih, bukan minggu kalender: lebih
-    // sesuai cara pemilik menelusuri buku harian.
-    const end = new Date(`${pickedDate}T00:00:00Z`);
-    const start = new Date(end);
-    start.setUTCDate(start.getUTCDate() - 6);
-    return { from: start.toISOString().slice(0, 10), to: pickedDate };
-  }, [range, pickedDate]);
+  const dateRange = activeRange;
   const balances = useMemo(() => (data ? computeBalances(data, dateRange) : []), [data, dateRange]);
   const income = useMemo(() => buildIncomeStatement(balances), [balances]);
-  const sheet = useMemo(() => buildBalanceSheet(balances), [balances]);
-  const trial = useMemo(() => buildTrialBalance(balances), [balances]);
+  const sheet = useMemo(() => buildBalanceSheet(balances, calcMode), [balances, calcMode]);
+  const trial = useMemo(() => buildTrialBalance(balances, calcMode), [balances, calcMode]);
+
+  const applyQuickPreset = (preset: 'THIS_MONTH' | 'LAST_MONTH' | 'LAST_7' | 'TODAY') => {
+    const today = todayKey();
+    if (preset === 'THIS_MONTH') {
+      const ym = today.slice(0, 7);
+      setFilterMode('MONTH');
+      setPeriod(ym);
+      const b = monthRangeBounds(ym);
+      setCustomFrom(b.from);
+      setCustomTo(b.to);
+      return;
+    }
+    if (preset === 'LAST_MONTH') {
+      const [y, m] = today.slice(0, 7).split('-').map(Number);
+      const prev = new Date(Date.UTC(y, m - 2, 1));
+      const ym = prev.toISOString().slice(0, 7);
+      setFilterMode('MONTH');
+      setPeriod(ym);
+      const b = monthRangeBounds(ym);
+      setCustomFrom(b.from);
+      setCustomTo(b.to);
+      return;
+    }
+    if (preset === 'LAST_7') {
+      setFilterMode('CUSTOM');
+      setCustomFrom(shiftDays(today, -6));
+      setCustomTo(today);
+      return;
+    }
+    setFilterMode('CUSTOM');
+    setCustomFrom(today);
+    setCustomTo(today);
+  };
 
   const totalDebit = lines.reduce((sum, l) => sum + (Number(l.debit) || 0), 0);
   const totalCredit = lines.reduce((sum, l) => sum + (Number(l.credit) || 0), 0);
@@ -354,7 +404,7 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
   return (
     <div className="ui-surface flex-1 overflow-y-auto font-sans" style={{ padding: '20px 20px 40px' }}>
       {/* Header */}
-      <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="ui-stat-label mb-1">Akuntansi · {currentBranch.name}</p>
           <h1 className="text-xl font-black text-[var(--text-primary)]">Jurnal & Pembukuan</h1>
@@ -362,54 +412,128 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
             Pencatatan double-entry: setiap transaksi seimbang debit = kredit.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Lingkup: satu outlet vs konsolidasi kantor pusat (baca saja). */}
-          <div className="flex rounded-xl bg-[var(--surface-secondary)] p-1 text-[11px] font-bold">
+          <div className="flex rounded-xl border border-[var(--panel-border)] bg-[var(--surface-secondary)] p-1 text-[11px] font-bold">
             <button type="button" onClick={() => setScopeAll(false)}
-              className={`rounded-lg px-3 py-1.5 ${!scopeAll ? 'bg-[var(--primary)] text-white shadow-sm' : 'text-[var(--text-secondary)]'}`}>
+              className={`rounded-lg px-3 py-1.5 transition-colors cursor-pointer ${!scopeAll ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>
               Outlet Ini
             </button>
             <button type="button" onClick={() => setScopeAll(true)}
-              className={`rounded-lg px-3 py-1.5 ${scopeAll ? 'bg-[var(--primary)] text-white shadow-sm' : 'text-[var(--text-secondary)]'}`}>
+              className={`rounded-lg px-3 py-1.5 transition-colors cursor-pointer ${scopeAll ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>
               Semua Cabang
             </button>
           </div>
-          <label className="text-[11px] font-bold uppercase text-[var(--text-tertiary)]">Periode</label>
-          <input
-            type="month"
-            value={period}
-            onChange={(e) => setPeriod(e.target.value)}
-            className="ui-input max-w-[170px] font-mono"
-          />
-          <button type="button" onClick={() => void refresh()} className="ui-button ui-button-secondary min-h-9 px-3" title="Muat ulang">
+          <button type="button" onClick={() => void refresh()} className="ui-button ui-button-secondary min-h-9 px-3" title="Muat ulang data">
             <RotateCcw className="h-4 w-4" />
           </button>
-          {/* Rentang berlaku untuk SEMUA tab, jadi kontrolnya di sini, bukan di
-              dalam salah satu tab. Bekerja pada data bulan yang sudah dimuat. */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            {([['MONTH', 'Bulan'], ['WEEK', '7 Hari'], ['DAY', 'Per Hari']] as const).map(([value, label]) => (
+        </div>
+      </div>
+
+      {/* Panel Filter Kalender & Mode Perhitungan (berlaku serentak untuk SEMUA tab laporan) */}
+      <div className="ui-card mb-5 flex flex-col gap-3 p-3.5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Mode Waktu: Per Bulan vs Rentang Tanggal Kalender */}
+          <div className="flex rounded-xl border border-[var(--panel-border)] bg-[var(--surface-secondary)] p-1 text-[11px] font-bold">
+            <button
+              type="button"
+              onClick={() => setFilterMode('MONTH')}
+              className={`rounded-lg px-3 py-1.5 transition-colors cursor-pointer ${filterMode === 'MONTH' ? 'bg-white text-[var(--primary-text)] shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}
+            >
+              Per Bulan
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (filterMode !== 'CUSTOM') {
+                  const b = monthRangeBounds(period);
+                  setCustomFrom(b.from);
+                  setCustomTo(b.to);
+                }
+                setFilterMode('CUSTOM');
+              }}
+              className={`rounded-lg px-3 py-1.5 transition-colors cursor-pointer ${filterMode === 'CUSTOM' ? 'bg-white text-[var(--primary-text)] shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}
+            >
+              Rentang Tanggal
+            </button>
+          </div>
+
+          {filterMode === 'MONTH' ? (
+            <input
+              type="month"
+              value={period}
+              onChange={(e) => {
+                const next = e.target.value;
+                if (!next) return;
+                setPeriod(next);
+                const b = monthRangeBounds(next);
+                setCustomFrom(b.from);
+                setCustomTo(b.to);
+              }}
+              className="ui-input !min-h-9 w-auto max-w-[175px] font-mono text-[12px] font-bold"
+              aria-label="Pilih bulan laporan akuntansi"
+            />
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                type="date"
+                value={customFrom}
+                onChange={(e) => setCustomFrom(e.target.value)}
+                className="ui-input !min-h-9 w-auto max-w-[148px] font-mono text-[12px] font-bold"
+                aria-label="Tanggal mulai"
+              />
+              <span className="text-[11px] font-bold text-[var(--text-tertiary)]">s/d</span>
+              <input
+                type="date"
+                value={customTo}
+                min={customFrom || undefined}
+                onChange={(e) => setCustomTo(e.target.value)}
+                className="ui-input !min-h-9 w-auto max-w-[148px] font-mono text-[12px] font-bold"
+                aria-label="Tanggal akhir"
+              />
+            </div>
+          )}
+
+          {/* Pintasan cepat */}
+          <div className="flex flex-wrap items-center gap-1">
+            {([
+              ['THIS_MONTH', 'Bulan Ini'],
+              ['LAST_MONTH', 'Bulan Lalu'],
+              ['LAST_7', '7 Hari'],
+              ['TODAY', 'Hari Ini'],
+            ] as const).map(([key, label]) => (
               <button
-                key={value}
+                key={key}
                 type="button"
-                onClick={() => setRange(value)}
-                className={`min-h-9 rounded-xl px-3 text-[11px] font-bold transition-colors ${
-                  range === value
-                    ? 'bg-[var(--primary)] text-white'
-                    : 'bg-[var(--surface-secondary)] text-[var(--text-secondary)] hover:bg-[var(--surface-tertiary)]'
-                }`}
+                onClick={() => applyQuickPreset(key)}
+                className="rounded-lg border border-[var(--panel-border)] bg-[var(--surface-secondary)] px-2.5 py-1.5 text-[10.5px] font-bold text-[var(--text-secondary)] transition hover:border-[var(--primary-border)] hover:bg-[var(--primary-soft)] hover:text-[var(--primary-text)] cursor-pointer"
               >
                 {label}
               </button>
             ))}
-            {range !== 'MONTH' && (
-              <input
-                type="date"
-                value={pickedDate}
-                onChange={(event) => setPickedDate(event.target.value)}
-                className="ui-input max-w-[150px] font-mono text-[12px]"
-                aria-label={range === 'DAY' ? 'Tanggal laporan' : 'Tanggal akhir rentang 7 hari'}
-              />
-            )}
+          </div>
+        </div>
+
+        {/* Mode Perhitungan: Khusus Periode vs Kumulatif */}
+        <div className="flex flex-wrap items-center gap-2 border-t border-[var(--panel-border-light)] pt-2.5 lg:border-t-0 lg:pt-0">
+          <span className="text-[10px] font-extrabold uppercase tracking-wider text-[var(--text-tertiary)]">Hitung Saldo:</span>
+          <div className="flex rounded-xl border border-[var(--panel-border)] bg-[var(--surface-secondary)] p-1 text-[11px] font-bold">
+            <button
+              type="button"
+              onClick={() => setCalcMode('PERIOD')}
+              title="Hanya menghitung transaksi di dalam bulan/rentang tanggal yang dipilih (tidak mencampur saldo bulan lalu)"
+              className={`rounded-lg px-2.5 py-1 transition-colors cursor-pointer ${calcMode === 'PERIOD' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}
+            >
+              Khusus Periode
+            </button>
+            <button
+              type="button"
+              onClick={() => setCalcMode('CUMULATIVE')}
+              title="Menggabungkan saldo bawaan dari bulan sebelumnya ditambah mutasi s/d tanggal akhir"
+              className={`rounded-lg px-2.5 py-1 transition-colors cursor-pointer ${calcMode === 'CUMULATIVE' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}
+            >
+              Kumulatif
+            </button>
           </div>
         </div>
       </div>
@@ -542,13 +666,33 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
             </>
           )}
           {/* Satu pita periode untuk semua tab laporan, supaya pembaca selalu tahu
-              angka di layar itu untuk tanggal berapa. */}
+              angka di layar itu untuk tanggal berapa dan mode hitungnya apa. */}
           {['JOURNAL', 'LEDGER', 'TRIAL', 'INCOME', 'BALANCE'].includes(tab) && (
-            <div className="mb-3 flex items-center gap-2 rounded-xl bg-[var(--surface-secondary)] px-3 py-2">
-              <CalendarDays className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
-              <span className="text-[11px] font-bold" style={{ color: 'var(--text-secondary)' }}>
-                {dateLabel(dateRange, tab === 'BALANCE' || tab === 'TRIAL')}
-              </span>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--panel-border-light)] bg-[var(--surface-secondary)] px-3.5 py-2">
+              <div className="flex items-center gap-2">
+                <CalendarDays className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" />
+                <span className="text-[11.5px] font-bold text-[var(--text-primary)]">
+                  {dateLabel(dateRange, calcMode === 'CUMULATIVE' && (tab === 'BALANCE' || tab === 'TRIAL'))}
+                </span>
+                <span className="rounded-full border border-[var(--primary-border)] bg-[var(--primary-soft)] px-2 py-0.5 text-[10px] font-extrabold text-[var(--primary-text)]">
+                  {tab === 'INCOME'
+                    ? 'Mutasi Periode'
+                    : calcMode === 'PERIOD'
+                      ? 'Khusus Periode Ini'
+                      : 'Kumulatif s/d Akhir'}
+                </span>
+              </div>
+              {['JOURNAL', 'LEDGER'].includes(tab) && (
+                <button
+                  type="button"
+                  onClick={() => setSortOrder((prev) => (prev === 'DESC' ? 'ASC' : 'DESC'))}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--panel-border)] bg-white px-2.5 py-1 text-[11px] font-bold text-[var(--text-secondary)] transition hover:border-[var(--primary-border)] hover:text-[var(--primary-text)] cursor-pointer"
+                  title="Ubah urutan tanggal kalender"
+                >
+                  <ArrowUpDown className="h-3 w-3" />
+                  {sortOrder === 'DESC' ? 'Tanggal Terbaru ↓' : 'Tanggal Terlama ↑'}
+                </button>
+              )}
             </div>
           )}
           {tab === 'JOURNAL' && (
@@ -577,14 +721,24 @@ export function AccountingJournalView({ currentBranch, activeUser, onShowToast }
               readOnly={scopeAll}
               onStartEdit={startEditEntry}
               onDelete={(id) => void deleteEntry(id)}
+              dateRange={dateRange}
+              sortOrder={sortOrder}
             />
           )}
           {tab === 'LEDGER' && (
-            <LedgerTab data={data} accounts={activeAccounts} ledgerCode={ledgerCode} setLedgerCode={setLedgerCode} dateRange={dateRange} />
+            <LedgerTab
+              data={data}
+              accounts={activeAccounts}
+              ledgerCode={ledgerCode}
+              setLedgerCode={setLedgerCode}
+              dateRange={dateRange}
+              calcMode={calcMode}
+              sortOrder={sortOrder}
+            />
           )}
-          {tab === 'TRIAL' && <TrialTab trial={trial} />}
+          {tab === 'TRIAL' && <TrialTab trial={trial} calcMode={calcMode} />}
           {tab === 'INCOME' && <IncomeTab income={income} period={period} dateRange={dateRange} />}
-          {tab === 'BALANCE' && <BalanceTab sheet={sheet} inventoryAsset={data?.inventoryAsset} />}
+          {tab === 'BALANCE' && <BalanceTab sheet={sheet} calcMode={calcMode} inventoryAsset={data?.inventoryAsset} />}
           {tab === 'COA' && (
             <CoaTab
               accounts={data.coa}
@@ -634,20 +788,20 @@ function JournalTab(props: {
   saving: boolean; onSubmit: () => void; readOnly?: boolean;
   onStartEdit: (entry: JournalEntry) => void; onDelete: (id: string) => void;
   dateRange?: BalanceRange;
+  sortOrder?: 'DESC' | 'ASC';
 }) {
-  const { data, accounts } = props;
+  const { data, accounts, sortOrder = 'DESC' } = props;
   const isEditing = props.editingEntryId != null;
   const accountName = (code: string) => accounts.find((a) => a.code === code)?.name || code;
-  // Penyaring HARI / MINGGU / BULAN. Bekerja pada data bulan yang SUDAH dimuat,
-  // jadi berganti rentang tidak menembak jaringan sama sekali.
-  // Rentang tanggal datang dari tingkat halaman supaya SEMUA tab memakai periode
-  // yang sama -- jurnal, buku besar, neraca, dan laba rugi tidak boleh menampilkan
-  // rentang berbeda di layar yang sama.
-  const visibleEntries = useMemo(() => (
-    props.dateRange
+  const visibleEntries = useMemo(() => {
+    const filtered = props.dateRange
       ? data.entries.filter((entry) => entry.entryDate >= props.dateRange!.from && entry.entryDate <= props.dateRange!.to)
-      : data.entries
-  ), [data.entries, props.dateRange]);
+      : data.entries;
+    return [...filtered].sort((a, b) => {
+      const cmp = a.entryDate.localeCompare(b.entryDate) || a.createdAt.localeCompare(b.createdAt);
+      return sortOrder === 'ASC' ? cmp : -cmp;
+    });
+  }, [data.entries, props.dateRange, sortOrder]);
 
   return (
     <div className="space-y-5">
@@ -795,27 +949,33 @@ function JournalTab(props: {
 
 // ── Buku Besar ─────────────────────────────────────────────────────────────────
 
-function LedgerTab({ data, accounts, ledgerCode, setLedgerCode, dateRange }: {
+function LedgerTab({ data, accounts, ledgerCode, setLedgerCode, dateRange, calcMode = 'PERIOD', sortOrder = 'ASC' }: {
   data: AccountingData; accounts: Account[]; ledgerCode: string; setLedgerCode: (v: string) => void;
   dateRange?: BalanceRange;
+  calcMode?: BalanceCalcMode;
+  sortOrder?: 'DESC' | 'ASC';
 }) {
   const account = accounts.find((a) => a.code === ledgerCode);
   const opening = data.openingBalances.find((o) => o.accountCode === ledgerCode);
   const sign = account?.normalBalance === 'CREDIT' ? -1 : 1;
-  const openingNet = opening ? sign * (opening.debit - opening.credit) : 0;
+  const openingNet = calcMode === 'CUMULATIVE' && opening ? sign * (opening.debit - opening.credit) : 0;
 
-  // Mutasi SEBELUM rentang harus masuk ke saldo awal, bukan diabaikan. Tanpa ini
-  // memilih tanggal 5 membuat kolom saldo melompat dari saldo awal BULAN langsung
-  // ke tanggal 5 -- transaksi 1 sampai 4 hilang tanpa jejak, sehingga angkanya
-  // bukan saldo harian dan bukan pula kumulatif yang benar.
-  const { rows, rangeOpeningNet } = useMemo(() => {
-    if (!account) return { rows: [] as Array<{ date: string; description: string; debit: number; credit: number; running: number }>, rangeOpeningNet: openingNet };
+  // Saldo berjalan selalu dihitung kronologis (terlama -> terbaru), baru setelah itu
+  // urutan tampilannya dapat dibalik bila pengguna memilih sort "Tanggal Terbaru".
+  const { rows, displayRows, rangeOpeningNet } = useMemo(() => {
+    if (!account) {
+      return {
+        rows: [] as Array<{ date: string; description: string; debit: number; credit: number; running: number }>,
+        displayRows: [] as Array<{ date: string; description: string; debit: number; credit: number; running: number }>,
+        rangeOpeningNet: openingNet,
+      };
+    }
     let before = 0;
     const inRange: Array<{ date: string; description: string; debit: number; credit: number }> = [];
     data.entries.filter((e) => e.status !== 'VOID').forEach((entry) => {
       entry.lines.filter((l) => l.accountCode === ledgerCode).forEach((line) => {
         if (dateRange && entry.entryDate < dateRange.from) {
-          before += sign * (line.debit - line.credit);
+          if (calcMode === 'CUMULATIVE') before += sign * (line.debit - line.credit);
           return;
         }
         if (dateRange && entry.entryDate > dateRange.to) return;
@@ -825,14 +985,16 @@ function LedgerTab({ data, accounts, ledgerCode, setLedgerCode, dateRange }: {
     inRange.sort((x, y) => x.date.localeCompare(y.date));
     const start = openingNet + before;
     let running = start;
+    const chronological = inRange.map((r) => {
+      running += sign * (r.debit - r.credit);
+      return { ...r, running };
+    });
     return {
-      rows: inRange.map((r) => {
-        running += sign * (r.debit - r.credit);
-        return { ...r, running };
-      }),
+      rows: chronological,
+      displayRows: sortOrder === 'DESC' ? [...chronological].reverse() : chronological,
       rangeOpeningNet: start,
     };
-  }, [account, data.entries, ledgerCode, openingNet, sign, dateRange]);
+  }, [account, data.entries, ledgerCode, openingNet, sign, dateRange, calcMode, sortOrder]);
 
   // Total mutasi pada rentang yang sedang ditampilkan saja -- tidak ikut membawa
   // mutasi tanggal lain. Saldo akhir diambil dari baris terakhir agar konsisten
@@ -880,13 +1042,13 @@ function LedgerTab({ data, accounts, ledgerCode, setLedgerCode, dateRange }: {
                       Labelnya ikut berubah supaya tidak menyesatkan saat rentangnya
                       dipersempit ke satu hari. */}
                   <td className="p-3 font-semibold text-[var(--text-tertiary)]" colSpan={4}>
-                    {dateRange ? 'Saldo sebelum rentang ini' : 'Saldo awal periode'}
+                    {calcMode === 'PERIOD' ? 'Saldo awal (khusus periode terpilih)' : dateRange ? 'Saldo sebelum rentang ini' : 'Saldo awal periode'}
                   </td>
                   <td className="p-3 text-right font-mono font-bold text-[var(--text-primary)]">{rp(rangeOpeningNet)}</td>
                 </tr>
-                {rows.map((r, i) => (
+                {displayRows.map((r, i) => (
                   <tr key={i} className="border-b border-[var(--panel-border-light)] last:border-0">
-                    <td className="p-3 font-mono text-[var(--text-secondary)]">{new Date(r.date).toLocaleDateString('id-ID', { day: '2-digit', month: 'short' })}</td>
+                    <td className="p-3 font-mono text-[var(--text-secondary)]">{new Date(r.date).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}</td>
                     <td className="p-3 text-[var(--text-primary)]">{r.description || '—'}</td>
                     <td className="p-3 text-right font-mono text-[var(--text-secondary)]">{r.debit > 0 ? rp(r.debit) : ''}</td>
                     <td className="p-3 text-right font-mono text-[var(--text-secondary)]">{r.credit > 0 ? rp(r.credit) : ''}</td>
@@ -913,11 +1075,20 @@ function LedgerTab({ data, accounts, ledgerCode, setLedgerCode, dateRange }: {
 
 // ── Neraca Saldo ───────────────────────────────────────────────────────────────
 
-function TrialTab({ trial }: { trial: ReturnType<typeof buildTrialBalance> }) {
+function TrialTab({ trial, calcMode = 'PERIOD' }: { trial: ReturnType<typeof buildTrialBalance>; calcMode?: BalanceCalcMode }) {
   return (
     <div className="ui-card overflow-hidden">
       <div className="flex items-center justify-between border-b border-[var(--panel-border)] p-4">
-        <h3 className="text-sm font-bold text-[var(--text-primary)]">Neraca Saldo (per akhir periode)</h3>
+        <div>
+          <h3 className="text-sm font-bold text-[var(--text-primary)]">
+            {calcMode === 'PERIOD' ? 'Neraca Saldo (Khusus Mutasi Periode Ini)' : 'Neraca Saldo (Kumulatif s/d Akhir Periode)'}
+          </h3>
+          <p className="mt-0.5 text-[11px] font-medium text-[var(--text-tertiary)]">
+            {calcMode === 'PERIOD'
+              ? 'Hanya menghitung transaksi di dalam bulan/rentang tanggal yang dipilih.'
+              : 'Menggabungkan saldo awal bulan-bulan sebelumnya ditambah mutasi sampai tanggal akhir.'}
+          </p>
+        </div>
         {trial.isBalanced
           ? <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary-soft)] px-2 py-1 text-[11px] font-bold text-[var(--primary-text)]"><CheckCircle2 className="h-3.5 w-3.5" /> Seimbang</span>
           : <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--danger-soft)] px-2 py-1 text-[11px] font-bold text-[var(--accent-red)]"><AlertTriangle className="h-3.5 w-3.5" /> Tidak seimbang</span>}
@@ -1002,8 +1173,9 @@ function IncomeTab({ income, period, dateRange }: {
 
 // ── Neraca ─────────────────────────────────────────────────────────────────────
 
-function BalanceTab({ sheet, inventoryAsset }: {
+function BalanceTab({ sheet, calcMode = 'PERIOD', inventoryAsset }: {
   sheet: ReturnType<typeof buildBalanceSheet>;
+  calcMode?: BalanceCalcMode;
   // Nilai stok dapur, disajikan sebagai informasi DI LUAR total neraca.
   inventoryAsset?: number;
 }) {
@@ -1013,10 +1185,20 @@ function BalanceTab({ sheet, inventoryAsset }: {
       <span className="font-mono font-semibold text-[var(--text-primary)]">{rp(value)}</span>
     </div>
   );
+  const val = (b: typeof sheet.assets[number]) => (calcMode === 'PERIOD' ? b.periodNet : b.asOfNet);
   return (
     <div className="ui-card mx-auto max-w-3xl p-6" style={{ fontVariantNumeric: 'tabular-nums' }}>
       <div className="mb-4 flex items-center justify-between">
-        <h3 className="text-sm font-black uppercase tracking-wide text-[var(--text-primary)]">Neraca</h3>
+        <div>
+          <h3 className="text-sm font-black uppercase tracking-wide text-[var(--text-primary)]">
+            {calcMode === 'PERIOD' ? 'Neraca (Perubahan Khusus Periode Ini)' : 'Neraca (Posisi Kumulatif)'}
+          </h3>
+          <p className="mt-0.5 text-[11px] font-medium text-[var(--text-tertiary)]">
+            {calcMode === 'PERIOD'
+              ? 'Menampilkan perubahan bersih aset, kewajiban, modal, dan laba/rugi khusus pada rentang terpilih.'
+              : 'Menampilkan posisi saldo kumulatif aset, kewajiban, dan modal s/d akhir periode.'}
+          </p>
+        </div>
         {sheet.isBalanced
           ? <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary-soft)] px-2 py-1 text-[11px] font-bold text-[var(--primary-text)]"><CheckCircle2 className="h-3.5 w-3.5" /> Seimbang</span>
           : <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--danger-soft)] px-2 py-1 text-[11px] font-bold text-[var(--accent-red)]"><AlertTriangle className="h-3.5 w-3.5" /> Selisih {rp(Math.abs(sheet.totalAssets - (sheet.totalLiabilities + sheet.totalEquity)))}</span>}
@@ -1024,7 +1206,7 @@ function BalanceTab({ sheet, inventoryAsset }: {
       <div className="grid gap-6 md:grid-cols-2">
         <div>
           <p className="mb-1 text-[11px] font-black uppercase tracking-wider text-[var(--text-tertiary)]">Aset</p>
-          {sheet.assets.map((a) => <Row key={a.account.code} label={a.account.name} value={a.asOfNet} indent />)}
+          {sheet.assets.map((a) => <Row key={a.account.code} label={a.account.name} value={val(a)} indent />)}
           <div className="mt-2 flex justify-between border-t-2 border-[var(--panel-border-strong)] pt-2 text-[13px] font-black">
             <span>TOTAL ASET</span><span className="font-mono">{rp(sheet.totalAssets)}</span>
           </div>
@@ -1046,13 +1228,13 @@ function BalanceTab({ sheet, inventoryAsset }: {
         </div>
         <div>
           <p className="mb-1 text-[11px] font-black uppercase tracking-wider text-[var(--text-tertiary)]">Kewajiban</p>
-          {sheet.liabilities.length === 0 ? <p className="py-1 text-[12px] text-[var(--text-tertiary)]">—</p> : sheet.liabilities.map((a) => <Row key={a.account.code} label={a.account.name} value={a.asOfNet} indent />)}
+          {sheet.liabilities.length === 0 ? <p className="py-1 text-[12px] text-[var(--text-tertiary)]">—</p> : sheet.liabilities.map((a) => <Row key={a.account.code} label={a.account.name} value={val(a)} indent />)}
           <div className="mt-1 flex justify-between border-t border-[var(--panel-border-light)] py-1 text-[13px] font-bold">
             <span>Total Kewajiban</span><span className="font-mono">{rp(sheet.totalLiabilities)}</span>
           </div>
           <p className="mb-1 mt-4 text-[11px] font-black uppercase tracking-wider text-[var(--text-tertiary)]">Modal</p>
-          {sheet.equity.map((a) => <Row key={a.account.code} label={a.account.name} value={a.asOfNet} indent />)}
-          <Row label="Laba (Rugi) Berjalan" value={sheet.cumulativeNetIncome} indent />
+          {sheet.equity.map((a) => <Row key={a.account.code} label={a.account.name} value={val(a)} indent />)}
+          <Row label={calcMode === 'PERIOD' ? 'Laba (Rugi) Periode Ini' : 'Laba (Rugi) Berjalan'} value={sheet.cumulativeNetIncome} indent />
           <div className="mt-1 flex justify-between border-t border-[var(--panel-border-light)] py-1 text-[13px] font-bold">
             <span>Total Modal</span><span className="font-mono">{rp(sheet.totalEquity)}</span>
           </div>
