@@ -1656,32 +1656,57 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <p className="text-xs text-[var(--text-tertiary)] font-medium">Manajemen staff, akses PIN, dan jadwal shift.</p>
                 </div>
 
-                <div className="bg-white border border-[var(--panel-border)] rounded-2xl p-4 flex items-center justify-between gap-4">
-                  <div>
-                    <p className="text-xs font-bold text-[var(--text-primary)]">Aktifkan Absensi Outlet</p>
-                    <p className="text-[11px] text-[var(--text-tertiary)] mt-0.5">Jika nonaktif, staff tidak dapat melakukan clock-in atau clock-out.</p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => window.open(`/attendance?branch=${encodeURIComponent(currentBranch.id)}`, '_blank', 'noopener,noreferrer')}
-                      className="flex items-center gap-1.5 rounded-xl border border-[var(--panel-border)] bg-white px-3 py-2 text-[11px] font-bold text-[var(--text-primary)] hover:bg-[var(--surface-secondary)]"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" /> Buka Terminal
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFormProfile({ ...formProfile, isAttendanceEnabled: formProfile.isAttendanceEnabled === false })}
-                      className={`px-4 py-2 rounded-xl text-[11px] font-bold border ${
-                        formProfile.isAttendanceEnabled !== false
-                          ? 'bg-[var(--primary)] text-white border-[var(--primary)]'
-                          : 'bg-[var(--surface-secondary)] text-[var(--text-secondary)] border-[var(--panel-border)]'
-                      }`}
-                    >
-                      {formProfile.isAttendanceEnabled !== false ? 'AKTIF' : 'NONAKTIF'}
-                    </button>
-                  </div>
-                </div>
+                {(() => {
+                  const attendanceOn = formProfile.isAttendanceEnabled !== false;
+                  return (
+                    <div className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-4 transition-colors ${attendanceOn ? 'bg-white border-[var(--panel-border)]' : 'bg-amber-50/70 border-amber-200'}`}>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-xs font-bold text-[var(--text-primary)]">Status Absensi Outlet</p>
+                          <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10px] font-extrabold ${
+                            attendanceOn
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                              : 'border-amber-300 bg-amber-100 text-amber-800'
+                          }`}>
+                            <span className={`h-1.5 w-1.5 rounded-full ${attendanceOn ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                            {attendanceOn ? 'Sedang Aktif' : 'Sedang Nonaktif'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[var(--text-tertiary)] mt-1">
+                          {attendanceOn
+                            ? 'Staff dapat melakukan clock-in dan clock-out melalui Terminal Absensi.'
+                            : 'Clock-in baru diblokir. Staff yang sudah masuk tetap dapat melakukan clock-out untuk menutup shift.'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => window.open(`/attendance?branch=${encodeURIComponent(currentBranch.id)}`, '_blank', 'noopener,noreferrer')}
+                          className="flex items-center gap-1.5 rounded-xl border border-[var(--panel-border)] bg-white px-3 py-2 text-[11px] font-bold text-[var(--text-primary)] hover:bg-[var(--surface-secondary)] cursor-pointer"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" /> Buka Terminal
+                        </button>
+                        <div className="flex items-center gap-2.5 pl-1 border-l border-[var(--panel-border)]">
+                          <span className={`text-[11px] font-extrabold ${attendanceOn ? 'text-emerald-600' : 'text-amber-700'}`}>
+                            {attendanceOn ? 'AKTIF' : 'NONAKTIF'}
+                          </span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={attendanceOn}
+                            aria-label="Status Absensi Outlet"
+                            onClick={() => setFormProfile({ ...formProfile, isAttendanceEnabled: !attendanceOn })}
+                            className={`w-12 h-6 rounded-full transition-colors relative p-1 cursor-pointer ${
+                              attendanceOn ? 'bg-emerald-600' : 'bg-slate-300'
+                            }`}
+                          >
+                            <div className={`w-4 h-4 bg-white rounded-full shadow-sm transition-transform ${attendanceOn ? 'translate-x-6' : 'translate-x-0'}`} />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Jadwal Shift & Toleransi Card (Matching Image 5) */}
                 <div className="border border-[var(--panel-border)] rounded-2xl p-5 bg-[var(--surface-card)]/80 space-y-4">

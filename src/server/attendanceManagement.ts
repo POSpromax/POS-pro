@@ -557,7 +557,12 @@ export async function handleAttendanceRequest(
     ...((tenantConfig?.attendance_config || {}) as Record<string, unknown>),
     ...((branchConfig?.profile_overrides || {}) as Record<string, unknown>),
   };
-  if (config.isAttendanceEnabled === false) return fail(403, 'Fitur absensi sedang dinonaktifkan');
+  // Jika absensi outlet dinonaktifkan, blokir CLOCK_IN baru tetapi tetap izinkan
+  // CLOCK_OUT agar karyawan yang sudah terlanjur masuk (sesi OPEN) tidak terjebak
+  // gagal menutup shift. Validasi sesi OPEN tetap berjalan di bawah.
+  if (config.isAttendanceEnabled === false && payload.type !== 'CLOCK_OUT') {
+    return fail(403, 'Fitur absensi sedang dinonaktifkan oleh Owner. Aktifkan di Pengaturan → Karyawan & Shift.');
+  }
 
   const requireGps = config.requireGpsActive === true;
   const requireSelfie = config.requireSelfiePhoto === true;

@@ -293,6 +293,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   };
   const clockType = resolveClockType(attendanceContext);
   const hasEligibleIdentity = terminalMode ? activeUser.isActive !== false : eligibleStaff.length > 0;
+  const isAttendanceDisabled = profile.isAttendanceEnabled === false;
+  // Karyawan yang sudah terlanjur masuk (sesi OPEN) tetap boleh clock-out agar
+  // shift tidak menggantung walau tombol absensi outlet sedang dinonaktifkan.
+  const isAttendanceBlocked = isAttendanceDisabled && clockType !== 'CLOCK_OUT';
   // Semua titik yang boleh dipakai karyawan ini, lintas cabang anggota.
   // Pilihan kosong = otomatis: titik terdekat yang masuk radius.
   const attendancePoints = useMemo(() => {
@@ -502,7 +506,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       stopCameraStream();
       return;
     }
-    if (step !== 'SELFIE_GPS' || profile.isAttendanceEnabled === false) return;
+    if (step !== 'SELFIE_GPS' || isAttendanceBlocked) return;
     const requestKey = `${currentBranch.id}:${selectedStaff.id}`;
     if (permissionRequestKeyRef.current === requestKey) return;
     permissionRequestKeyRef.current = requestKey;
@@ -511,7 +515,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     if (profile.requireSelfiePhoto) void startCameraStream();
   // Permission requests intentionally run once after a verified identity changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ownerManagementOnly, step, currentBranch.id, selectedStaff.id, profile.isAttendanceEnabled, profile.requireGpsActive, profile.requireSelfiePhoto]);
+  }, [ownerManagementOnly, step, currentBranch.id, selectedStaff.id, isAttendanceBlocked, profile.requireGpsActive, profile.requireSelfiePhoto]);
 
   const verifyPin = useCallback((pin: string) => {
     setIsVerifying(true);
@@ -546,8 +550,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const handleClockAction = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
-    if (profile.isAttendanceEnabled === false) {
-      onShowToast('Fitur Nonaktif', 'Fitur absensi sedang dinonaktifkan oleh Owner.');
+    if (isAttendanceBlocked) {
+      onShowToast('Fitur Nonaktif', 'Fitur absensi sedang dinonaktifkan oleh Owner. Aktifkan di Pengaturan → Karyawan & Shift.');
       return;
     }
     setIsSubmitting(true);
@@ -828,10 +832,17 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 )}
               </div>
 
-              <div className={`rounded-2xl border p-3.5 ${profile.isAttendanceEnabled !== false ? 'border-[var(--primary-border)] bg-[var(--primary-soft)]' : 'border-[var(--panel-border)] bg-[var(--surface-secondary)]'}`}>
+              <div className={`rounded-2xl border p-3.5 ${!isAttendanceDisabled ? 'border-[var(--primary-border)] bg-[var(--primary-soft)]' : isAttendanceBlocked ? 'border-rose-200 bg-rose-50' : 'border-amber-200 bg-amber-50'}`}>
                 <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-tertiary)]">Aksi Berikutnya</p>
                 <p className="mt-1 text-sm font-bold text-[var(--text-primary)]">{clockType === 'CLOCK_IN' ? 'Clock in · masuk kerja' : 'Clock out · selesai kerja'}</p>
                 <p className="mt-0.5 text-[11px] font-bold text-[var(--text-secondary)]">Toleransi {profile.latenessToleranceMinutes || 0} menit keterlambatan</p>
+                {isAttendanceDisabled && (
+                  <p className={`mt-2 rounded-xl border px-2.5 py-2 text-[11.5px] font-bold leading-snug ${isAttendanceBlocked ? 'border-rose-200 bg-white text-rose-700' : 'border-amber-200 bg-white text-amber-800'}`}>
+                    {isAttendanceBlocked
+                      ? 'Absensi outlet sedang NONAKTIF. Aktifkan "Aktifkan Absensi Outlet" di Pengaturan → Karyawan & Shift untuk membuka Clock In.'
+                      : 'Absensi outlet sedang NONAKTIF, tetapi Anda tetap dapat Clock Out untuk menutup shift yang sedang berjalan.'}
+                  </p>
+                )}
               </div>
 
               {/* Titik absen per cabang + status sesi lintas cabang */}
@@ -1071,6 +1082,22 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               {(() => {
                 type RowState = 'ok' | 'fail' | 'busy' | 'todo';
                 const rows: Array<{ key: string; label: string; state: RowState; detail: string }> = [];
+                if (isAttendanceBlocked) {
+                  rows.push({
+                    key: 'policy',
+                    label: 'Absensi outlet nonaktif',
+                    state: 'fail',
+                    detail: 'Hubungi Owner/Admin untuk menyalakan "Aktifkan Absensi Outlet" di Pengaturan → Karyawan & Shift.',
+                  });
+                }
+                if (!hasEligibleIdentity) {
+                  rows.push({
+                    key: 'identity',
+                    label: 'Akun belum aktif di cabang ini',
+                    state: 'fail',
+                    detail: 'Pastikan akun karyawan berstatus Aktif dan terdaftar pada cabang ini di Pengaturan → Karyawan & Shift.',
+                  });
+                }
                 if (profile.requireSelfiePhoto) {
                   rows.push(selfieFile
                     ? { key: 'selfie', label: 'Selfie', state: 'ok', detail: 'Foto selfie sudah diambil.' }
@@ -1132,12 +1159,20 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 </div>
               )}
               <div className="sticky bottom-[max(.5rem,env(safe-area-inset-bottom))] z-10 -mx-1 rounded-full bg-white/80 p-1 backdrop-blur lg:static lg:mx-0 lg:bg-transparent lg:p-0 lg:backdrop-blur-none">
-                <button onClick={handleClockAction} disabled={!configReady || contextStatus === 'loading' || profile.isAttendanceEnabled === false || !hasEligibleIdentity || isSubmitting || isVerifyingGps || (profile.requireSelfiePhoto && !selfieFile) || (profile.requireGpsActive && !isGpsValid)}
+                <button onClick={handleClockAction} disabled={!configReady || contextStatus === 'loading' || isAttendanceBlocked || !hasEligibleIdentity || isSubmitting || isVerifyingGps || (profile.requireSelfiePhoto && !selfieFile) || (profile.requireGpsActive && !isGpsValid)}
                   className={`min-h-14 w-full rounded-full py-3.5 text-[15px] font-extrabold text-white transition-all shadow-[var(--shadow-md)] active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer sm:min-h-12 sm:text-sm ${clockType === 'CLOCK_IN' ? 'bg-gradient-to-r from-[var(--primary)] to-[var(--primary-light)] hover:from-[var(--primary-solid)]' : 'bg-gradient-to-r from-slate-800 to-slate-700 hover:from-slate-900'}`}>
                   {isSubmitting
                     ? (uploadMessage || 'Menyimpan presensi…')
+                    : !configReady
+                    ? 'Memuat aturan absensi…'
                     : contextStatus === 'loading'
                     ? 'Memeriksa status absen…'
+                    : isAttendanceBlocked
+                    ? 'Absensi outlet nonaktif'
+                    : !hasEligibleIdentity
+                    ? 'Akun belum aktif di cabang ini'
+                    : isVerifyingGps
+                    ? 'Memverifikasi lokasi GPS…'
                     : (profile.requireSelfiePhoto && !selfieFile) || (profile.requireGpsActive && !isGpsValid)
                     ? 'Lengkapi verifikasi dulu'
                     : clockType === 'CLOCK_IN' ? 'Clock in sekarang' : 'Clock out sekarang'}
