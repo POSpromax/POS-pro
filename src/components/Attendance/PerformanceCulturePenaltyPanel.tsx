@@ -221,6 +221,14 @@ export const PerformanceCulturePenaltyPanel: React.FC<PerformanceCulturePenaltyP
   const totalActivePenaltyRp = periodPenalties
     .filter((p) => p.status === 'ACTIVE')
     .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+  const periodReviewsList = useMemo(
+    () => performanceReviews.filter((r) => r.period === period),
+    [performanceReviews, period],
+  );
+  const gradeACount = periodReviewsList.filter((r) => r.discipline_grade === 'A').length;
+  const avgScore = periodReviewsList.length
+    ? Math.round(periodReviewsList.reduce((sum, r) => sum + Number(r.total_score || 0), 0) / periodReviewsList.length)
+    : null;
 
   return (
     <div className="space-y-4">
@@ -231,7 +239,7 @@ export const PerformanceCulturePenaltyPanel: React.FC<PerformanceCulturePenaltyP
       )}
 
       {/* Header Periode & Ringkasan */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--panel-border)] bg-white p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--panel-border)] bg-white p-4 shadow-xs">
         <div>
           <div className="flex items-center gap-2">
             <Award className="h-4 w-4 text-[var(--primary)]" />
@@ -248,9 +256,30 @@ export const PerformanceCulturePenaltyPanel: React.FC<PerformanceCulturePenaltyP
             onChange={(e) => onPeriodChange(e.target.value)}
             className="rounded-xl border border-[var(--panel-border)] bg-[var(--surface-secondary)] px-3 py-1.5 text-xs font-bold text-[var(--text-primary)]"
           />
-          <span className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] font-extrabold text-rose-700">
-            Total Penalti Aktif: {rp(totalActivePenaltyRp)}
-          </span>
+        </div>
+      </div>
+
+      {/* Ringkasan KPI 4 Kartu */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="rounded-2xl border border-[var(--panel-border)] bg-white px-4 py-3 shadow-xs">
+          <p className="text-[10px] font-extrabold uppercase tracking-wider text-[var(--text-tertiary)]">Sudah Dinilai</p>
+          <p className="mt-1 font-mono text-lg font-black tabular-nums text-[var(--text-primary)]">
+            {periodReviewsList.length} <span className="text-xs font-semibold text-[var(--text-tertiary)]">/ {operationalStaff.length} staff</span>
+          </p>
+        </div>
+        <div className="rounded-2xl border border-[var(--panel-border)] bg-white px-4 py-3 shadow-xs">
+          <p className="text-[10px] font-extrabold uppercase tracking-wider text-[var(--text-tertiary)]">Rata-rata Skor</p>
+          <p className="mt-1 font-mono text-lg font-black tabular-nums text-sky-700">
+            {avgScore != null ? `${avgScore} / 100` : '—'}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 px-4 py-3 shadow-xs">
+          <p className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700">Grade A (Teladan)</p>
+          <p className="mt-1 font-mono text-lg font-black tabular-nums text-emerald-800">{gradeACount} staff</p>
+        </div>
+        <div className="rounded-2xl border border-rose-200 bg-rose-50/50 px-4 py-3 shadow-xs">
+          <p className="text-[10px] font-extrabold uppercase tracking-wider text-rose-700">Total Penalti Aktif</p>
+          <p className="mt-1 font-mono text-lg font-black tabular-nums text-rose-800">{rp(totalActivePenaltyRp)}</p>
         </div>
       </div>
 

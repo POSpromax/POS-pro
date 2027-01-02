@@ -5,7 +5,7 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense, lazy } from 'react';
-import { AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { AlertTriangle, Award, CalendarClock, CalendarDays, CheckCircle2, FileCheck2, Users, WalletCards } from 'lucide-react';
 import { Sidebar } from './components/Navigation/Sidebar';
 import { HeaderBar } from './components/Navigation/HeaderBar';
 import { PinAuthModal } from './components/Auth/PinAuthModal';
@@ -3793,45 +3793,62 @@ export default function App() {
           )}
 
           {activeTab === 'payroll' && (
-            <div className="ui-surface flex-1 overflow-y-auto p-4 md:p-6">
-              <div className="mx-auto max-w-7xl space-y-5">
-                <div className="rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-card)] p-4 shadow-sm md:p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[var(--primary-hover)]">Pusat SDM & Finance</p>
-                      <h1 className="mt-1 text-xl font-black tracking-tight text-[var(--text-primary)] md:text-2xl">SDM, Absensi & Payroll</h1>
-                      <p className="mt-0.5 text-xs font-semibold text-slate-500">
-                        Kelola penggajian, absensi staff, pengaturan karyawan & shift ({currentBranch.name}), jadwal, izin/kasbon, penalti, dan KPI budaya kerja dalam satu tempat.
+            <div className="ui-surface min-h-0 flex-1 overflow-y-auto overscroll-y-contain bg-slate-50/60 px-3 py-3 pb-12 md:px-6 md:py-5">
+              <div className="mx-auto max-w-[1440px] space-y-4">
+                <div className="flex flex-col gap-3 rounded-2xl border border-[var(--panel-border)] bg-white px-4 py-3.5 shadow-xs sm:flex-row sm:items-center sm:justify-between md:px-5">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--primary)] text-white shadow-xs">
+                      <WalletCards className="h-5 w-5" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h1 className="text-lg font-black tracking-tight text-[var(--text-primary)] md:text-xl">SDM, Absensi & Payroll</h1>
+                        <span className="rounded-full border border-[var(--primary-border)] bg-[var(--primary-soft)] px-2.5 py-0.5 text-[10px] font-extrabold text-[var(--primary-text)]">
+                          {currentBranch.code} · {currentBranch.name}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 truncate text-[11px] font-semibold text-[var(--text-tertiary)]">
+                        Pusat terpadu penggajian, presensi live, pengaturan karyawan & shift, izin/kasbon, penalti, dan KPI budaya kerja.
                       </p>
                     </div>
                   </div>
-                  <div className="mt-4 flex flex-wrap gap-1.5 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-secondary)] p-1.5 text-[11px] font-extrabold">
+                </div>
+
+                {/* Sticky Navigation Bar — tetap terlihat saat scroll panjang di matriks / daftar karyawan */}
+                <div className="sticky top-0 z-30 -mx-1 rounded-2xl border border-[var(--panel-border)] bg-white/95 p-1.5 shadow-sm backdrop-blur-md sm:mx-0">
+                  <div className="flex items-center gap-1 overflow-x-auto pb-0.5 scrollbar-thin">
                     {([
-                      { id: 'PAYROLL', label: 'Payroll & Jurnal' },
-                      { id: 'ATTENDANCE', label: 'Absensi & Matriks' },
-                      { id: 'STAFF_SETTINGS', label: 'Karyawan & Shift' },
-                      { id: 'SCHEDULE', label: 'Jadwal Shift' },
-                      { id: 'LEAVE', label: 'Izin & Kasbon' },
-                      { id: 'DISCIPLINE', label: 'KPI, Budaya & Penalti' },
-                    ] as const).map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setPayrollHubTab(item.id)}
-                        className={`rounded-xl px-3.5 py-2 transition-colors cursor-pointer ${
-                          payrollHubTab === item.id
-                            ? 'bg-[var(--primary)] text-white shadow-xs'
-                            : 'text-[var(--text-secondary)] hover:bg-white hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
+                      { id: 'PAYROLL', label: 'Payroll & Jurnal', icon: WalletCards },
+                      { id: 'ATTENDANCE', label: 'Absensi & Matriks', icon: CalendarDays },
+                      { id: 'STAFF_SETTINGS', label: 'Karyawan & Shift', icon: Users },
+                      { id: 'SCHEDULE', label: 'Jadwal Shift', icon: CalendarClock },
+                      { id: 'LEAVE', label: 'Izin & Kasbon', icon: FileCheck2 },
+                      { id: 'DISCIPLINE', label: 'KPI, Budaya & Penalti', icon: Award },
+                    ] as const).map((item) => {
+                      const TabIcon = item.icon;
+                      const active = payrollHubTab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setPayrollHubTab(item.id)}
+                          className={`flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-[11px] font-extrabold transition-all cursor-pointer ${
+                            active
+                              ? 'bg-[var(--primary)] text-white shadow-xs'
+                              : 'text-[var(--text-secondary)] hover:bg-[var(--surface-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <TabIcon className="h-3.5 w-3.5 shrink-0" />
+                          <span className="whitespace-nowrap">{item.label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
                 {payrollHubTab === 'ATTENDANCE' ? (
                   <AttendanceView
+                    embedded
                     attendanceRecords={branchAttendanceRecords}
                     onSaveAttendance={async (rec) => {
                       if (cloudReadiness.supabase) {

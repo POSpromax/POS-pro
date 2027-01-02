@@ -20,6 +20,8 @@ interface AttendanceViewProps {
   currentBranch: Branch;
   terminalMode?: boolean;
   configReady?: boolean;
+  /** Disematkan di dalam tab Absensi & Matriks pada menu SDM, Absensi & Payroll (tanpa nested scroll & tanpa tab bar ganda). */
+  embedded?: boolean;
   onShowToast: (title: string, message: string) => void;
 }
 
@@ -93,6 +95,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   currentBranch,
   terminalMode = false,
   configReady = true,
+  embedded = false,
   onShowToast,
 }) => {
   const eligibleStaff = useMemo(
@@ -746,22 +749,35 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const displayedTodayActivity = showAllTodayActivity ? visibleTodayActivity : visibleTodayActivity.slice(0, 8);
 
   return (
-    <div className="ui-surface flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] font-sans select-none md:px-6 md:pt-5 text-[var(--text-primary)]">
-      <div className="mx-auto w-full max-w-[1600px]">
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 md:mb-6 md:gap-4">
-        <div>
-          <h1 className="flex items-center gap-2.5 text-xl font-extrabold tracking-tight text-[var(--text-primary)] md:text-2xl">
-            <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--primary-soft)] text-[var(--primary)]">
-              <UserCheck className="h-5 w-5" />
-            </span>
-            Presensi Karyawan
-          </h1>
-          <p className="mt-1 text-xs font-semibold text-[var(--text-secondary)]">
-            {terminalMode ? 'Terminal absensi aktif.' : ownerManagementOnly ? 'Mode manajemen — akun Owner memantau kehadiran lintas cabang.' : 'Masukkan PIN 6-digit — sistem otomatis mengenali identitas Anda.'}
-          </p>
+    <div className={embedded
+      ? 'space-y-5 font-sans select-none text-[var(--text-primary)]'
+      : 'ui-surface flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] font-sans select-none md:px-6 md:pt-5 text-[var(--text-primary)]'
+    }>
+      <div className={embedded ? 'w-full' : 'mx-auto w-full max-w-[1600px]'}>
+      {embedded ? (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-[10.5px] font-extrabold uppercase tracking-wider text-[var(--text-tertiary)]">Monitoring Real-Time</p>
+            <h2 className="text-base font-extrabold tracking-tight text-[var(--text-primary)]">Presensi Hari Ini & Matriks Kehadiran</h2>
+          </div>
+          <LiveAttendanceClock branchName={currentBranch.name} />
         </div>
-        <LiveAttendanceClock branchName={currentBranch.name} />
-      </div>
+      ) : (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 md:mb-6 md:gap-4">
+          <div>
+            <h1 className="flex items-center gap-2.5 text-xl font-extrabold tracking-tight text-[var(--text-primary)] md:text-2xl">
+              <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--primary-soft)] text-[var(--primary)]">
+                <UserCheck className="h-5 w-5" />
+              </span>
+              Presensi Karyawan
+            </h1>
+            <p className="mt-1 text-xs font-semibold text-[var(--text-secondary)]">
+              {terminalMode ? 'Terminal absensi aktif.' : ownerManagementOnly ? 'Mode manajemen — akun Owner memantau kehadiran lintas cabang.' : 'Masukkan PIN 6-digit — sistem otomatis mengenali identitas Anda.'}
+            </p>
+          </div>
+          <LiveAttendanceClock branchName={currentBranch.name} />
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-4 md:gap-5 lg:grid-cols-3">
         <div className="flex flex-col gap-4">
@@ -1399,6 +1415,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         currentBranch={currentBranch}
         attendanceRecords={attendanceRecords}
         terminalMode={terminalMode}
+        controlledTab={embedded ? 'HISTORY' : undefined}
+        hideInnerTabs={embedded}
         onShowToast={onShowToast}
       />
       </div>
