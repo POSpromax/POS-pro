@@ -220,10 +220,10 @@ export const BlueprintArchitectureView: React.FC<BlueprintArchitectureViewProps>
             <button
               type="button"
               onClick={() => setIsAddBranchModalOpen(true)}
-              className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white font-bold text-xs px-3.5 py-1.5 rounded-xl flex items-center gap-1.5 transition-all shadow-sm active:scale-95 cursor-pointer self-start md:self-auto"
+              className="ui-button ui-button-primary min-h-9 rounded-xl px-3.5 text-xs self-start md:self-auto"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>+ Tambah Outlet Cabang Baru</span>
+              <span>Tambah Outlet Cabang Baru</span>
             </button>
           </div>
 
@@ -281,84 +281,35 @@ export const BlueprintArchitectureView: React.FC<BlueprintArchitectureViewProps>
         )}
 
         {/* Navigation Tabs for Sub-Blueprints */}
-        <div className="flex items-center gap-2 mt-6 pt-5 border-t border-[var(--panel-border-light)] overflow-x-auto scrollbar-none">
-          <button
-            type="button"
-            onClick={() => setActiveSubBlueprint('PROFILE')}
-            className={`px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border ${
-              activeSubBlueprint === 'PROFILE'
-                ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-sm'
-                : 'bg-slate-100/80 hover:bg-slate-200/80 text-[var(--text-secondary)] border-[var(--panel-border)]/80'
-            }`}
-          >
-            <Building2 className="w-4 h-4 text-[var(--primary-text)]" />
-            <span>1. Profil Resto & Struk</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveSubBlueprint('LAYOUT')}
-            className={`px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border ${
-              activeSubBlueprint === 'LAYOUT'
-                ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-sm'
-                : 'bg-slate-100/80 hover:bg-slate-200/80 text-[var(--text-secondary)] border-[var(--panel-border)]/80'
-            }`}
-          >
-            <Grid2X2 className="w-4 h-4 text-amber-500" />
-            <span>2. Pengaturan Meja Resto</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveSubBlueprint('MENU_TREE')}
-            className={`px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border ${
-              activeSubBlueprint === 'MENU_TREE'
-                ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-sm'
-                : 'bg-slate-100/80 hover:bg-slate-200/80 text-[var(--text-secondary)] border-[var(--panel-border)]/80'
-            }`}
-          >
-            <UtensilsCrossed className="w-4 h-4 text-[var(--primary-hover)]" />
-            <span>3. Katalog Menu & Auto-Markup</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveSubBlueprint('ACCESS_MATRIX')}
-            className={`px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border ${
-              activeSubBlueprint === 'ACCESS_MATRIX'
-                ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-sm'
-                : 'bg-slate-100/80 hover:bg-slate-200/80 text-[var(--text-secondary)] border-[var(--panel-border)]/80'
-            }`}
-          >
-            <ShieldCheck className="w-4 h-4 text-rose-500" />
-            <span>4. Matriks Otorisasi PIN Staff</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveSubBlueprint('PAYMENT_GATEWAY')}
-            className={`px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border ${
-              activeSubBlueprint === 'PAYMENT_GATEWAY'
-                ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-sm'
-                : 'bg-slate-100/80 hover:bg-slate-200/80 text-[var(--text-secondary)] border-[var(--panel-border)]/80'
-            }`}
-          >
-            <CreditCard className="w-4 h-4 text-teal-500" />
-            <span>6. Pajak PB1 & Payment Gateway</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveSubBlueprint('WORKFLOW')}
-            className={`px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border ${
-              activeSubBlueprint === 'WORKFLOW'
-                ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-sm'
-                : 'bg-slate-100/80 hover:bg-slate-200/80 text-[var(--text-secondary)] border-[var(--panel-border)]/80'
-            }`}
-          >
-            <CheckCircle2 className="w-4 h-4 text-[var(--primary-text)]" />
-            <span>7. Workflow & Kesiapan Outlet</span>
-          </button>
+        <div className="mt-5 border-t border-[var(--panel-border-light)] pt-4">
+          <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-secondary)]/75 p-1.5">
+            {([
+              { id: 'PROFILE' as const, label: '1. Profil Resto & Struk', icon: Building2, iconColor: 'text-[var(--primary-text)]' },
+              { id: 'LAYOUT' as const, label: '2. Pengaturan Meja Resto', icon: Grid2X2, iconColor: 'text-amber-500' },
+              { id: 'MENU_TREE' as const, label: '3. Katalog Menu & Auto-Markup', icon: UtensilsCrossed, iconColor: 'text-emerald-600' },
+              { id: 'ACCESS_MATRIX' as const, label: '4. Matriks Otorisasi PIN Staff', icon: ShieldCheck, iconColor: 'text-rose-500' },
+              { id: 'PAYMENT_GATEWAY' as const, label: '5. Pajak PB1 & Payment Gateway', icon: CreditCard, iconColor: 'text-teal-600' },
+              { id: 'WORKFLOW' as const, label: '6. Workflow & Kesiapan Outlet', icon: CheckCircle2, iconColor: 'text-sky-600' },
+            ]).map((tab) => {
+              const Icon = tab.icon;
+              const active = activeSubBlueprint === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveSubBlueprint(tab.id)}
+                  className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition-all duration-200 cursor-pointer whitespace-nowrap active:scale-[0.98] ${
+                    active
+                      ? 'bg-[var(--primary)] text-white shadow-sm'
+                      : 'bg-white/90 text-[var(--text-secondary)] border border-[var(--panel-border)]/80 hover:border-[var(--primary)]/30 hover:bg-white hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Icon className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-white' : tab.iconColor}`} />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 

@@ -934,7 +934,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </span>
                 </div>
               ) : (
-                <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-thin">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto scrollbar-none">
                   {settingsTabs.map((tab) => {
                     const TabIcon = tab.icon;
                     const selected = activeTab === tab.id;
@@ -991,7 +991,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           {/* Main Form Content Panel */}
-          <div className="ui-card min-w-0 p-4 md:p-5">
+          <div key={activeTab} className="app-view-enter ui-card min-w-0 p-4 md:p-5">
             {/* 1. PROFIL & BRAND (Matching Image 1) */}
             {activeTab === 'PROFILE' && (
               <div className="space-y-6">

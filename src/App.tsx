@@ -3400,8 +3400,9 @@ export default function App() {
           />
         )}
 
-        {/* Dynamic View Router */}
-        <main id="app-main-view" className="flex-1 overflow-hidden flex flex-col">
+        {/* Dynamic View Router — transisi masuk 60fps halus setiap pindah menu */}
+        <main id="app-main-view" className="flex-1 min-h-0 overflow-hidden flex flex-col">
+          <div key={activeTab} className="app-view-enter flex min-h-0 flex-1 flex-col overflow-hidden">
           <Suspense fallback={<RouteFallback />}>
           {activeTab === 'pos' && (
             <CashierView
@@ -3816,7 +3817,7 @@ export default function App() {
 
                 {/* Sticky Navigation Bar — tetap terlihat saat scroll panjang di matriks / daftar karyawan */}
                 <div className="sticky top-0 z-30 -mx-1 rounded-2xl border border-[var(--panel-border)] bg-white/95 p-1.5 shadow-sm backdrop-blur-md sm:mx-0">
-                  <div className="flex items-center gap-1 overflow-x-auto pb-0.5 scrollbar-thin">
+                  <div className="flex items-center gap-1 overflow-x-auto scrollbar-none">
                     {([
                       { id: 'PAYROLL', label: 'Payroll & Jurnal', icon: WalletCards },
                       { id: 'ATTENDANCE', label: 'Absensi & Matriks', icon: CalendarDays },
@@ -3846,6 +3847,7 @@ export default function App() {
                   </div>
                 </div>
 
+                <div key={payrollHubTab} className="app-view-enter">
                 {payrollHubTab === 'ATTENDANCE' ? (
                   <AttendanceView
                     embedded
@@ -3907,6 +3909,7 @@ export default function App() {
                     onShowToast={showPushToast}
                   />
                 )}
+                </div>
               </div>
             </div>
           )}
@@ -4076,6 +4079,7 @@ export default function App() {
             />
           )}
           </Suspense>
+          </div>
         </main>
       </div>
 
