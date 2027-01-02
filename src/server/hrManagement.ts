@@ -5,6 +5,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { READ_AUTHORIZATION_CACHE_TTL_MS, resolveBranchActor } from './requestAuthorization';
 import { dateRangeId, leaveLabel, notifyApprovers, notifyUser, rupiah } from './hrNotifications';
 import { normalizeDisciplineRules } from '../utils/hrDiscipline';
+import { computePerformanceGrade, normalizePenaltyCatalog } from '../utils/hrPerformance';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PERIOD_PATTERN = /^[0-9]{4}-(0[1-9]|1[0-2])$/;
@@ -26,7 +27,10 @@ type HrAction =
   | 'LOCK_PAYROLL_PERIOD'
   | 'ISSUE_DISCIPLINE_WARNING'
   | 'ACKNOWLEDGE_DISCIPLINE_WARNING'
-  | 'UPDATE_DISCIPLINE_WARNING';
+  | 'UPDATE_DISCIPLINE_WARNING'
+  | 'ADD_PENALTY'
+  | 'UPDATE_PENALTY_STATUS'
+  | 'SAVE_PERFORMANCE_REVIEW';
 
 interface LatePenaltyTier { maxMinutes: number; amount: number }
 
@@ -88,6 +92,20 @@ interface HrPayload {
   applyAction?: 'NONE' | 'REVOKE_ACCESS' | 'TERMINATE';
   notifyEmployee?: boolean;
   resolutionNote?: string;
+  // Penalti custom & KPI Budaya Kerja (migration 085).
+  penaltyCatalog?: unknown;
+  penaltyId?: string;
+  penaltyStatus?: 'ACTIVE' | 'WAIVED';
+  category?: string;
+  label?: string;
+  points?: number;
+  occurredDate?: string;
+  notes?: string;
+  cleanlinessScore?: number;
+  neatnessScore?: number;
+  hospitalityScore?: number;
+  sopScore?: number;
+  attendanceScore?: number;
 }
 
 export interface HrRequestResult { status: number; data: unknown }
@@ -280,17 +298,55 @@ export async function handleHrRequest(
       .limit(200);
     if (!isManagement) warningQuery = warningQuery.eq('user_id', actorId);
 
-    const [leaveResult, payrollResult, hrConfigResult, advanceResult, periodResult, snapshotResult, adjustmentResult, warningResult] = await Promise.all([
+    let penaltyQuery = admin
+      .from('hr_penalties')
+      .select('*')
+      .eq('tenant_id', profile.tenant_id)
+      .order('occurred_date', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(500);
+    if (safePeriod(payload.period)) penaltyQuery = penaltyQuery.eq('period', payload.period!);
+    if (!isManagement) penaltyQuery = penaltyQuery.eq('user_id', actorId);
+
+    let reviewQuery = admin
+      .from('hr_performance_reviews')
+      .select('*')
+      .eq('tenant_id', profile.tenant_id)
+      .order('period', { ascending: false })
+      .order('updated_at', { ascending: false })
+      .limit(400);
+    if (!isManagement) reviewQuery = reviewQuery.eq('user_id', actorId);
+
+    const postedPayrollQuery = isManagement
+      ? admin
+          .from('journal_entries')
+          .select('source_id')
+          .eq('tenant_id', profile.tenant_id)
+          .eq('source', 'PAYROLL')
+          .eq('status', 'POSTED')
+          .limit(120)
+      : Promise.resolve({ data: [] as any[], error: null });
+
+    const [leaveResult, payrollResult, hrConfigResult, advanceResult, periodResult, snapshotResult, adjustmentResult, warningResult, penaltyResult, reviewResult, postedPayrollResult] = await Promise.all([
       leaveQuery,
       payrollQuery,
-      admin.from('branch_hr_config').select('leave_reasons,late_penalty_grace_minutes,working_days,late_penalty_tiers,overtime_min_minutes,discipline_rules').eq('branch_id', hrBranchId).maybeSingle(),
+      admin.from('branch_hr_config').select('leave_reasons,late_penalty_grace_minutes,working_days,late_penalty_tiers,overtime_min_minutes,discipline_rules,penalty_catalog').eq('branch_id', hrBranchId).maybeSingle(),
       advanceQuery,
       periodQuery,
       snapshotQuery,
       admin.from('payroll_adjustments').select('user_id,period,bonus,note').in('branch_id', branchScope),
       warningQuery,
+      penaltyQuery,
+      reviewQuery,
+      postedPayrollQuery,
     ]);
+    // Fallback jika kolom penalty_catalog (migration 085) belum ada di DB produksi.
+    const hrConfigFallback = hrConfigResult.error && ['42703', 'PGRST204'].includes(hrConfigResult.error.code || '')
+      ? await admin.from('branch_hr_config').select('leave_reasons,late_penalty_grace_minutes,working_days,late_penalty_tiers,overtime_min_minutes,discipline_rules').eq('branch_id', hrBranchId).maybeSingle()
+      : null;
     const disciplineTableReady = !warningResult.error || !['42P01', '42703', 'PGRST205'].includes(warningResult.error.code || '');
+    const penaltiesTableReady = !penaltyResult.error || !['42P01', '42703', 'PGRST205'].includes(penaltyResult.error.code || '');
+    const performanceTableReady = !reviewResult.error || !['42P01', '42703', 'PGRST205'].includes(reviewResult.error.code || '');
     if (leaveResult.error || payrollResult.error) return fail(500, 'Data HR belum siap. Terapkan migrasi HR terbaru di Supabase.');
     if (advanceResult.error && advanceResult.error.code !== '42P01' && advanceResult.error.code !== '42703') return fail(500, 'Data kasbon tidak dapat dimuat');
     if ((periodResult.error || snapshotResult.error) && !['42P01', '42703'].includes(periodResult.error?.code || snapshotResult.error?.code || '')) {
@@ -302,12 +358,21 @@ export async function handleHrRequest(
     const advances = advanceResult.data || [];
     const snapshots = snapshotResult.data || [];
     const warningRows = (warningResult.data || []) as any[];
+    const penaltyRows = penaltiesTableReady ? ((penaltyResult.data || []) as any[]) : [];
+    const reviewRows = performanceTableReady ? ((reviewResult.data || []) as any[]) : [];
+    const postedPayrollPeriods = [...new Set(
+      ((postedPayrollResult?.data || []) as any[])
+        .map((row) => String(row.source_id || '').replace(/^PAYROLL:/, ''))
+        .filter((p) => PERIOD_PATTERN.test(p)),
+    )];
     const userIds = [...new Set([
       ...leaveRequests.map((row: any) => row.user_id),
       ...payrollProfiles.map((row: any) => row.user_id),
       ...advances.map((row: any) => row.user_id),
       ...snapshots.map((row: any) => row.user_id),
       ...warningRows.map((row: any) => row.user_id),
+      ...penaltyRows.map((row: any) => row.user_id),
+      ...reviewRows.map((row: any) => row.user_id),
     ])];
     const [{ data: users }, { data: payrollMemberships }] = userIds.length
       ? await Promise.all([
@@ -320,7 +385,7 @@ export async function handleHrRequest(
     const { data: requestBranches } = await admin.from('branches').select('id,name').in('id', [...new Set([...requestScope, hrBranchId])]);
     const requestBranchNames = new Map((requestBranches || []).map((row: any) => [row.id, row.name]));
     const isOperationalPayrollUser = (userId: string, branchId: string) => !NON_PAYROLL_ROLES.has(roles.get(`${userId}:${branchId}`) || '');
-    const hrConfig = hrConfigResult.data;
+    const hrConfig = (hrConfigFallback?.data || hrConfigResult.data) as any;
     const visiblePayrollProfiles = payrollProfiles
       .filter((row: any) => isOperationalPayrollUser(row.user_id, row.branch_id))
       .map((row: any) => ({ ...row, staffName: names.get(row.user_id) || 'Staff', branchName: requestBranchNames.get(row.branch_id) || null }));
@@ -362,12 +427,26 @@ export async function handleHrRequest(
           overtimeMinMinutes: Number(hrConfig?.overtime_min_minutes ?? 30),
           workingDays: hrConfig?.working_days || [1, 2, 3, 4, 5, 6],
           disciplineRules: normalizeDisciplineRules(hrConfig?.discipline_rules),
+          penaltyCatalog: normalizePenaltyCatalog(hrConfig?.penalty_catalog),
         },
         disciplineWarnings: warningRows.map((row: any) => ({
           ...row,
           staffName: names.get(row.user_id) || 'Staff',
         })),
         disciplineTableReady,
+        penalties: penaltyRows.map((row: any) => ({
+          ...row,
+          amount: Number(row.amount || 0),
+          points: Number(row.points || 0),
+          staffName: names.get(row.user_id) || 'Staff',
+        })),
+        penaltiesTableReady,
+        performanceReviews: reviewRows.map((row: any) => ({
+          ...row,
+          staffName: names.get(row.user_id) || 'Staff',
+        })),
+        performanceTableReady,
+        postedPayrollPeriods,
       },
     };
   }
@@ -593,6 +672,9 @@ export async function handleHrRequest(
     const disciplineRules = payload.disciplineRules !== undefined
       ? normalizeDisciplineRules(payload.disciplineRules)
       : null;
+    const penaltyCatalog = payload.penaltyCatalog !== undefined
+      ? normalizePenaltyCatalog(payload.penaltyCatalog)
+      : null;
     const { error } = await admin.from('branch_hr_config').upsert({
       tenant_id: profile.tenant_id,
       branch_id: payload.branchId,
@@ -602,6 +684,7 @@ export async function handleHrRequest(
       overtime_min_minutes: overtimeMin,
       working_days: workingDays,
       ...(disciplineRules ? { discipline_rules: disciplineRules } : {}),
+      ...(penaltyCatalog ? { penalty_catalog: penaltyCatalog } : {}),
       updated_by: actorId,
       updated_at: new Date().toISOString(),
     }, { onConflict: 'tenant_id,branch_id' });
@@ -737,6 +820,138 @@ export async function handleHrRequest(
     return { status: 200, data: { success: true, status: nextStatus, actionApplied: applyAction } };
   }
 
+  // ── Penalti Custom (Tidak Pakai Seragam, Atribut, SOP) & KPI Budaya Kerja ──
+  if (method === 'POST' && payload.action === 'ADD_PENALTY') {
+    if (!isManagement) return fail(403, 'Hanya manajemen yang dapat mencatat penalti');
+    const targetUserId = String(payload.userId || '');
+    const period = String(payload.period || '');
+    if (!UUID_PATTERN.test(targetUserId)) return fail(400, 'Staff tidak valid');
+    if (!safePeriod(period)) return fail(400, 'Periode penalti tidak valid');
+    const label = String(payload.label || '').trim().slice(0, 120);
+    if (!label) return fail(400, 'Jenis/nama penalti wajib diisi');
+    const amount = Math.max(0, Math.round(Number(payload.amount) || 0));
+    const points = Math.max(0, Math.min(50, Math.round(Number(payload.points ?? 5))));
+    const occurredDate = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(String(payload.occurredDate || ''))
+      ? String(payload.occurredDate)
+      : jakartaDateKey();
+    const category = String(payload.category || 'LAINNYA').trim().toUpperCase().slice(0, 48);
+    const notes = String(payload.notes || '').trim().slice(0, 400);
+
+    const { data: inserted, error } = await admin.from('hr_penalties').insert({
+      tenant_id: profile.tenant_id,
+      branch_id: payload.branchId,
+      user_id: targetUserId,
+      period,
+      occurred_date: occurredDate,
+      category,
+      label,
+      amount,
+      points,
+      notes,
+      status: 'ACTIVE',
+      created_by: actorId,
+      updated_at: new Date().toISOString(),
+    }).select('*').single();
+    if (error || !inserted) {
+      return fail(500, 'Penalti tidak dapat disimpan. Pastikan migrasi 085 sudah diterapkan.');
+    }
+    if (payload.notifyEmployee !== false) {
+      const deductionText = amount > 0 ? ` · Potongan gaji ${rupiah(amount)}` : '';
+      await notifyUser(admin, {
+        tenantId: profile.tenant_id,
+        branchId: payload.branchId!,
+        actorUserId: actorId,
+        kind: 'PENALTY_NOTICE',
+        title: `Catatan Penalti: ${label}`,
+        body: `Tanggal ${occurredDate}${deductionText}${points > 0 ? ` (-${points} poin grade)` : ''}${notes ? `. ${notes}` : ''}`,
+        refTable: 'hr_penalties',
+        refId: inserted.id,
+      }, targetUserId);
+    }
+    return { status: 200, data: { penalty: inserted } };
+  }
+
+  if (method === 'PATCH' && payload.action === 'UPDATE_PENALTY_STATUS') {
+    if (!isManagement) return fail(403, 'Hanya manajemen yang dapat mengubah status penalti');
+    const penaltyId = String(payload.penaltyId || '');
+    if (!UUID_PATTERN.test(penaltyId)) return fail(400, 'ID penalti tidak valid');
+    const nextStatus = payload.penaltyStatus === 'WAIVED' ? 'WAIVED' : 'ACTIVE';
+    const { error } = await admin.from('hr_penalties')
+      .update({ status: nextStatus, updated_at: new Date().toISOString() })
+      .eq('id', penaltyId)
+      .eq('tenant_id', profile.tenant_id);
+    if (error) return fail(500, 'Status penalti tidak dapat diperbarui');
+    return { status: 200, data: { success: true } };
+  }
+
+  if (method === 'PATCH' && payload.action === 'SAVE_PERFORMANCE_REVIEW') {
+    if (!isManagement) return fail(403, 'Hanya manajemen yang dapat menilai KPI & budaya kerja');
+    const targetUserId = String(payload.userId || '');
+    const period = String(payload.period || '');
+    if (!UUID_PATTERN.test(targetUserId)) return fail(400, 'Staff tidak valid');
+    if (!safePeriod(period)) return fail(400, 'Periode penilaian tidak valid');
+
+    const { data: activePenalties } = await admin.from('hr_penalties')
+      .select('points')
+      .eq('tenant_id', profile.tenant_id)
+      .eq('user_id', targetUserId)
+      .eq('period', period)
+      .eq('status', 'ACTIVE');
+    const penaltyPoints = (activePenalties || []).reduce((sum: number, row: any) => sum + Number(row.points || 0), 0);
+
+    const attendanceScore = Math.max(0, Math.min(100, Math.round(Number(payload.attendanceScore ?? 100))));
+    const cleanlinessScore = Math.max(0, Math.min(100, Math.round(Number(payload.cleanlinessScore ?? 80))));
+    const neatnessScore = Math.max(0, Math.min(100, Math.round(Number(payload.neatnessScore ?? 80))));
+    const hospitalityScore = Math.max(0, Math.min(100, Math.round(Number(payload.hospitalityScore ?? 80))));
+    const sopScore = Math.max(0, Math.min(100, Math.round(Number(payload.sopScore ?? 80))));
+    const gradeResult = computePerformanceGrade({
+      attendanceScore,
+      cleanlinessScore,
+      neatnessScore,
+      hospitalityScore,
+      sopScore,
+      penaltyPoints,
+    });
+    const notes = String(payload.notes || '').trim().slice(0, 500);
+    const nowIso = new Date().toISOString();
+
+    const { data: saved, error } = await admin.from('hr_performance_reviews').upsert({
+      tenant_id: profile.tenant_id,
+      branch_id: payload.branchId,
+      user_id: targetUserId,
+      period,
+      cleanliness_score: cleanlinessScore,
+      neatness_score: neatnessScore,
+      hospitality_score: hospitalityScore,
+      sop_score: sopScore,
+      attendance_score: attendanceScore,
+      penalty_points: Math.min(100, penaltyPoints),
+      total_score: gradeResult.totalScore,
+      discipline_grade: gradeResult.grade,
+      notes,
+      evaluated_by: actorId,
+      notified_at: payload.notifyEmployee !== false ? nowIso : null,
+      updated_at: nowIso,
+    }, { onConflict: 'tenant_id,user_id,period' }).select('*').single();
+    if (error || !saved) {
+      return fail(500, 'Penilaian kinerja tidak dapat disimpan. Pastikan migrasi 085 sudah diterapkan.');
+    }
+
+    if (payload.notifyEmployee !== false) {
+      await notifyUser(admin, {
+        tenantId: profile.tenant_id,
+        branchId: payload.branchId!,
+        actorUserId: actorId,
+        kind: 'PERFORMANCE_REVIEW',
+        title: `Evaluasi Kinerja ${period}: ${gradeResult.label} (${gradeResult.totalScore}/100)`,
+        body: `Kebersihan ${cleanlinessScore} · Kerapihan ${neatnessScore} · Hospitality ${hospitalityScore} · SOP ${sopScore} · Kehadiran ${attendanceScore}${penaltyPoints > 0 ? ` · Penalti -${penaltyPoints} poin` : ''}${notes ? `. Catatan: ${notes}` : ''}`,
+        refTable: 'hr_performance_reviews',
+        refId: saved.id,
+      }, targetUserId);
+    }
+    return { status: 200, data: { review: saved } };
+  }
+
   if (method === 'PATCH' && payload.action === 'SAVE_PAYROLL_ADJUSTMENT') {
     if (!isManagement) return fail(403, 'Hanya manajemen yang dapat mengatur bonus');
     if (!payload.userId || !UUID_PATTERN.test(payload.userId)) return fail(400, 'Staff tidak valid');
@@ -810,7 +1025,7 @@ export async function handleHrRequest(
     const branchTimeZoneById = new Map<string, string>(
       (tenantBranchRows || []).map((row: any) => [row.id, row.timezone || timeZone]),
     );
-    const [usersResult, attendanceResult, schedulesResult, assignmentsResult, advancesResult, adjustmentsResult] = await Promise.all([
+    const [usersResult, attendanceResult, schedulesResult, assignmentsResult, advancesResult, adjustmentsResult, penaltiesResult] = await Promise.all([
       admin.from('user_profiles').select('user_id,display_name').in('user_id', staffIds),
       admin.from('attendance_events')
         .select('user_id,branch_id,event_type,occurred_at,schedule_id,assignment_id')
@@ -836,6 +1051,12 @@ export async function handleHrRequest(
       // cabang HR. Tanpa ini kasbon dari cabang lain tidak pernah dipotong.
       admin.from('staff_advances').select('user_id,amount').eq('tenant_id', profile.tenant_id).in('user_id', staffIds).eq('deduct_month', period).eq('status', 'APPROVED'),
       admin.from('payroll_adjustments').select('user_id,bonus').eq('branch_id', payload.branchId).eq('period', period),
+      admin.from('hr_penalties')
+        .select('user_id,label,category,amount,occurred_date')
+        .eq('tenant_id', profile.tenant_id)
+        .in('user_id', staffIds)
+        .eq('period', period)
+        .eq('status', 'ACTIVE'),
     ]);
     if (attendanceResult.error || schedulesResult.error || advancesResult.error) return fail(500, 'Data pendukung payroll tidak dapat dihitung');
     // Tabel assignment opsional bila migrasi 067 belum ada (data lama tetap jalan).
@@ -920,6 +1141,16 @@ export async function handleHrRequest(
     for (const advance of advancesResult.data || []) {
       advancesByStaff.set(advance.user_id, (advancesByStaff.get(advance.user_id) || 0) + Number(advance.amount || 0));
     }
+    const otherPenaltyByStaff = new Map<string, { total: number; items: Array<{ label: string; amount: number; occurredDate: string }> }>();
+    if (!penaltiesResult.error) {
+      for (const pen of (penaltiesResult.data || []) as any[]) {
+        const entry = otherPenaltyByStaff.get(pen.user_id) || { total: 0, items: [] };
+        const amt = Math.max(0, Math.round(Number(pen.amount || 0)));
+        entry.total += amt;
+        entry.items.push({ label: String(pen.label || pen.category || 'Penalti'), amount: amt, occurredDate: String(pen.occurred_date || '') });
+        otherPenaltyByStaff.set(pen.user_id, entry);
+      }
+    }
 
     const now = new Date().toISOString();
     const { data: periodRow, error: periodError } = await admin.from('payroll_periods').upsert({
@@ -946,7 +1177,8 @@ export async function handleHrRequest(
         : Math.round(stats.lateMinutes * Number(row.late_deduction_per_minute || 0));
       const bonus = bonusByStaff.get(row.user_id) || 0;
       const kasbonDeduction = advancesByStaff.get(row.user_id) || 0;
-      const totalDeduction = lateDeduction + kasbonDeduction;
+      const otherPenalty = otherPenaltyByStaff.get(row.user_id) || { total: 0, items: [] };
+      const totalDeduction = lateDeduction + otherPenalty.total + kasbonDeduction;
       return {
         tenant_id: profile.tenant_id,
         branch_id: payload.branchId,
@@ -971,6 +1203,8 @@ export async function handleHrRequest(
           payroll_profile_updated_at: row.updated_at,
           policy_grace_minutes: policyGrace,
           late_penalty_mode: tiersActive ? 'tiered' : 'per_minute',
+          other_penalty_deduction: otherPenalty.total,
+          other_penalty_items: otherPenalty.items,
           overtime_min_minutes: overtimeThreshold,
           bonus,
           overtime_source: 'paired_clock_duration_minus_schedule_duration',

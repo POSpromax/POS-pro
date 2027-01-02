@@ -54,8 +54,7 @@ const OWNER_NAV_ITEMS: NavigationItem[] = [
   { id: 'accounting', label: 'Jurnal & Akuntansi', icon: Calculator },
   { id: 'inventory', label: 'Stok, Bahan & HPP', icon: Boxes },
   { id: 'tables', label: 'Meja & QR Code', icon: Grid2X2 },
-  { id: 'attendance', label: 'Absensi Staff', icon: Crown },
-  { id: 'payroll', label: 'Payroll Staff', icon: WalletCards },
+  { id: 'payroll', label: 'SDM, Absensi & Payroll', icon: WalletCards },
   { id: 'selforder', label: 'Landing Self-Order', icon: Smartphone },
   { id: 'settings', label: 'Konfigurasi Owner', icon: Settings },
 ];

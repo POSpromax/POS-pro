@@ -1,5 +1,6 @@
 import { getSupabase } from '../lib/supabase';
 import type { DisciplineRules } from '../utils/hrDiscipline';
+import type { DisciplineGrade, PenaltyCatalogItem } from '../utils/hrPerformance';
 
 // ── Existing types ────────────────────────────────────────────────────────────
 
@@ -51,6 +52,44 @@ export interface HrConfig {
   overtimeMinMinutes?: number;
   workingDays: number[];
   disciplineRules?: DisciplineRules;
+  penaltyCatalog?: PenaltyCatalogItem[];
+}
+
+export interface HrPenaltyRecord {
+  id: string;
+  tenant_id?: string;
+  branch_id?: string | null;
+  user_id: string;
+  staffName?: string;
+  period: string;
+  occurred_date: string;
+  category: string;
+  label: string;
+  amount: number;
+  points: number;
+  notes?: string;
+  status: 'ACTIVE' | 'WAIVED';
+  created_at?: string;
+}
+
+export interface HrPerformanceReviewRecord {
+  id: string;
+  tenant_id?: string;
+  branch_id?: string | null;
+  user_id: string;
+  staffName?: string;
+  period: string;
+  cleanliness_score: number;
+  neatness_score: number;
+  hospitality_score: number;
+  sop_score: number;
+  attendance_score: number;
+  penalty_points: number;
+  total_score: number;
+  discipline_grade: DisciplineGrade;
+  notes?: string;
+  notified_at?: string | null;
+  updated_at?: string;
 }
 
 export interface DisciplineWarning {
@@ -178,6 +217,12 @@ export interface HrData {
   disciplineWarnings?: DisciplineWarning[];
   /** false bila migration 078 belum diterapkan di database. */
   disciplineTableReady?: boolean;
+  penalties?: HrPenaltyRecord[];
+  penaltiesTableReady?: boolean;
+  performanceReviews?: HrPerformanceReviewRecord[];
+  performanceTableReady?: boolean;
+  /** Periode YYYY-MM yang gajinya sudah diposting ke Jurnal Keuangan. */
+  postedPayrollPeriods?: string[];
 }
 
 // ── HTTP helper ───────────────────────────────────────────────────────────────
@@ -278,6 +323,40 @@ export const markPayrollPaid = (payload: { branchId: string; period: string }) =
 
 export const lockPayrollPeriod = (payload: { branchId: string; period: string }) =>
   requestHr('PATCH', { action: 'LOCK_PAYROLL_PERIOD', ...payload });
+
+// ── Penalti custom (seragam, atribut, SOP) & Evaluasi KPI Budaya Kerja ────────
+
+export const addHrPenalty = (payload: {
+  branchId: string;
+  userId: string;
+  period: string;
+  occurredDate?: string;
+  category: string;
+  label: string;
+  amount: number;
+  points?: number;
+  notes?: string;
+  notifyEmployee?: boolean;
+}) => requestHr('POST', { action: 'ADD_PENALTY', ...payload });
+
+export const updateHrPenaltyStatus = (payload: {
+  branchId: string;
+  penaltyId: string;
+  penaltyStatus: 'ACTIVE' | 'WAIVED';
+}) => requestHr('PATCH', { action: 'UPDATE_PENALTY_STATUS', ...payload });
+
+export const saveHrPerformanceReview = (payload: {
+  branchId: string;
+  userId: string;
+  period: string;
+  attendanceScore: number;
+  cleanlinessScore: number;
+  neatnessScore: number;
+  hospitalityScore: number;
+  sopScore: number;
+  notes?: string;
+  notifyEmployee?: boolean;
+}) => requestHr('PATCH', { action: 'SAVE_PERFORMANCE_REVIEW', ...payload });
 
 // ── Payslip kalkulasi (local — tidak memerlukan API call) ─────────────────────
 

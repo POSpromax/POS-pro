@@ -9,6 +9,8 @@ import { optimizeCloudinaryImage } from '../../utils/imageUrl';
 import { ShiftSchedulePanel } from './ShiftSchedulePanel';
 import { AttendanceLocationsPanel } from './AttendanceLocationsPanel';
 import { DisciplinePanel } from './DisciplinePanel';
+import { PerformanceCulturePenaltyPanel } from './PerformanceCulturePenaltyPanel';
+import { createJournalEntry } from '../../services/accountingService';
 import {
   DEFAULT_DISCIPLINE_RULES, normalizeDisciplineRules, type DisciplineRules,
 } from '../../utils/hrDiscipline';
@@ -43,6 +45,11 @@ interface Props {
   terminalMode: boolean;
   onShowToast: (title: string, message: string) => void;
   initialTab?: 'HISTORY' | 'LEAVE' | 'PAYROLL' | 'SCHEDULE' | 'DISCIPLINE';
+  /** Mode terpusat dari Hub SDM & Payroll: tab dikendalikan dari luar agar tidak dobel tab bar. */
+  controlledTab?: 'HISTORY' | 'LEAVE' | 'PAYROLL' | 'SCHEDULE' | 'DISCIPLINE';
+  hideInnerTabs?: boolean;
+  /** Pintasan buka menu Jurnal & Akuntansi → Rekomendasi setelah finalisasi payroll. */
+  onNavigateAccounting?: () => void;
 }
 
 const MANAGEMENT = ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'];
@@ -154,9 +161,12 @@ const DEFAULT_HR_CONFIG: HrConfig = {
   disciplineRules: DEFAULT_DISCIPLINE_RULES,
 };
 
-export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, attendanceRecords, terminalMode, onShowToast, initialTab = 'HISTORY' }: Props) {
+export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeUser, staffAccounts, currentBranch, attendanceRecords, terminalMode, onShowToast, initialTab = 'HISTORY', controlledTab, hideInnerTabs = false, onNavigateAccounting }: Props) {
   const canManage = MANAGEMENT.includes(activeUser.role) && !terminalMode;
-  const [tab, setTab] = useState<'HISTORY' | 'LEAVE' | 'PAYROLL' | 'SCHEDULE' | 'DISCIPLINE'>(initialTab);
+  const [internalTab, setInternalTab] = useState<'HISTORY' | 'LEAVE' | 'PAYROLL' | 'SCHEDULE' | 'DISCIPLINE'>(controlledTab || initialTab);
+  const tab = controlledTab || internalTab;
+  const setTab = (next: 'HISTORY' | 'LEAVE' | 'PAYROLL' | 'SCHEDULE' | 'DISCIPLINE') => setInternalTab(next);
+  const [postingJournal, setPostingJournal] = useState(false);
   const [data, setData] = useState<HrData>({ canManage, leaveRequests: [], payrollProfiles: [] });
   // Jadwal shift per tanggal (067) untuk ditampilkan di tabel absen; fallback ke
   // pengaturan karyawan (shiftStart/shiftEnd/workDays) bila belum ada assignment.
@@ -511,7 +521,7 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
     // Matriks & KPI hanya dirender di tab Detail Absen. Saat pengguna berada di
     // Jadwal Shift / Izin & Kasbon / Payroll, jangan buang waktu membangun 31
     // hari × N staff sel yang tidak dilihat.
-    const matrixStaff = tab === 'HISTORY' ? matrixVisibleStaff : [];
+    const matrixStaff = (tab === 'HISTORY' || tab === 'DISCIPLINE') ? matrixVisibleStaff : [];
     const branchShort = (branchId: string) => branchLabelById.get(branchId) || branchId.slice(0, 6).toUpperCase();
 
     type ShiftInfo = {
@@ -700,6 +710,14 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
     () => new Map(staffKpis.map((kpi) => [kpi.staff.id, kpi])),
     [staffKpis],
   );
+  const attendanceScoreByStaffId = useMemo(() => {
+    const map = new Map<string, number>();
+    staffKpis.forEach((kpi) => {
+      const score = Math.max(0, Math.min(100, Math.round(100 - (kpi.absent * 15) - (kpi.late * 5))));
+      map.set(kpi.staff.id, score);
+    });
+    return map;
+  }, [staffKpis]);
 
   const saveHrPolicy = async () => {
     if (scopeAll) { onShowToast('Mode Konsolidasi', 'Pindah ke OUTLET INI untuk mengubah kebijakan HR.'); return; }
@@ -975,6 +993,58 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
     finally { setLoading(false); }
   };
 
+  const periodSnapshots = useMemo(
+    () => (data.payrollSnapshots || []).filter((s) => s.period === slipPeriod),
+    [data.payrollSnapshots, slipPeriod],
+  );
+  const periodNetTotal = useMemo(
+    () => periodSnapshots.reduce((sum, s) => sum + Number(s.net_salary || 0), 0),
+    [periodSnapshots],
+  );
+  const periodOtherPenaltiesTotal = useMemo(
+    () => (data.penalties || [])
+      .filter((p) => p.period === slipPeriod && p.status === 'ACTIVE')
+      .reduce((sum, p) => sum + Number(p.amount || 0), 0),
+    [data.penalties, slipPeriod],
+  );
+  const isPayrollPostedToJournal = useMemo(
+    () => (data.postedPayrollPeriods || []).includes(slipPeriod),
+    [data.postedPayrollPeriods, slipPeriod],
+  );
+
+  const postPayrollToJournal = async () => {
+    if (!periodSnapshots.length || periodNetTotal <= 0) {
+      onShowToast('Belum Difinalisasi', `Klik "Finalisasi periode" dulu untuk ${slipPeriod} sebelum posting ke Jurnal Keuangan.`);
+      return;
+    }
+    const [yr, mo] = slipPeriod.split('-').map(Number);
+    const monthLabel = new Date(yr, mo - 1, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+    const entryDate = new Date(Date.UTC(yr, mo, 0)).toISOString().slice(0, 10);
+    if (!window.confirm(`Posting Gaji ${monthLabel} (${periodSnapshots.length} staff · ${money(periodNetTotal)}) ke Jurnal Keuangan?\n\nDebit 6-1000 Beban Gaji: ${money(periodNetTotal)}\nKredit 1-1000 Kas: ${money(periodNetTotal)}`)) return;
+    setPostingJournal(true);
+    try {
+      const targetBranchId = periodSnapshots[0]?.branch_id || currentBranch.id;
+      await createJournalEntry({
+        branchId: targetBranchId,
+        entryDate,
+        description: `Gaji ${monthLabel} (${periodSnapshots.length} staff)`,
+        reference: `PAYROLL-${slipPeriod}`,
+        source: 'PAYROLL',
+        sourceId: `PAYROLL:${slipPeriod}`,
+        lines: [
+          { code: '6-1000', debit: periodNetTotal, credit: 0, memo: `Beban Gaji ${monthLabel}` },
+          { code: '1-1000', debit: 0, credit: periodNetTotal, memo: `Pembayaran Gaji ${monthLabel}` },
+        ],
+      });
+      await refresh();
+      onShowToast('Gaji Diposting ke Jurnal', `Beban Gaji ${monthLabel} (${money(periodNetTotal)}) tercatat di Jurnal Umum.`);
+    } catch (err) {
+      onShowToast('Gagal Posting Jurnal', err instanceof Error ? err.message : 'Pastikan COA Beban Gaji (6-1000) & Kas (1-1000) tersedia.');
+    } finally {
+      setPostingJournal(false);
+    }
+  };
+
   const visibleLeaves = canManage ? data.leaveRequests : data.leaveRequests.filter((item) => item.user_id === activeUser.id);
   const detailRecords = useMemo(
     () => (detailStaff
@@ -987,28 +1057,30 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
   );
 
   return (
-    <section className="ui-panel mt-5 p-4 md:mt-6 md:p-6">
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-lg font-extrabold tracking-tight text-[var(--text-primary)]">Kehadiran & HR</h2>
-            {canManage && (
-              <span className="rounded-full border border-[var(--primary-border)] bg-[var(--primary-soft)] px-2.5 py-0.5 text-[10px] font-extrabold text-[var(--primary-text)]">Semua cabang</span>
-            )}
+    <section className={hideInnerTabs ? 'space-y-5' : 'ui-panel mt-5 p-4 md:mt-6 md:p-6'}>
+      {!hideInnerTabs && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-lg font-extrabold tracking-tight text-[var(--text-primary)]">Kehadiran & HR</h2>
+              {canManage && (
+                <span className="rounded-full border border-[var(--primary-border)] bg-[var(--primary-soft)] px-2.5 py-0.5 text-[10px] font-extrabold text-[var(--primary-text)]">Semua cabang</span>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs font-medium text-[var(--text-secondary)]">Riwayat matriks, izin, kasbon, dan penggajian terintegrasi dalam satu workspace.</p>
           </div>
-          <p className="mt-0.5 text-xs font-medium text-[var(--text-secondary)]">Riwayat matriks, izin, kasbon, dan penggajian terintegrasi dalam satu workspace.</p>
+          <div className="flex flex-wrap rounded-full border border-[var(--panel-border)] bg-[var(--surface-secondary)] p-1 text-[11px] font-bold">
+            <button type="button" onClick={() => setTab('HISTORY')} className={`rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'HISTORY' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>Detail Absen</button>
+            {canManage && <button type="button" onClick={() => setTab('SCHEDULE')} className={`rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'SCHEDULE' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>Jadwal Shift</button>}
+            <button type="button" onClick={() => setTab('LEAVE')} className={`rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'LEAVE' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>Izin & Kasbon</button>
+            {canManage && <button type="button" onClick={() => setTab('PAYROLL')} className={`rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'PAYROLL' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>Payroll</button>}
+            <button type="button" onClick={() => setTab('DISCIPLINE')} className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'DISCIPLINE' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>
+              {canManage ? 'KPI, Budaya & Penalti' : 'Kinerja & Disiplin Saya'}
+              {myActiveWarnings.length > 0 && <span className={`rounded-full px-1.5 py-0.5 text-[9px] font-black ${tab === 'DISCIPLINE' ? 'bg-white/20 text-white' : 'bg-rose-600 text-white'}`}>{myActiveWarnings.length}</span>}
+            </button>
+          </div>
         </div>
-        <div className="flex flex-wrap rounded-full border border-[var(--panel-border)] bg-[var(--surface-secondary)] p-1 text-[11px] font-bold">
-          <button type="button" onClick={() => setTab('HISTORY')} className={`rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'HISTORY' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>Detail Absen</button>
-          {canManage && <button type="button" onClick={() => setTab('SCHEDULE')} className={`rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'SCHEDULE' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>Jadwal Shift</button>}
-          <button type="button" onClick={() => setTab('LEAVE')} className={`rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'LEAVE' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>Izin & Kasbon</button>
-          {canManage && <button type="button" onClick={() => setTab('PAYROLL')} className={`rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'PAYROLL' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>Payroll</button>}
-          <button type="button" onClick={() => setTab('DISCIPLINE')} className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 transition-colors cursor-pointer ${tab === 'DISCIPLINE' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>
-            {canManage ? 'Disiplin & Evaluasi' : 'Disiplin Saya'}
-            {myActiveWarnings.length > 0 && <span className={`rounded-full px-1.5 py-0.5 text-[9px] font-black ${tab === 'DISCIPLINE' ? 'bg-white/20 text-white' : 'bg-rose-600 text-white'}`}>{myActiveWarnings.length}</span>}
-          </button>
-        </div>
-      </div>
+      )}
       {error && <div className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs font-bold text-amber-800">{error}</div>}
 
       {myActiveWarnings.length > 0 && tab !== 'DISCIPLINE' && (
@@ -1026,23 +1098,40 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
       )}
 
       {tab === 'DISCIPLINE' && (
-        <DisciplinePanel
-          activeUser={activeUser}
-          staffAccounts={staffAccounts}
-          attendanceRecords={attendanceRecords}
-          leaveRequests={data.leaveRequests}
-          warnings={data.disciplineWarnings || []}
-          disciplineReady={data.disciplineTableReady !== false}
-          rules={data.hrConfig?.disciplineRules || DEFAULT_DISCIPLINE_RULES}
-          workingDays={data.hrConfig?.workingDays?.length ? data.hrConfig.workingDays : hrConfigDraft.workingDays}
-          canManage={canManage}
-          currentBranch={currentBranch}
-          scheduleAssignments={scheduleAssignments}
-          scheduleReady={scheduleLoadedMonth === attendanceMonth}
-          onSaveRules={saveDisciplineRules}
-          onRefresh={() => refresh()}
-          onShowToast={onShowToast}
-        />
+        <div className="space-y-6">
+          <PerformanceCulturePenaltyPanel
+            staffAccounts={staffAccounts}
+            currentBranch={currentBranch}
+            canManage={canManage}
+            period={attendanceMonth}
+            onPeriodChange={setAttendanceMonth}
+            penaltyCatalog={data.hrConfig?.penaltyCatalog}
+            penalties={data.penalties || []}
+            performanceReviews={data.performanceReviews || []}
+            penaltiesReady={data.penaltiesTableReady !== false}
+            performanceReady={data.performanceTableReady !== false}
+            attendanceScoreByStaffId={attendanceScoreByStaffId}
+            onRefresh={() => refresh()}
+            onShowToast={onShowToast}
+          />
+          <DisciplinePanel
+            activeUser={activeUser}
+            staffAccounts={staffAccounts}
+            attendanceRecords={attendanceRecords}
+            leaveRequests={data.leaveRequests}
+            warnings={data.disciplineWarnings || []}
+            disciplineReady={data.disciplineTableReady !== false}
+            rules={data.hrConfig?.disciplineRules || DEFAULT_DISCIPLINE_RULES}
+            workingDays={data.hrConfig?.workingDays?.length ? data.hrConfig.workingDays : hrConfigDraft.workingDays}
+            canManage={canManage}
+            currentBranch={currentBranch}
+            scheduleAssignments={scheduleAssignments}
+            scheduleReady={scheduleLoadedMonth === attendanceMonth}
+            onSaveRules={saveDisciplineRules}
+            onRefresh={() => refresh()}
+            onShowToast={onShowToast}
+          />
+        </div>
       )}
 
       {tab === 'SCHEDULE' && canManage && (
@@ -1380,12 +1469,43 @@ export const AttendanceHrPanel = React.memo(function AttendanceHrPanel({ activeU
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-secondary)] p-3">
               <div className="flex items-center gap-2">
                 <span className={`rounded-full px-2.5 py-1 text-[9px] font-black tracking-wider ${payrollPeriodStatus === 'LOCKED' ? 'bg-slate-900 text-white' : payrollPeriodStatus === 'PAID' ? 'bg-emerald-100 text-emerald-700' : payrollPeriodStatus === 'FINALIZED' ? 'bg-sky-100 text-sky-700' : 'bg-amber-100 text-amber-700'}`}>{payrollPeriodStatus}</span>
-                <div><p className="text-[11px] font-black text-[var(--text-primary)]">Kontrol Periode Payroll</p><p className="text-[9px] font-semibold text-[var(--text-tertiary)]">DRAFT → FINALIZED → PAID → LOCKED. Finalisasi membekukan absensi, telat, lembur berbasis pasangan CLOCK IN/OUT, dan kasbon menjadi snapshot histori.</p></div>
+                <div>
+                  <p className="text-[11px] font-black text-[var(--text-primary)]">Kontrol Periode Payroll & Sinkron Jurnal</p>
+                  <p className="text-[9.5px] font-semibold text-[var(--text-tertiary)]">
+                    Finalisasi otomatis menghitung telat, lembur, kasbon, dan penalti operasional aktif ({money(periodOtherPenaltiesTotal)}). Setelah difinalisasi, gaji muncul di Rekomendasi Jurnal Keuangan atau bisa langsung diposting dari sini.
+                  </p>
+                </div>
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {(payrollPeriodStatus === 'DRAFT' || payrollPeriodStatus === 'FINALIZED') && <button type="button" disabled={loading} onClick={() => void finalizePeriod()} className="ui-button ui-button-secondary min-h-8 px-3 text-[10px]">{payrollPeriodStatus === 'FINALIZED' ? 'Hitung ulang snapshot' : 'Finalisasi periode'}</button>}
                 {payrollPeriodStatus === 'FINALIZED' && <button type="button" disabled={loading} onClick={() => void markPeriodPaid()} className="ui-button ui-button-primary min-h-8 px-3 text-[10px]">Tandai dibayar</button>}
                 {payrollPeriodStatus === 'PAID' && <button type="button" disabled={loading} onClick={() => void lockPeriod()} className="ui-button ui-button-primary min-h-8 px-3 text-[10px]">Kunci payroll</button>}
+                {isPayrollPostedToJournal ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[10px] font-extrabold text-emerald-700">
+                    ✓ Sudah Dijurnal ({slipPeriod})
+                  </span>
+                ) : periodSnapshots.length > 0 && periodNetTotal > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={postingJournal}
+                      onClick={() => void postPayrollToJournal()}
+                      className="inline-flex min-h-8 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-[10px] font-extrabold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      <FileCheck2 className="h-3.5 w-3.5" />
+                      {postingJournal ? 'Memposting...' : `Posting Gaji ke Jurnal (${money(periodNetTotal)})`}
+                    </button>
+                    {onNavigateAccounting && (
+                      <button
+                        type="button"
+                        onClick={onNavigateAccounting}
+                        className="inline-flex min-h-8 items-center gap-1 rounded-xl border border-emerald-300 bg-white px-3 py-1.5 text-[10px] font-extrabold text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                      >
+                        Lihat Rekomendasi Jurnal →
+                      </button>
+                    )}
+                  </>
+                ) : null}
               </div>
             </div>
 

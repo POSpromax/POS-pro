@@ -211,6 +211,8 @@ interface SettingsViewProps {
   onEnsureTables?: (tableNumbers: string[]) => void | Promise<void>;
   onShowToast?: (title: string, message: string) => void;
   cloudMode?: boolean;
+  /** Mode khusus yang disematkan di dalam tab Karyawan & Shift pada menu Payroll/SDM. */
+  embeddedStaffOnly?: boolean;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -239,13 +241,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onEnsureTables,
   onShowToast,
   cloudMode = false,
+  embeddedStaffOnly = false,
 }) => {
   const toast = (title: string, message: string) => {
     if (onShowToast) onShowToast(title, message);
   };
   const [activeTab, setActiveTab] = useState<
     'PROFILE' | 'LANDING' | 'KDS' | 'STAFF' | 'CONDIMENTS' | 'FINANCE' | 'MERCHANT_API' | 'ACCESS' | 'DATABASE'
-  >('PROFILE');
+  >(embeddedStaffOnly ? 'STAFF' : 'PROFILE');
 
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
   const [confirmingAction, setConfirmingAction] = useState<string | null>(null);
@@ -872,7 +875,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     { id: 'PROFILE' as const, label: 'Profil & Brand', shortLabel: 'Profil', icon: Store },
     { id: 'LANDING' as const, label: 'Self-Order & Meja', shortLabel: 'Self-Order', icon: Smartphone },
     { id: 'KDS' as const, label: 'Dapur & KDS', shortLabel: 'Dapur', icon: Volume2 },
-    { id: 'STAFF' as const, label: 'Karyawan & Shift', shortLabel: 'Karyawan', icon: Users },
+    ...(embeddedStaffOnly ? [{ id: 'STAFF' as const, label: 'Karyawan & Shift', shortLabel: 'Karyawan', icon: Users }] : []),
     { id: 'CONDIMENTS' as const, label: 'Isian & Topping', shortLabel: 'Isian', icon: Grid },
     { id: 'FINANCE' as const, label: 'Keuangan & Kasir', shortLabel: 'Keuangan', icon: CreditCard },
     { id: 'MERCHANT_API' as const, label: 'Open Platform Ojol', shortLabel: 'API Ojol', icon: Bike },
@@ -882,60 +885,74 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const activeTabMeta = settingsTabs.find((tab) => tab.id === activeTab) || settingsTabs[0];
   return (
-    <div ref={settingsScrollRef} className="ui-surface flex-1 overflow-y-auto bg-slate-50/70 px-3 py-3 font-sans text-[var(--text-primary)] md:px-5 md:py-4">
-      <div className="mx-auto w-full max-w-[1540px] space-y-3">
-        {/* Compact Control Center Header */}
-        <div className="flex flex-col gap-3 rounded-2xl border border-[var(--panel-border)] bg-white px-4 py-3 shadow-sm md:flex-row md:items-center md:justify-between">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--primary)] text-white shadow-sm">
-              <Settings className="h-5 w-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <h1 className="text-lg font-black tracking-tight text-[var(--text-primary)] md:text-xl">Pengaturan Operasional</h1>
-                <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-slate-500">Control Center Toko</span>
+    <div ref={settingsScrollRef} className={embeddedStaffOnly ? 'space-y-3 font-sans text-[var(--text-primary)]' : 'ui-surface flex-1 overflow-y-auto bg-slate-50/70 px-3 py-3 font-sans text-[var(--text-primary)] md:px-5 md:py-4'}>
+      <div className={embeddedStaffOnly ? 'space-y-3' : 'mx-auto w-full max-w-[1540px] space-y-3'}>
+        {/* Compact Control Center Header (disembunyikan saat disematkan di hub SDM & Payroll) */}
+        {!embeddedStaffOnly && (
+          <div className="flex flex-col gap-3 rounded-2xl border border-[var(--panel-border)] bg-white px-4 py-3 shadow-sm md:flex-row md:items-center md:justify-between">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--primary)] text-white shadow-sm">
+                <Settings className="h-5 w-5" />
               </div>
-              <p className="mt-0.5 truncate text-[11px] font-semibold text-[var(--text-tertiary)]">{activeTabMeta.label} · {currentBranch.name}</p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className={`flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2 ${scopeMeta.tone}`}>
-              <ScopeIcon className="h-4 w-4 shrink-0" />
               <div className="min-w-0">
-                <p className="text-[9px] font-black uppercase tracking-wider">{scopeMeta.label}</p>
-                <p className="max-w-[340px] truncate text-[10px] font-semibold opacity-75">{scopeMeta.detail}</p>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <h1 className="text-lg font-black tracking-tight text-[var(--text-primary)] md:text-xl">Pengaturan Operasional</h1>
+                  <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-slate-500">Control Center Toko</span>
+                </div>
+                <p className="mt-0.5 truncate text-[11px] font-semibold text-[var(--text-tertiary)]">{activeTabMeta.label} · {currentBranch.name}</p>
               </div>
             </div>
-            <div className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-[10px] font-black ${profileDirty || accessDirty ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>
-              {profileDirty || accessDirty ? <AlertTriangle className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-              {profileDirty || accessDirty ? 'Ada perubahan belum disimpan' : lastSavedAt ? `Tersimpan ${lastSavedAt}` : 'Semua tersimpan'}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className={`flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2 ${scopeMeta.tone}`}>
+                <ScopeIcon className="h-4 w-4 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-[9px] font-black uppercase tracking-wider">{scopeMeta.label}</p>
+                  <p className="max-w-[340px] truncate text-[10px] font-semibold opacity-75">{scopeMeta.detail}</p>
+                </div>
+              </div>
+              <div className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-[10px] font-black ${profileDirty || accessDirty ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>
+                {profileDirty || accessDirty ? <AlertTriangle className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                {profileDirty || accessDirty ? 'Ada perubahan belum disimpan' : lastSavedAt ? `Tersimpan ${lastSavedAt}` : 'Semua tersimpan'}
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
         <div className="space-y-3">
-          {/* Sticky navigation + save command bar. Save is deliberately outside the horizontal tab scroller. */}
+          {/* Sticky navigation + save command bar */}
           <div className="sticky top-0 z-30 rounded-2xl border border-[var(--panel-border)] bg-white/96 p-2 shadow-sm backdrop-blur-xl">
             <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
-              <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-thin">
-                {settingsTabs.map((tab) => {
-                  const TabIcon = tab.icon;
-                  const selected = activeTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setActiveTab(tab.id)}
-                      className={`flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-[10px] font-extrabold transition md:px-3 md:text-[11px] ${selected ? 'border-[var(--primary)] bg-[var(--primary)] text-white shadow-sm' : 'border-transparent bg-[var(--surface-secondary)] text-[var(--text-secondary)] hover:border-[var(--panel-border)] hover:bg-white'}`}
-                    >
-                      <TabIcon className="h-3.5 w-3.5" />
-                      <span className="hidden xl:inline">{tab.label}</span>
-                      <span className="xl:hidden">{tab.shortLabel}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              {embeddedStaffOnly ? (
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 px-1">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[var(--text-primary)]">
+                    <Users className="h-4 w-4 text-[var(--primary)]" />
+                    Karyawan & Shift · {currentBranch.name}
+                  </span>
+                  <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-extrabold ${profileDirty ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>
+                    {profileDirty ? 'Ada perubahan belum disimpan' : lastSavedAt ? `Tersimpan ${lastSavedAt}` : 'Semua tersimpan'}
+                  </span>
+                </div>
+              ) : (
+                <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-thin">
+                  {settingsTabs.map((tab) => {
+                    const TabIcon = tab.icon;
+                    const selected = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setActiveTab(tab.id)}
+                        className={`flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-[10px] font-extrabold transition md:px-3 md:text-[11px] ${selected ? 'border-[var(--primary)] bg-[var(--primary)] text-white shadow-sm' : 'border-transparent bg-[var(--surface-secondary)] text-[var(--text-secondary)] hover:border-[var(--panel-border)] hover:bg-white'}`}
+                      >
+                        <TabIcon className="h-3.5 w-3.5" />
+                        <span className="hidden xl:inline">{tab.label}</span>
+                        <span className="xl:hidden">{tab.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               <div className="flex shrink-0 items-center justify-between gap-2 border-t border-slate-100 pt-2 lg:border-l lg:border-t-0 lg:pl-2 lg:pt-0">
                 {activeTab === 'CONDIMENTS' && (

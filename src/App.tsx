@@ -449,7 +449,12 @@ export default function App() {
 
     if (ownerTabs.includes(targetTab) && targetTab !== 'inventory') {
       setSystemPortal('OWNER');
-      setActiveTab(targetTab);
+      if (targetTab === 'attendance' && ['SUPER_OWNER', 'OWNER', 'MANAGER', 'ADMIN'].includes(activeUser.role)) {
+        setPayrollHubTab('ATTENDANCE');
+        setActiveTab('payroll');
+      } else {
+        setActiveTab(targetTab);
+      }
     } else if (cashierTabs.includes(targetTab)) {
       if (systemPortal === 'OWNER' && targetTab !== 'inventory') {
         setSystemPortal('KASIR');
@@ -461,6 +466,7 @@ export default function App() {
   };
 
   // 2. System Data State
+  const [payrollHubTab, setPayrollHubTab] = useState<'PAYROLL' | 'ATTENDANCE' | 'STAFF_SETTINGS' | 'SCHEDULE' | 'LEAVE' | 'DISCIPLINE'>('PAYROLL');
   const [activeUser, setActiveUser] = useState<UserAccount>(() => DBStorage.getActiveUser());
   const [isTerminalUnlocked, setIsTerminalUnlocked] = useState<boolean>(
     () => sessionStorage.getItem(TERMINAL_SESSION_KEY) === 'unlocked'
@@ -3788,13 +3794,102 @@ export default function App() {
 
           {activeTab === 'payroll' && (
             <div className="ui-surface flex-1 overflow-y-auto p-4 md:p-6">
-              <div className="mx-auto max-w-7xl">
-                <div className="mb-5 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-card)] p-5 shadow-sm">
-                  <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[var(--primary-hover)]">Owner Finance</p>
-                  <h1 className="mt-1 text-2xl font-bold text-[var(--text-primary)]">Payroll & Penggajian Staff</h1>
-                  <p className="mt-1 text-xs font-semibold text-slate-500">Atur gaji pokok, tunjangan, lembur, dan potongan keterlambatan per outlet.</p>
+              <div className="mx-auto max-w-7xl space-y-5">
+                <div className="rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-card)] p-4 shadow-sm md:p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[var(--primary-hover)]">Pusat SDM & Finance</p>
+                      <h1 className="mt-1 text-xl font-black tracking-tight text-[var(--text-primary)] md:text-2xl">SDM, Absensi & Payroll</h1>
+                      <p className="mt-0.5 text-xs font-semibold text-slate-500">
+                        Kelola penggajian, absensi staff, pengaturan karyawan & shift ({currentBranch.name}), jadwal, izin/kasbon, penalti, dan KPI budaya kerja dalam satu tempat.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-4 flex flex-wrap gap-1.5 rounded-2xl border border-[var(--panel-border)] bg-[var(--surface-secondary)] p-1.5 text-[11px] font-extrabold">
+                    {([
+                      { id: 'PAYROLL', label: 'Payroll & Jurnal' },
+                      { id: 'ATTENDANCE', label: 'Absensi & Matriks' },
+                      { id: 'STAFF_SETTINGS', label: 'Karyawan & Shift' },
+                      { id: 'SCHEDULE', label: 'Jadwal Shift' },
+                      { id: 'LEAVE', label: 'Izin & Kasbon' },
+                      { id: 'DISCIPLINE', label: 'KPI, Budaya & Penalti' },
+                    ] as const).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setPayrollHubTab(item.id)}
+                        className={`rounded-xl px-3.5 py-2 transition-colors cursor-pointer ${
+                          payrollHubTab === item.id
+                            ? 'bg-[var(--primary)] text-white shadow-xs'
+                            : 'text-[var(--text-secondary)] hover:bg-white hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <AttendanceHrPanel activeUser={activeUser} staffAccounts={operationalStaffAccounts} currentBranch={currentBranch} attendanceRecords={branchAttendanceRecords} terminalMode={false} initialTab="PAYROLL" onShowToast={showPushToast} />
+
+                {payrollHubTab === 'ATTENDANCE' ? (
+                  <AttendanceView
+                    attendanceRecords={branchAttendanceRecords}
+                    onSaveAttendance={async (rec) => {
+                      if (cloudReadiness.supabase) {
+                        const saved = await saveCloudAttendance(rec);
+                        setAttendanceRecords((current) => [...current, saved]);
+                      } else {
+                        DBStorage.saveAttendance(rec);
+                        setAttendanceRecords(DBStorage.getAttendanceRecords());
+                      }
+                    }}
+                    activeUser={activeUser}
+                    staffAccounts={operationalStaffAccounts}
+                    profile={profile}
+                    currentBranch={currentBranch}
+                    onShowToast={showPushToast}
+                  />
+                ) : payrollHubTab === 'STAFF_SETTINGS' ? (
+                  <SettingsView
+                    embeddedStaffOnly
+                    profile={profile}
+                    onSaveProfile={saveScopedRestaurantProfile}
+                    staffAccounts={staffAccounts}
+                    branches={accessibleBranches}
+                    currentBranch={currentBranch}
+                    activeUserRole={activeUser.role}
+                    activeUserId={activeUser.id}
+                    onSaveStaff={saveStaff}
+                    onDeleteStaff={removeStaff}
+                    accessControl={accessControl}
+                    onSaveAccessControl={saveAccessRules}
+                    condimentGroups={condimentGroups}
+                    menuItems={menuItems}
+                    onSaveCondimentGroup={handleSaveCondimentGroup}
+                    onDeleteCondimentGroup={handleDeleteCondimentGroup}
+                    onToggleGroupActive={handleToggleGroupActive}
+                    onToggleOptionAvailable={handleToggleOptionAvailable}
+                    tables={branchTables}
+                    onToggleTableSelfOrder={handleToggleTableById}
+                    onToggleAllTables={handleToggleAllTables}
+                    onEnsureTables={handleEnsureCustomerOrderTables}
+                    cloudMode={cloudReadiness.supabase}
+                    onClearTransactions={() => {}}
+                    onFactoryReset={() => {}}
+                    onShowToast={showPushToast}
+                  />
+                ) : (
+                  <AttendanceHrPanel
+                    activeUser={activeUser}
+                    staffAccounts={operationalStaffAccounts}
+                    currentBranch={currentBranch}
+                    attendanceRecords={branchAttendanceRecords}
+                    terminalMode={false}
+                    controlledTab={payrollHubTab}
+                    hideInnerTabs
+                    onNavigateAccounting={() => handleTabChange('accounting')}
+                    onShowToast={showPushToast}
+                  />
+                )}
               </div>
             </div>
           )}

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { BatteryWarning, Bell, BellOff, CalendarClock, CheckCheck, ChevronRight, HandCoins, Repeat2, ShieldAlert, ShieldCheck, Smartphone, X } from 'lucide-react';
+import { Award, BatteryWarning, Bell, BellOff, CalendarClock, CheckCheck, ChevronRight, HandCoins, Repeat2, ShieldAlert, ShieldCheck, Smartphone, X } from 'lucide-react';
 import { ensureRealtimeAuth, getSupabase } from '../../lib/supabase';
 import {
   type HrNotification,
@@ -37,6 +37,8 @@ const KIND_META: Record<HrNotificationKind, { icon: React.ReactNode; tint: strin
   SWAP_REQUEST: { icon: <Repeat2 className="h-4 w-4" />, tint: 'bg-violet-50 text-violet-600', target: 'SCHEDULE' },
   SWAP_REVIEWED: { icon: <Repeat2 className="h-4 w-4" />, tint: 'bg-violet-50 text-violet-600', target: 'SCHEDULE' },
   DISCIPLINE_WARNING: { icon: <ShieldAlert className="h-4 w-4" />, tint: 'bg-rose-50 text-rose-600', target: 'DISCIPLINE' },
+  PENALTY_NOTICE: { icon: <ShieldAlert className="h-4 w-4" />, tint: 'bg-amber-50 text-amber-700', target: 'DISCIPLINE' },
+  PERFORMANCE_REVIEW: { icon: <Award className="h-4 w-4" />, tint: 'bg-emerald-50 text-emerald-700', target: 'DISCIPLINE' },
 };
 
 const timeAgo = (iso: string) => {

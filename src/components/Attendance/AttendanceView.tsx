@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
-import { Camera, MapPin, UserCheck, Delete, CheckCircle2, Clock, Video, ShieldCheck, XCircle, Loader2, Circle } from 'lucide-react';
+import { Award, Camera, MapPin, UserCheck, Delete, CheckCircle2, Clock, Video, ShieldCheck, XCircle, Loader2, Circle } from 'lucide-react';
 import { AttendanceRecord, Branch, RestaurantProfile, UserAccount } from '../../types/pos';
 import { cloudReadiness } from '../../lib/runtimeEnv';
 import { uploadImage, type UploadedMedia } from '../../services/cloudinaryMedia';
@@ -7,6 +7,8 @@ import { optimizeCloudinaryImage } from '../../utils/imageUrl';
 import { DBStorage } from '../../services/dbStorage';
 import { AttendanceHrPanel } from './AttendanceHrPanel';
 import { AttendanceConflictError, fetchAttendanceContext, type AttendanceContext } from '../../services/attendanceService';
+import { loadHrData, type HrPenaltyRecord, type HrPerformanceReviewRecord } from '../../services/hrService';
+import { gradeBadgeStyle } from '../../utils/hrPerformance';
 import { acquireBestGeoPosition, geoDistanceMeters, type GeoPositionSample } from '../../utils/geolocation';
 
 interface AttendanceViewProps {
@@ -124,6 +126,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [isVerifyingGps, setIsVerifyingGps] = useState(false);
   // Konteks absensi server: titik absen cabang + sesi OPEN lintas cabang.
   const [attendanceContext, setAttendanceContext] = useState<AttendanceContext | null>(null);
+  const [myPerformanceReview, setMyPerformanceReview] = useState<HrPerformanceReviewRecord | null>(null);
+  const [myActivePenalties, setMyActivePenalties] = useState<HrPenaltyRecord[]>([]);
   const [selectedLocationId, setSelectedLocationId] = useState('');
   const [contextStatus, setContextStatus] = useState<'loading' | 'ready' | 'error'>(
     cloudReadiness.supabase ? 'loading' : 'ready',
@@ -257,6 +261,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     setUploadMessage('');
     setSubmitError('');
     setAttendanceContext(null);
+    setMyPerformanceReview(null);
+    setMyActivePenalties([]);
     contextLoadedAtRef.current = 0;
     setStartNewShift(false);
     setDetectedPointId('');
@@ -356,6 +362,31 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       document.removeEventListener('visibilitychange', refreshIfOld);
     };
   }, [loadAttendanceContext, ownerManagementOnly, step, activeUser.id]);
+
+  // Muat notifikasi kinerja (Grade Disiplin, Budaya Kerja & Penalti aktif) milik karyawan ini
+  // untuk ditampilkan langsung di layar absen masing-masing.
+  useEffect(() => {
+    if (!cloudReadiness.supabase || ownerManagementOnly || !currentBranch.id || !selectedStaff.id) return undefined;
+    let cancelled = false;
+    const currentPeriod = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' }).slice(0, 7);
+    void loadHrData(currentBranch.id)
+      .then((hr) => {
+        if (cancelled) return;
+        const ownReviews = (hr.performanceReviews || [])
+          .filter((r) => r.user_id === selectedStaff.id)
+          .sort((a, b) => String(b.period).localeCompare(String(a.period)));
+        setMyPerformanceReview(ownReviews[0] || null);
+        setMyActivePenalties(
+          (hr.penalties || []).filter(
+            (p) => p.user_id === selectedStaff.id && p.status === 'ACTIVE' && p.period === currentPeriod,
+          ),
+        );
+      })
+      .catch(() => {
+        /* non-blocking: absen tetap berjalan walau ringkasan kinerja belum terbaca */
+      });
+    return () => { cancelled = true; };
+  }, [ownerManagementOnly, currentBranch.id, selectedStaff.id]);
 
   const getScheduledStart = () => {
     if (scheduledAssignment?.starts_at) return String(scheduledAssignment.starts_at).slice(0, 5);
@@ -839,11 +870,60 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 {isAttendanceDisabled && (
                   <p className={`mt-2 rounded-xl border px-2.5 py-2 text-[11.5px] font-bold leading-snug ${isAttendanceBlocked ? 'border-rose-200 bg-white text-rose-700' : 'border-amber-200 bg-white text-amber-800'}`}>
                     {isAttendanceBlocked
-                      ? 'Absensi outlet sedang NONAKTIF. Aktifkan "Aktifkan Absensi Outlet" di Pengaturan → Karyawan & Shift untuk membuka Clock In.'
+                      ? 'Absensi outlet sedang NONAKTIF. Aktifkan "Status Absensi Outlet" di menu SDM, Absensi & Payroll → Karyawan & Shift untuk membuka Clock In.'
                       : 'Absensi outlet sedang NONAKTIF, tetapi Anda tetap dapat Clock Out untuk menutup shift yang sedang berjalan.'}
                   </p>
                 )}
               </div>
+
+              {(myPerformanceReview || myActivePenalties.length > 0) && (
+                <div className="rounded-2xl border border-indigo-200 bg-indigo-50/60 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Award className="h-4 w-4 text-indigo-600" />
+                      <p className="text-[11px] font-black uppercase tracking-wider text-indigo-900">Notifikasi Kinerja & Grade Anda</p>
+                    </div>
+                    {myPerformanceReview && (
+                      <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-black ${gradeBadgeStyle(myPerformanceReview.discipline_grade)}`}>
+                        Grade {myPerformanceReview.discipline_grade} · {myPerformanceReview.total_score}/100 ({myPerformanceReview.period})
+                      </span>
+                    )}
+                  </div>
+                  {myPerformanceReview && (
+                    <div className="grid grid-cols-5 gap-1.5 text-center">
+                      {[
+                        { label: 'Hadir', val: myPerformanceReview.attendance_score },
+                        { label: 'Bersih', val: myPerformanceReview.cleanliness_score },
+                        { label: 'Rapih', val: myPerformanceReview.neatness_score },
+                        { label: 'Ramah', val: myPerformanceReview.hospitality_score },
+                        { label: 'SOP', val: myPerformanceReview.sop_score },
+                      ].map((m) => (
+                        <div key={m.label} className="rounded-xl border border-indigo-100 bg-white px-1 py-1.5">
+                          <p className="text-[9px] font-bold text-slate-400">{m.label}</p>
+                          <p className="font-mono text-xs font-black text-slate-800">{m.val}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {myPerformanceReview?.notes && (
+                    <p className="rounded-xl border border-indigo-100 bg-white px-2.5 py-2 text-[11px] font-semibold text-slate-700">
+                      Catatan Manajemen: {myPerformanceReview.notes}
+                    </p>
+                  )}
+                  {myActivePenalties.length > 0 && (
+                    <div className="rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] font-bold text-rose-800 space-y-1">
+                      <p className="text-[10px] font-black uppercase tracking-wider text-rose-700">
+                        Catatan Penalti Bulan Ini ({myActivePenalties.length}x)
+                      </p>
+                      {myActivePenalties.slice(0, 3).map((p) => (
+                        <p key={p.id} className="text-[11px] font-semibold">
+                          • {p.occurred_date}: {p.label}{p.amount > 0 ? ` (-Rp ${p.amount.toLocaleString('id-ID')})` : ''}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Titik absen per cabang + status sesi lintas cabang */}
               {((attendanceContext?.locations?.length || 0) > 0 || openSession || staleSession || dayPlans.length > 0 || todaySessions.length > 0) && (

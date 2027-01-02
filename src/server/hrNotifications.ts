@@ -19,7 +19,9 @@ export type HrNotificationKind =
   | 'LEAVE_REVIEWED'
   | 'KASBON_REVIEWED'
   | 'SWAP_REVIEWED'
-  | 'DISCIPLINE_WARNING';
+  | 'DISCIPLINE_WARNING'
+  | 'PENALTY_NOTICE'
+  | 'PERFORMANCE_REVIEW';
 
 interface NotifyBase {
   tenantId: string;

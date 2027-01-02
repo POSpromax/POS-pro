@@ -473,8 +473,10 @@ async function buildRecommendations(
     const totalNet = snaps.reduce((sum: number, s: any) => sum + Number(s.net_salary || 0), 0);
     if (totalNet <= 0) return;
     const [yr, mo] = payPeriod.split('-').map(Number);
-    const payDate = new Date(Date.UTC(yr, mo, 0)).toISOString().slice(0, 10);
-    if (payDate < start || payDate > end) return;
+    const monthEnd = new Date(Date.UTC(yr, mo, 0)).toISOString().slice(0, 10);
+    // Jika rentang kalender berakhir di tengah bulan berjalan, tetap tampilkan rekomendasi gaji bulan tersebut pada tanggal akhir rentang.
+    const payDate = monthEnd > end ? end : monthEnd;
+    if (payDate < start) return;
     recommendations.push({
       id: sourceId, kind: 'PAYROLL', source: 'PAYROLL', sourceId, date: payDate,
       title: `Gaji ${new Date(yr, mo - 1, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })} (${snaps.length} staff)`,
